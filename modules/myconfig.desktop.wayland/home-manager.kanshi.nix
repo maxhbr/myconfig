@@ -176,6 +176,19 @@ let
     '';
   };
 
+  # kanshi profile hook: mute the default sink, e.g. so the internal
+  # speakers start silent when going undocked. Run it after
+  # `kanshi-audio-card ... auto`, so the default sink is already the right
+  # one when the mute lands. The user unmutes via the usual volume controls.
+  kanshiMuteSink = pkgs.writeShellApplication {
+    name = "kanshi-mute-sink";
+    runtimeInputs = [ pkgs.wireplumber ];
+    text = ''
+      set -euo pipefail
+      wpctl set-mute @default_sink 1
+    '';
+  };
+
   waybarApplet = profileNames != [ ] && config.programs.waybar.enable;
 in
 {
@@ -191,7 +204,10 @@ in
         kanshiStatus
         kanshiSwitch
       ])
-      ++ [ kanshiAudioCard ];
+      ++ [
+        kanshiAudioCard
+        kanshiMuteSink
+      ];
 
     programs.waybar = lib.mkIf waybarApplet {
       settings.mainBar = {

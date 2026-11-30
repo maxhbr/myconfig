@@ -14,10 +14,12 @@
       ];
       # no external audio device while undocked: keep the Radeon HDMI
       # audio card off, but bring the internal speakers back (they are the
-      # only output here)
+      # only output here) — muted, so undocking in e.g. a train or café
+      # does not blast sound through the speakers
       profile.exec = [
         "kanshi-audio-card alsa_card.pci-0000_c1_00.1 off"
         "kanshi-audio-card alsa_card.pci-0000_c1_00.6 auto"
+        "kanshi-mute-sink"
         "set-idle-inhibitor off"
       ];
     }
