@@ -22,6 +22,7 @@ in
     ./host.ccusage.nix
     ./host.power.nix
     ./host.co2.nix
+    ./host.co2-relay.nix
     ./host.weather.nix
     ./host.temperature-humidity.nix
     ./host.llama-server.nix

@@ -17,6 +17,10 @@
       room = "Arbeitszimmer";
     };
 
+    # Read-only LAN relay serving the latest air_co2 values for the
+    # ESP32-C6 display board (TODO_implement_grafana_relay.md).
+    host.co2Relay.enable = true;
+
     # Outdoor weather metrics for Augsburg, fetched from Open-Meteo
     # every 10 minutes and emitted via the node_exporter textfile
     # collector. Central Grafana dashboard provisioned via
