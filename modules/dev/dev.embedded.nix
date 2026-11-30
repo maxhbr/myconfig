@@ -40,11 +40,13 @@ let
     picotool
 
     # Flashing over bootloader protocols: dfu-util (DFU),
-    # stm32flash (UART bootloader), teensy-loader-cli, and
-    # platformio-core for Arduino/framework projects.
+    # stm32flash (UART bootloader), teensy-loader-cli, esptool
+    # (ESP32/ESP8266 ROM bootloader), and platformio-core for
+    # Arduino/framework projects.
     dfu-util
     stm32flash
     teensy-loader-cli
+    esptool
     platformio-core
 
     # Zephyr tooling: west is the meta-tool (init/update/flash);
