@@ -9,6 +9,9 @@ tiny LAN-reachable HTTP interface:
 
     GET /co2?room=Arbeitszimmer     -> JSON with ppm, level, hint, staleness
     GET /co2.txt?room=Arbeitszimmer -> "<ppm>\\n" (minimal firmware parser)
+    GET /air?room=Arbeitszimmer     -> combined JSON: CO2 plus indoor and
+                                       outdoor temperature (one request for
+                                       the whole display)
     GET /rooms                      -> JSON list of known rooms
     GET /healthz                    -> 200 while the last successful poll is
                                        recent, 503 otherwise
@@ -66,23 +69,38 @@ def classify(ppm):
 
 
 class Cache:
-    """Latest sample per room; rooms with no room label are keyed by host."""
+    """Latest samples: CO2 and indoor temp per room, outdoor weather
+    per location. Rooms with no room label are keyed by host."""
 
     def __init__(self):
         self.lock = threading.Lock()
         # room -> {"ppm": float, "ts": unix seconds of the *sample*}
         self.rooms = {}
+        # room -> {"temp_c": float, "ts": ...} (AirCO2NTROL probe)
+        self.indoor = {}
+        # location -> {"temp_c": ..., "humidity": ..., "ts": ...}
+        self.outdoor = {}
         # unix time of the last poll that reached the source at all
         self.last_ok = 0.0
 
-    def update(self, rooms):
+    def update(self, rooms, indoor, outdoor):
         with self.lock:
             self.rooms = rooms
+            self.indoor = indoor
+            self.outdoor = outdoor
             self.last_ok = time.time()
 
     def get(self, room):
         with self.lock:
             return self.rooms.get(room)
+
+    def get_indoor(self, room):
+        with self.lock:
+            return self.indoor.get(room)
+
+    def get_outdoor(self, location):
+        with self.lock:
+            return self.outdoor.get(location)
 
     def fresh(self):
         with self.lock:
@@ -92,14 +110,10 @@ class Cache:
 CACHE = Cache()
 
 
-def poll_once():
-    """Query VictoriaMetrics for every air_co2 series; return room -> sample.
-
-    An instant query without a room selector returns all rooms at once, so
-    /rooms and /co2 share a single request per poll cycle.
-    """
+def vm_query(query):
+    """One VictoriaMetrics instant query; returns the result vector."""
     url = VM_URL + "/api/v1/query?" + urllib.parse.urlencode(
-        {"query": "air_co2"}
+        {"query": query}
     )
     request = urllib.request.Request(url)
     # Basic-auth header built explicitly (not embedded in the URL) so the
@@ -110,8 +124,21 @@ def poll_once():
         payload = json.load(response)
     if payload.get("status") != "success":
         raise ValueError(f"unexpected VM status: {payload.get('status')!r}")
+    return payload["data"]["result"]
+
+
+def poll_once():
+    """Query VictoriaMetrics for every series the display needs.
+
+    One instant query per metric, each without a selector so all
+    rooms/locations come back at once: air_co2 and air_temp per room,
+    outdoor temperature and humidity per location. Separate requests
+    (not one big `or` query) so a missing metric degrades to an empty
+    dict instead of failing the whole poll.
+    Returns (rooms, indoor, outdoor).
+    """
     rooms = {}
-    for result in payload["data"]["result"]:
+    for result in vm_query("air_co2"):
         metric = result["metric"]
         room = metric.get("room") or metric.get("host")
         if room is None:
@@ -119,15 +146,43 @@ def poll_once():
         # result: [{"metric": {...}, "value": [unix_ts, "980"]}, ...]
         sample_ts, sample_value = result["value"]
         rooms[room] = {"ppm": float(sample_value), "ts": float(sample_ts)}
-    return rooms
+
+    indoor = {}
+    for result in vm_query("air_temp"):
+        metric = result["metric"]
+        room = metric.get("room") or metric.get("host")
+        if room is None:
+            continue
+        sample_ts, sample_value = result["value"]
+        indoor[room] = {"temp_c": float(sample_value), "ts": float(sample_ts)}
+
+    outdoor = {}
+    for result in vm_query(
+        "weather_temperature_celsius or weather_humidity_percent"
+    ):
+        metric = result["metric"]
+        location = metric.get("location")
+        if location is None:
+            continue
+        entry = outdoor.setdefault(location, {})
+        name = metric["__name__"]
+        sample_ts, sample_value = result["value"]
+        if name == "weather_temperature_celsius":
+            entry["temp_c"] = float(sample_value)
+        elif name == "weather_humidity_percent":
+            entry["humidity"] = float(sample_value)
+        if "ts" not in entry or sample_ts > entry["ts"]:
+            entry["ts"] = float(sample_ts)
+
+    return rooms, indoor, outdoor
 
 
 def poll_loop():
     while True:
         try:
-            rooms = poll_once()
-            if rooms:
-                CACHE.update(rooms)
+            rooms, indoor, outdoor = poll_once()
+            if rooms or indoor or outdoor:
+                CACHE.update(rooms, indoor, outdoor)
         except Exception as exc:  # serve stale data, never crash the relay
             print(f"co2-relay: poll failed: {exc}", flush=True)
         time.sleep(POLL_SECONDS)
@@ -178,6 +233,43 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_body(200, '{"status":"ok"}')
             else:
                 self.send_body(503, '{"status":"stale"}')
+        elif parsed.path == "/air":
+            if not room:
+                self.error(400, "missing room parameter")
+                return
+            data = self.sample_json(room)
+            if data is None:
+                self.error(503, "no data")
+                return
+            # indoor probe temperature for the same room (may be absent)
+            indoor = CACHE.get_indoor(room)
+            if indoor is not None:
+                age_s = max(0.0, time.time() - indoor["ts"])
+                data["indoor_c"] = round(indoor["temp_c"], 1)
+                data["indoor_stale"] = age_s > STALE_SECONDS
+            else:
+                data["indoor_c"] = None
+                data["indoor_stale"] = True
+            # outdoor weather (first location found; the firmware has
+            # no way to choose, and there is only one scrape target)
+            locations = sorted(CACHE.outdoor.keys())
+            if locations:
+                outdoor = CACHE.get_outdoor(locations[0])
+                age_s = max(0.0, time.time() - outdoor["ts"])
+                data["outdoor_c"] = (
+                    round(outdoor["temp_c"], 1)
+                    if "temp_c" in outdoor else None
+                )
+                data["outdoor_humidity"] = (
+                    round(outdoor["humidity"])
+                    if "humidity" in outdoor else None
+                )
+                data["outdoor_stale"] = age_s > STALE_SECONDS
+            else:
+                data["outdoor_c"] = None
+                data["outdoor_humidity"] = None
+                data["outdoor_stale"] = True
+            self.send_body(200, json.dumps(data))
         elif parsed.path in ("/co2", "/co2.txt"):
             if not room:
                 self.error(400, "missing room parameter")
