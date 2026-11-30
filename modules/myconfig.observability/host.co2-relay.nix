@@ -42,13 +42,21 @@ let
   # The Python logic lives in scripts/co2-relay.py (no Nix
   # interpolations — configuration arrives via environment variables,
   # matching the llama-server exporter pattern).
+  #
+  # VictoriaMetrics binds the wg0 address (host.nix: `listenAddress =
+  # "<wgIp>:8428"`), not the loopback, so the relay targets
+  # `services.victoriametrics.listenAddress` verbatim — the same
+  # source the local vmagent scrape job uses. The connection stays on
+  # the host itself.
+  vmUrl = "http://${config.services.victoriametrics.listenAddress}";
+
   relayWrapper = pkgs.writeShellApplication {
     name = "co2-relay";
     runtimeInputs = [ pkgs.python3 ];
     text = ''
       export CO2_RELAY_BIND="${relayCfg.bindAddress}"
       export CO2_RELAY_PORT="${toString relayCfg.port}"
-      export CO2_RELAY_VM_URL="http://127.0.0.1:${toString cfg.remoteWritePort}"
+      export CO2_RELAY_VM_URL="${vmUrl}"
       export CO2_RELAY_VM_USER="${cfg.basicAuthUsername}"
       export CO2_RELAY_POLL_SECONDS="${toString relayCfg.pollIntervalSeconds}"
       export CO2_RELAY_STALE_SECONDS="${toString relayCfg.staleSeconds}"

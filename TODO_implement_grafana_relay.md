@@ -33,8 +33,10 @@ any LAN device) can poll.
 - Rooms present: `Arbeitszimmer`, `Schlafzimmer`, `Wohnzimmer`
   (hosts `nuc`, `futro`, `r6c`; each with the loopback exporter
   `127.0.0.1:9101`, job `co2`).
-- VictoriaMetrics: `http://10.199.199.9:8428` (wg0 mesh) → on nuc itself
-  `127.0.0.1:8428`; basic auth user `vmagent`, password from
+- VictoriaMetrics: `http://10.199.199.9:8428` (wg0 mesh) — and that
+  address is what it binds on nuc itself
+  (`services.victoriametrics.listenAddress = "<wgIp>:8428"`; it does
+  **not** listen on loopback); basic auth user `vmagent`, password from
   `myconfig.observability.basicAuthPasswordFile` (the module default is an
   in-repo placeholder; the real value may be overridden by the private
   overlay). Unauthenticated requests get 401.
@@ -91,7 +93,9 @@ Source credentials are NOT served by the relay: the service reads the
 VictoriaMetrics basic-auth password from the systemd credential
 (`LoadCredential`, see the home-assistant bearer-token precedent in
 `hosts/host.nuc/smart-home/services.home-assistant.nix`) and only ever
-talks to `127.0.0.1:8428`. No secret is in the repo or the unit file.
+talks to VictoriaMetrics on the host itself (the wg0 listen address — VM
+binds only the wg0 address, not the loopback). No secret is in the repo
+or the unit file.
 
 ## Confirmable decisions (recommended defaults, in place)
 
@@ -99,14 +103,17 @@ talks to `127.0.0.1:8428`. No secret is in the repo or the unit file.
 - **Thresholds**: the table above (starting point; the Grafana dashboard
   `myconfig-co2` uses 600/1000/1500 — if the display colours and the
   dashboard tiles should agree, align either side).
-- **Source: VictoriaMetrics on `127.0.0.1:8428`** with the plain
+- **Source: VictoriaMetrics on nuc** with the plain
   `air_co2{room="..."}` selector — keeps semantics identical to the
   dashboard's room-labelled series (all three rooms carry the `room`
   label, so the dashboard's `label_replace` fallback for roomless series
-  is not needed). Fallback if consuming the password file from the service
+  is not needed). The relay targets
+  `services.victoriametrics.listenAddress` verbatim (the wg0 address on
+  nuc) — the same source the local vmagent scrape job uses; VM does not
+  bind loopback. Fallback if consuming the password file from the service
   ever becomes awkward: scrape the loopback exporter
-  `127.0.0.1:9101/metrics` directly (no auth, but couples the relay to the
-  local sensor and loses the other rooms).
+  `127.0.0.1:9101/metrics` directly (no auth, but couples the relay to
+  the local sensor and loses the other rooms).
 - **Display presentation**: full background colour vs. a colour bar —
   open; firmware-side decision.
 
@@ -116,11 +123,14 @@ From the sandbox (shares p14's network namespace, reaches nuc's LAN IP and
 the wg0 mesh):
 
 - [x] `curl http://192.168.1.92:8466/co2?room=Arbeitszimmer` returns the
-      live value — the built wrapper was exercised from the sandbox with
-      `CO2_RELAY_VM_URL` pointed at the mesh VM (on nuc it targets
-      `127.0.0.1:8428`); the value matched a direct Grafana
-      datasource-proxy query for the same room (978 ppm = 978 ppm).
-      Re-run the plain LAN curl after the next `./switch.sh nuc`.
+      live value — the built wrapper (targeting the wg0 VM address, the
+      production configuration, unmodified) was exercised from the
+      sandbox; the value matched a direct Grafana datasource-proxy query
+      for the same room (978 ppm = 978 ppm). The first deployed version
+      answered `{"error": "no data"}` because it targeted
+      `127.0.0.1:8428`, where VM does not listen — fixed by deriving the
+      URL from `services.victoriametrics.listenAddress`. Re-run the LAN
+      curl after the next `./switch.sh nuc`.
 - [x] `/co2.txt`, `/rooms`, `/healthz` behave as specified (verified
       against the same built wrapper).
 - [x] The service survives a source outage (serves the cached value with
