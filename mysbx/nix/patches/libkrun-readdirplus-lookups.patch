@@ -49,23 +49,6 @@
 +#[cfg(test)]
 +#[path = "readdirplus_tests.rs"]
 +pub(crate) mod readdirplus_tests;
---- a/src/devices/src/virtio/fs/macos/passthrough.rs
-+++ b/src/devices/src/virtio/fs/macos/passthrough.rs
-@@ -1600,7 +1600,13 @@
-             let name = unsafe { CStr::from_bytes_with_nul_unchecked(dir_entry.name) };
-             let entry = self.lookup(ctx, inode, name)?;
- 
--            add_entry(dir_entry, entry)
-+            let looked_up = entry.inode;
-+            let result = add_entry(dir_entry, entry);
-+            if !matches!(result, Ok(n) if n > 0) {
-+                // The caller only owns lookup references for entries it accepted.
-+                self.forget(ctx, looked_up, 1);
-+            }
-+            result
-         })
-     }
- 
 --- a/src/devices/src/virtio/fs/server.rs
 +++ b/src/devices/src/virtio/fs/server.rs
 @@ -995,6 +995,7 @@
