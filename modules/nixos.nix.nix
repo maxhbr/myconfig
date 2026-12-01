@@ -71,6 +71,7 @@ in
         home.packages = with pkgs; [
           nix-tree
           nvd
+          nix_get_input
         ];
         imports = [
           {

@@ -44,7 +44,7 @@ i.e. any release ≥ 2026-06-05 (e.g. `20260608.0`, `20260817.0`). Check
 `pkgs/by-name/gv/gvisor/package.nix` for `version`/`rev`:
 
 ```bash
-grep -E 'version =|rev =|patches' "$(./get_input.sh nixpkgs)/pkgs/by-name/gv/gvisor/package.nix"
+grep -E 'version =|rev =|patches' "$(nix_get_input nixpkgs)/pkgs/by-name/gv/gvisor/package.nix"
 ```
 
 ## How to verify
@@ -69,7 +69,7 @@ Verified:
   (pins `20260817.0` / `b1b561450fc2f05b9626b7e269c08fbc9f5029ff`, resets
   `patches`, re-adds `./patches/gvisor-remove-p2p-addresses.patch`, which
   still exists).
-- Pinned nixpkgs (`./get_input.sh nixpkgs`) still ships gVisor
+- Pinned nixpkgs (`nix_get_input nixpkgs`) still ships gVisor
   `20260406.0` / `db8d2c9abca39156c61ee2769d52b8a11accbe16` with
   `patches = [ ./fix-go-mod-tidy.diff ]`.
 - nixpkgs `nixos-unstable` and `master` (fetched over the network) also

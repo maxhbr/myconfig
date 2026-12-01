@@ -156,6 +156,7 @@
                     nixpkgs.overlays = [
                       (_: _: {
                         mybackup = pkgs.callPackage ../pkgs/mybackup { inherit pkgs; };
+                        nix_get_input = pkgs.callPackage ./pkgs/nix_get_input { };
                         playwright-cli = pkgs.callPackage ./pkgs/playwright-cli { };
                         thinkrail = pkgs.callPackage ./pkgs/thinkrail { };
                         my-wallpapers = inputs.my-wallpapers.defaultPackage.x86_64-linux;
@@ -536,6 +537,11 @@
           # Live kanban board over the bd (beads) issue DB.
           packages.beads-server = nixpkgs.legacyPackages.${system}.callPackage ./misc/beads-server { };
           apps.beads-server = inputs.flake-utils.lib.mkApp { drv = self.packages.${system}.beads-server; };
+
+          # Print the store path of the locked revision of a flake input;
+          # the flake is guessed from the current working directory.
+          packages.nix_get_input = nixpkgs.legacyPackages.${system}.callPackage ./pkgs/nix_get_input { };
+          apps.nix_get_input = inputs.flake-utils.lib.mkApp { drv = self.packages.${system}.nix_get_input; };
 
           # `nix fmt` — nixfmt for Nix, rustfmt for the
           # hand-written Rust crate in `mysbx/mysbx-rs`.

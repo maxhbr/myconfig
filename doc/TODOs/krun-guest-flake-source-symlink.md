@@ -27,7 +27,7 @@ nix registers a symlink here at all.
 
 2026-10-14 live forensics (bd myconfig-yiw notes): the poison was
 captured mid-session once. The creator was the session's own
-`./get_input.sh nixpkgs` — `builtins.getFlake ("git+file://" +
+`nix_get_input nixpkgs` — `builtins.getFlake ("git+file://" +
 toString /home/mhuber/myconfig/myconfig)` against the SANDBOX-SYMLINK
 spelling, one minute after a commit, in the lock-file-update path.
 The fetcher hashed the nar THROUGH the symlink (the live tree, not
@@ -35,7 +35,7 @@ the rev's export) and registered the source AS the symlink; the
 same eval then failed with the `is a symlink` error.
 
 2026-10-14 fresh-boot repro experiment (same bead notes): the
-verbatim shape (fresh VM, fresh commit, `./get_input.sh nixpkgs`
+verbatim shape (fresh VM, fresh commit, `nix_get_input nixpkgs`
 within a minute) does NOT reproduce — healthy real-dir registration
 with the rev's true nar hash. Dirty/staged-tree variants and
 prefetch via the symlink spelling are healthy too. The poisoning
@@ -68,7 +68,7 @@ catch the creation live.
    wrappers placed on the payload PATH before live observation
    there is possible. Next: let agent sessions run (podman-krun
    sessions, or after arming the direct backend too), then read
-   the log after a mid-session `get_input.sh`-style eval fails.
+   the log after a mid-session `nix_get_input`-style eval fails.
 2. Identify the responsible nix code path (git fetcher fallback to
    path fetch for a dirty tree, symlink-preserving store
    registration) and file it upstream. Suspect ingredients: the
@@ -133,7 +133,7 @@ boot-time reconcile; see bd myconfig-mxu.
 Seven fresh direct-krun VMs, ~35 poisoning-shaped fetches, ZERO
 reproductions — every deterministic shape of the 2026-10-14
 poisoning registered a REAL dir with the rev's true nar hash
-(the get_input.sh getFlake shape, dirty/staged trees, the
+(the nix_get_input getFlake shape, dirty/staged trees, the
 verbatim commit-then-silent-eval timeline, ?rev / ?dirty,
 metadata via both spellings, rapid sequences, first-call-after-
 boot). The 2026-10-31 instrumentation gap is closed for live

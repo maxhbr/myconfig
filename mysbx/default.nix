@@ -610,6 +610,9 @@ let
         ;
       enabledBackends = backends;
       inherit muxEntries;
+      # The pinned-flake-input lookup on the sandbox PATH
+      # (nix/mysbx.nix `toolsEnv`).
+      nix_get_input = pkgs.nix_get_input or (pkgs.callPackage (./. + "/../pkgs/nix_get_input") { });
       # The agent registry pins (bd myconfig-fv4h, config.md D32):
       # the SORTED kind names and the rendered registry the CLI
       # resolves `default-agent`/`--agent` against.

@@ -10,7 +10,7 @@ This repository is the private half of a two-repo NixOS configuration:
   per-host overrides in `hosts/host.<name>/`, metadata overrides in
   `hosts/metadata.json` (merged *on top of* the public metadata), and
   all secrets.
-- **flake input sources**: `../myconfig/get_input.sh <input-name>`
+- **flake input sources**: `nix_get_input <input-name>`
   prints the pinned store path of any flake input (nixpkgs, agenix,
   home-manager, ...). Local checkouts of some upstream repositories
   live in `../nixos/` (nixpkgs, home-manager, nixos-hardware).

@@ -265,6 +265,15 @@
   gnutar,
   gzip,
   unzip,
+  # The pinned-flake-input lookup (`nix_get_input`, pkgs/nix_get_input
+  # of the parent repo): on the sandbox PATH so agent payloads can run
+  # the AGENTS.md "local source checkouts" workflow from inside a
+  # session — it guesses the flake from $PWD (a payload worktree).
+  # Null only in the STANDALONE flake build (`nix build ./mysbx#mysbx`),
+  # whose store-copied tree cannot reach the parent's pkgs/: there the
+  # tool is absent from the sandbox PATH, which is fine — the parent
+  # always passes it.
+  nix_get_input ? null,
   # The guest-own store disk's build inputs (./krun-store-image.nix,
   # the `vmStoreBaked` pin): the closure dumper, the erofs packer
   # and the db writer — injected by `callPackage`, consumed only when
@@ -630,6 +639,11 @@ let
   # additions (the selected multiplexer's payload, per-agent CLIs like
   # the `pi` of ../../modules/myconfig.ai.dev/programs/programs.pi-coding-agent) — instead of
   # editing this list.
+  #
+  # `nix_get_input` is here because the pinned-input lookup is the one
+  # flake operation agent payloads run constantly (the repo AGENTS.md
+  # tells them to): the sandbox's $PWD is a payload worktree, and the
+  # tool resolves the flake from there.
   toolsEnv = buildEnv {
     name = "mysbx-tools";
     paths = [
@@ -658,6 +672,7 @@ let
       unzip
       bash
     ]
+    ++ lib.optionals (nix_get_input != null) [ nix_get_input ]
     ++ extraTools;
   };
 

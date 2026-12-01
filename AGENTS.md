@@ -288,11 +288,15 @@ directories — they are read-only references.
 
 To inspect the **exact pinned version** the build actually consumes (as opposed
 to the local checkouts above, which are not used by the build), use the
-`./get_input.sh` helper. It prints the store path of the locked revision of any
-top-level flake input from `flake.lock`:
+`nix_get_input` command (installed as a package, defined in
+`pkgs/nix_get_input/`; also exposed as `nix run .#nix_get_input`). It prints the
+store path of the locked revision of any top-level flake input from
+`flake.lock`, guessing the flake from the current working directory (nearest
+ancestor with a `flake.nix`), so it works from any subdirectory and inside
+mysbx sandbox sessions:
 ```bash
-./get_input.sh nixpkgs        # /nix/store/...-source
-./get_input.sh home           # home-manager input (named `home` in this flake)
+nix_get_input nixpkgs          # /nix/store/...-source
+nix_get_input home             # home-manager input (named `home` in this flake)
 ```
 Then `nix store cat`, `nix run`, or `ls` the returned path to read the pinned
 source tree of `nixpkgs` or `home-manager`. Inputs that `follows` another and
