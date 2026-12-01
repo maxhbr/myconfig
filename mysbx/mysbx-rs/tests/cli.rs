@@ -2385,8 +2385,10 @@ fn init_template_documents_every_schema_key() {
     // accepts but the fresh file never shows is a key nobody uncomments.
     // Pinned against `Config::KEYS`, so adding a key to the parser without
     // adding it here fails this test instead of silently narrowing the
-    // template (config.md D11/D12).
-    let (inv, _, sidecar) = fixture_uninited("template-keys", &["init"]);
+    // template (config.md D11/D12). A repo template (D36) replaces the
+    // body — this test pins the BUILT-IN one, the D36 template pins its
+    // own completeness in the tests below.
+    let (inv, _, sidecar) = fixture_uninited("template-keys-norepo", &["init"]);
     let (code, _stdout, stderr) = run_binary(&inv);
     assert_eq!(code, 0, "stderr: {stderr}");
     let text = std::fs::read_to_string(sidecar.join("config.toml")).unwrap();
@@ -2553,7 +2555,144 @@ fn init_creates_sidecar_config_and_is_idempotent() {
     );
 }
 
-// ---- the multiplexer (docs/design/config.md D17, cli.md D11) ---------------
+// ---- the checked-in repo template (config.md D36) -------------------------
+
+/// [`fixture_uninited`] with a `<repo>/.mysbx/config.toml.template`
+/// written first — the D36 shape: the repo ships its own initial
+/// config, `init`/`edit` write it verbatim into the fresh sidecar.
+fn fixture_repo_template(
+    name: &str,
+    template: &str,
+    args: &[&'static str],
+) -> (Invocation, PathBuf, PathBuf) {
+    let (inv, repo, sidecar) = fixture_uninited(name, args);
+    std::fs::create_dir_all(repo.join(".mysbx")).unwrap();
+    std::fs::write(repo.join(".mysbx").join("config.toml.template"), template).unwrap();
+    (inv, repo, sidecar)
+}
+
+#[test]
+fn init_uses_the_repo_template_as_the_sidecar_body() {
+    // D36: the repo's `.mysbx/config.toml.template` is the initial
+    // config — verbatim, active keys included. A template without
+    // table sections is the file's whole head: the recorded keys
+    // (D17/D32) append after it and the template is a byte-prefix of
+    // what gets written.
+    let template = "# this repo's own template\nbackend = \"bubblewrap\"\n";
+    let (inv, _, sidecar) = fixture_repo_template("init-repo-template", template, &["init"]);
+    let (code, stdout, stderr) = run_binary(&inv);
+    assert_eq!(code, 0, "stderr: {stderr}");
+    assert!(stdout.contains("## created"), "stdout: {stdout}");
+    let text = std::fs::read_to_string(sidecar.join("config.toml")).unwrap();
+    // Verbatim: the template body is the head of the written file.
+    assert!(text.starts_with(template), "{text}");
+    assert!(text.contains("backend = \"bubblewrap\""), "{text}");
+    // The recorded multiplexer (D17) rides along and the file parses.
+    assert!(text.contains("multiplexer = \"none\""), "{text}");
+    let parsed = mysbx::config::Config::parse(&text).expect("the written config must parse");
+    assert_eq!(parsed.multiplexer, Some(Multiplexer::None), "{text}");
+    assert_eq!(parsed.backend.as_deref(), Some("bubblewrap"), "{text}");
+}
+
+#[test]
+fn init_splices_the_recorded_keys_before_a_templates_tables() {
+    // A repo template ENDING in a table header is the D36 edge: the
+    // recorded `multiplexer` (D17) is a ROOT key, and a root key
+    // appended after `[env]` would silently belong to that table
+    // (TOML never returns to the root). The splice puts it before
+    // the first table header — the same `toml::layout` the git-dir
+    // recovery uses — so the written file still parses with the
+    // recorded value in the ROOT and the template's `[env]` intact.
+    let template = "# ends in a table\nnetwork = \"none\"\n\n[env]\nEDITOR = \"nvim\"\n";
+    let (inv, _, sidecar) = fixture_repo_template("init-repo-template-tables", template, &["init"]);
+    let (code, _, stderr) = run_binary(&inv);
+    assert_eq!(code, 0, "stderr: {stderr}");
+    let text = std::fs::read_to_string(sidecar.join("config.toml")).unwrap();
+    // Every template byte survives (the splice inserts, never edits).
+    for line in template.lines() {
+        assert!(text.contains(line), "`{line}` must survive: {text}");
+    }
+    let parsed = mysbx::config::Config::parse(&text).expect("the written config must parse");
+    // The root keys of BOTH the template and the record parse as root.
+    assert_eq!(parsed.multiplexer, Some(Multiplexer::None), "{text}");
+    assert_eq!(parsed.network, Some(mysbx::config::Network::None), "{text}");
+    assert_eq!(
+        parsed.env.get("EDITOR").map(String::as_str),
+        Some("nvim"),
+        "{text}"
+    );
+}
+
+#[test]
+fn edit_uses_the_repo_template_too() {
+    // D36 applies to `edit` as well (cli.md D12): it writes the same
+    // fresh config `init` writes, so a repo with a template gets it
+    // there too — the editor opens the repo's own template, not the
+    // generic one.
+    let template = "# template\nnetwork = \"none\"\n";
+    let (inv, _, sidecar) = fixture_repo_template("edit-repo-template", template, &["edit"]);
+    // A fake editor that just exits: the test pins the FILE, not the
+    // editor (other edit tests pin the editor invocation itself).
+    let bin = std::path::Path::new(&inv.xdg)
+        .join("..")
+        .join("true-editor");
+    std::fs::write(&bin, "#!/bin/sh\nexit 0\n").unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let mut cmd = spawn_with_args(&inv, &["edit"]);
+    cmd.env("EDITOR", &bin);
+    let out = cmd.output().unwrap();
+    assert_eq!(out.status.code(), Some(0));
+    let text = std::fs::read_to_string(sidecar.join("config.toml")).unwrap();
+    assert!(text.starts_with(template), "{text}");
+    assert!(text.contains("multiplexer = \"none\""), "{text}");
+}
+
+#[test]
+fn init_refuses_an_unparsable_repo_template() {
+    // The template is repo content, therefore untrusted (config.md
+    // D3): one that does not parse must fail `init` LOUDLY, naming
+    // the file — instead of initializing the repo with a config no
+    // run can read, or silently falling back to the built-in one.
+    let (inv, _, sidecar) =
+        fixture_repo_template("init-repo-template-broken", "backend = \"\"\"\n", &["init"]);
+    let (code, _, stderr) = run_binary(&inv);
+    assert_eq!(code, mysbx::EXIT_INFRASTRUCTURE, "stderr: {stderr}");
+    assert!(
+        stderr.contains("config.toml.template"),
+        "the refusal must name the template: {stderr}"
+    );
+    assert!(!sidecar.join("config.toml").exists());
+}
+
+#[test]
+fn a_repo_without_a_template_keeps_the_builtin_one() {
+    // D36 is additive: no `.mysbx/config.toml.template`, no change —
+    // the built-in template decides (its completeness is pinned by
+    // `init_template_documents_every_schema_key` above).
+    let (inv, _, sidecar) = fixture_uninited("init-no-template", &["init"]);
+    let (code, _, stderr) = run_binary(&inv);
+    assert_eq!(code, 0, "stderr: {stderr}");
+    let text = std::fs::read_to_string(sidecar.join("config.toml")).unwrap();
+    assert!(text.contains("# mysbx sidecar config"), "{text}");
+    assert!(text.contains("# backend = \"bubblewrap\""), "{text}");
+}
+
+#[test]
+fn an_empty_repo_template_yields_just_the_recorded_keys() {
+    // An empty file parses as the empty policy (the same shape
+    // `init_sidecar` writes) — the template REPLACES the built-in body,
+    // it does not merge with it, so only the recorded keys are active.
+    let (inv, _, sidecar) = fixture_repo_template("init-repo-template-empty", "", &["init"]);
+    let (code, _, stderr) = run_binary(&inv);
+    assert_eq!(code, 0, "stderr: {stderr}");
+    let text = std::fs::read_to_string(sidecar.join("config.toml")).unwrap();
+    assert_eq!(
+        active_lines(&text),
+        vec!["multiplexer = \"none\""],
+        "{text}"
+    );
+}
 
 /// [`fixture`] with `backend` and `multiplexer = "<mux>"` in the USER
 /// config — the shape the generated myconfig layer has on a host with

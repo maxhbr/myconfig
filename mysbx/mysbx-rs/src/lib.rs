@@ -9178,6 +9178,53 @@ fn default_agent_template(user_value: Option<String>) -> String {
     }
 }
 
+/// The `multiplexer`/`default-agent` sections [`ensure_sidecar_config`]
+/// appends, spliced at the ROOT-TABLE insertion point the built-in
+/// template keeps in mind and a repo template (config.md D36) may not:
+/// a root key appended after a table header (`[env]`, `[[mounts]]`)
+/// would silently belong to that table (TOML never returns to the root
+/// table), so the splice goes where [`crate::toml::layout`] says a
+/// top-level key belongs — before the first table header, above its
+/// documenting comments.
+///
+/// `Ok(None)` when neither section carries anything worth writing
+/// (both the `None` arms — the commented-out forms — are documentation
+/// the built-in template already has, so a repo template does not
+/// need them repeated).
+fn recorded_keys_template(
+    multiplexer: Option<config::Multiplexer>,
+    default_agent: Option<String>,
+) -> Option<String> {
+    let mut out = String::new();
+    if let Some(mux) = multiplexer {
+        out.push_str(&format!(
+            "\n# The interactive payload, recorded from the host-wide user\n\
+             # configuration layer (docs/design/config.md D17): this file\n\
+             # changes nothing until you edit it — the sidecar wins.\n\
+             # One of: {}.\n\
+             multiplexer = \"{mux}\"\n",
+            config::Multiplexer::NAMES
+                .iter()
+                .map(|n| format!("\"{n}\""))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ));
+    }
+    if let Some(kind) = default_agent {
+        out.push_str(&format!(
+            "\n# The agent the interactive session starts, recorded from the\n\
+             # host-wide user configuration layer (docs/design/config.md D32):\n\
+             # this file changes nothing until you edit it — the sidecar wins.\n\
+             default-agent = \"{kind}\"\n"
+        ));
+    }
+    if out.is_empty() {
+        None
+    } else {
+        Some(out)
+    }
+}
+
 /// The `default-agent` value of the user configuration layer, for
 /// [`default_agent_template`] — the twin of
 /// [`user_layer_multiplexer`]: `Some(kind)` when the chain decides
@@ -9354,6 +9401,45 @@ enum Outcome {
     Existed,
 }
 
+/// The checked-in per-repo config template `<repo>/.mysbx/config.toml.template`
+/// (docs/design/config.md D36): the repository author's initial
+/// `config.toml`, taken verbatim as the body of the fresh sidecar
+/// config. `Ok(None)` when the repo carries no template — the built-in
+/// one applies. `Err` names a file that exists but cannot be used.
+///
+/// Read on the HOST, from the resolved repo root, before any sidecar
+/// is built — both by `init` and by `edit` (both write the same fresh
+/// config, D12). The path is the spelled-out `.mysbx` DIRECTORY inside
+/// the repo: the sidecar `<repo>.mysbx` is a SIBLING (D2) and never
+/// enters the sandbox, but this template lives WITH the repo's own
+/// files, so a clone carries it and the sandbox can read it too.
+fn read_repo_config_template(repo: &repo::Repo) -> Result<Option<String>, String> {
+    let path = repo.root.join(".mysbx").join("config.toml.template");
+    let Ok(text) = std::fs::read_to_string(&path) else {
+        // Not there — or unreadable for reasons the operator must hear
+        // about, never silently falls back: a template that exists but
+        // cannot be read means the fresh config would silently NOT be
+        // the one the repo ships.
+        if path.exists() {
+            return Err(format!("cannot read {}", path.display()));
+        }
+        return Ok(None);
+    };
+    // The template is repo content, and repo content is untrusted
+    // (config.md D3): whatever it says, the file mysbx writes must be
+    // a config mysbx itself can parse, or the template ships a syntax
+    // error to every fresh clone. The REAL parser decides, with the
+    // file named — an unparsable template fails `init`/`edit` instead
+    // of initializing the repo with a config no run can read.
+    if let Err(e) = crate::config::Config::parse(&text) {
+        return Err(format!(
+            "{}: refusing to use it as the initial config: {e}",
+            path.display()
+        ));
+    }
+    Ok(Some(text))
+}
+
 /// Write the default sidecar `config.toml` if it is missing and report
 /// it. Shared by `init` and `edit`: a sidecar without a config file is
 /// not an initialized repository at all
@@ -9380,14 +9466,66 @@ fn ensure_sidecar_config(repo: &repo::Repo, snapshot_git_dirs: bool) -> Result<O
     // is deliberately not written into the config — the schema has no
     // `[repo]` table (docs/design/config.md D11).
     //
-    // Every schema key appears here as a COMMENTED example: a key a fresh
-    // operator has to look up in the design docs first is a key the file
-    // should have shown them. `tests/cli.rs` pins that this list stays
-    // complete as the schema grows, and that the template decides nothing
-    // (a commented key is not a policy).
-    let mut contents = SIDECAR_TEMPLATE_ROOT.to_owned();
-    contents.push_str(&multiplexer_template(user_layer_multiplexer()));
-    contents.push_str(&default_agent_template(user_layer_default_agent()));
+    // A checked-in `<repo>/.mysbx/config.toml.template` (config.md D36)
+    // takes the place of the built-in template: the repository author
+    // documents THEIR defaults in it, commented or active. Everything
+    // the code adds below (the recorded `multiplexer`, the git-dir
+    // approvals, the table sections) is appended the same way, so the
+    // composite still parses — the file the operator reviews is the
+    // repo's own template, not a generic one.
+    //
+    // Every schema key appears in the built-in template as a COMMENTED
+    // example: a key a fresh operator has to look up in the design docs
+    // first is a key the file should have shown them. `tests/cli.rs`
+    // pins that this list stays complete as the schema grows, and that
+    // the template decides nothing (a commented key is not a policy).
+    let mux = user_layer_multiplexer();
+    let agent = user_layer_default_agent();
+    let mut contents = match read_repo_config_template(repo) {
+        // D36: a checked-in template is the body, verbatim — the
+        // built-in root/table documentation is the repo author's job now.
+        Ok(Some(text)) => text,
+        Ok(None) => {
+            let mut builtin = SIDECAR_TEMPLATE_ROOT.to_owned();
+            builtin.push_str(&multiplexer_template(mux));
+            builtin.push_str(&default_agent_template(agent.clone()));
+            builtin.push_str(SIDECAR_TEMPLATE_TABLES);
+            builtin
+        }
+        Err(msg) => return Err(msg),
+    };
+    // With a repo template the recorded keys (D17/D32) cannot simply be
+    // appended: a template ending in a table header would swallow them
+    // into that table. Splice them at the root-table insertion point
+    // instead — the same `toml::layout` the git-dir recovery uses, the
+    // same layout discipline the built-in template follows by hand.
+    // (Only on the D36 path: the built-in template already carries them.)
+    if repo
+        .root
+        .join(".mysbx")
+        .join("config.toml.template")
+        .is_file()
+    {
+        if let Some(recorded) = recorded_keys_template(mux, agent) {
+            let at = crate::toml::layout(&contents)
+                .map_err(|e| format!("{}: {e}", repo.root.display()))?
+                .insert_at;
+            let mut out = String::with_capacity(contents.len() + recorded.len());
+            out.push_str(&contents[..at]);
+            if !out.is_empty() && !out.ends_with('\n') {
+                out.push('\n');
+            }
+            out.push_str(&recorded);
+            let rest = &contents[at..];
+            if !rest.is_empty() {
+                if !out.ends_with('\n') {
+                    out.push('\n');
+                }
+                out.push_str(rest);
+            }
+            contents = out;
+        }
+    }
     if snapshot_git_dirs && !repo.git_dirs.is_empty() {
         contents.push_str(
             "\n# Git metadata this repository needs from outside the work tree\n\
@@ -9430,7 +9568,6 @@ fn ensure_sidecar_config(repo: &repo::Repo, snapshot_git_dirs: bool) -> Result<O
         }
         contents.push_str("]\n");
     }
-    contents.push_str(SIDECAR_TEMPLATE_TABLES);
     if let Err(e) = std::fs::write(&config, contents) {
         return Err(format!("cannot write {}: {e}", config.display()));
     }
