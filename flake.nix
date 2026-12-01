@@ -36,9 +36,6 @@
     my-wallpapers.url = "github:maxhbr/wallpapers";
     my-wallpapers.inputs.nixpkgs.follows = "nixpkgs";
 
-    zephyr-flake.url = "github:maxhbr/zephyr-flake";
-    zephyr-flake.inputs.nixpkgs.follows = "nixpkgs";
-
     # The mysbx project as a path input: the tree is store-copied at
     # evaluation, so nothing under mysbx/ can reach back into this repo
     # by relative path — the flake outputs (lib, nixosModules, packages)

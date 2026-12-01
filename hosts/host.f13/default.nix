@@ -456,7 +456,6 @@ in
         python.enable = true;
         rust.enable = true;
         # elixir.enable = false;
-        # zephyr.enable = true;
         embedded.enable = true;
       };
     };

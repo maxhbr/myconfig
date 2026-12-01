@@ -935,8 +935,7 @@
         "nixpkgs-wayland": "nixpkgs-wayland",
         "nur": "nur",
         "pr531581": "pr531581",
-        "workmux": "workmux",
-        "zephyr-flake": "zephyr-flake"
+        "workmux": "workmux"
       }
     },
     "spectrum": {
@@ -1066,26 +1065,6 @@
       "original": {
         "owner": "raine",
         "repo": "workmux",
-        "type": "github"
-      }
-    },
-    "zephyr-flake": {
-      "inputs": {
-        "nixpkgs": [
-          "nixpkgs"
-        ]
-      },
-      "locked": {
-        "lastModified": 1712728237,
-        "narHash": "sha256-NUMLdVL1hUukcvCnN3OPWWdWXAgHpXeULN0o2X7caNw=",
-        "owner": "maxhbr",
-        "repo": "zephyr-flake",
-        "rev": "bcf3d08f519f8b2cbd13bdb129c207aff93132af",
-        "type": "github"
-      },
-      "original": {
-        "owner": "maxhbr",
-        "repo": "zephyr-flake",
         "type": "github"
       }
     }
