@@ -292,9 +292,11 @@ against the argv.
 `mysbx edit` opens `<repo>.mysbx/config.toml` in the editor named by
 `$EDITOR` (or `$VISUAL`, when `EDITOR` is unset or empty) and takes no
 arguments. It creates the file first when it is missing — the same
-commented template `init` writes, without the git-dir approvals
-(D12/config.md D13) — so the operator always edits a documented file
-instead of writing one from memory.
+commented template `init` writes, or the repo's own
+`.mysbx/config.toml.template` when the checkout carries one
+(config.md D36), without the git-dir approvals (D12/config.md D13) —
+so the operator always edits a documented file instead of writing one
+from memory.
 
 **Why the sidecar and not the user config.** The sidecar is the file a
 person is expected to edit by hand: it is the per-repo policy, it lives
