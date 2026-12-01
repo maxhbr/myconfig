@@ -2694,6 +2694,42 @@ fn an_empty_repo_template_yields_just_the_recorded_keys() {
     );
 }
 
+#[test]
+fn a_template_deciding_the_multiplexer_is_not_recorded_twice() {
+    // The regression the myconfig checkout's own template exposed: it
+    // sets `multiplexer` as an ACTIVE key, and recording the user
+    // layer's value next to it emitted the key twice — a TOML
+    // duplicate-key error, an unparsable config written by the very
+    // command that exists to write a parsable one. A key the template
+    // decides stays verbatim and UNRECORDED; the recorded keys still
+    // splice in (here: none do, so the file is the template alone).
+    let template = "multiplexer = \"herdr\"\n\n[env]\nEDITOR = \"nvim\"\n";
+    let (inv, _, sidecar) =
+        fixture_repo_template("init-repo-template-decides-mux", template, &["init"]);
+    let (code, _, stderr) = run_binary(&inv);
+    assert_eq!(code, 0, "stderr: {stderr}");
+    let text = std::fs::read_to_string(sidecar.join("config.toml")).unwrap();
+    assert_eq!(text, template, "the template must pass through verbatim");
+    let parsed = mysbx::config::Config::parse(&text).expect("the written config must parse");
+    assert_eq!(parsed.multiplexer, Some(Multiplexer::Herdr), "{text}");
+    // And the same holds when only `default-agent` is decided by the
+    // template: the multiplexer record rides along, the agent does not.
+    let template = "default-agent = \"pi\"\n";
+    let (inv, _, sidecar) =
+        fixture_repo_template("init-repo-template-decides-agent", template, &["init"]);
+    let (code, _, stderr) = run_binary(&inv);
+    assert_eq!(code, 0, "stderr: {stderr}");
+    let text = std::fs::read_to_string(sidecar.join("config.toml")).unwrap();
+    assert_eq!(
+        active_lines(&text),
+        vec!["default-agent = \"pi\"", "multiplexer = \"none\""],
+        "{text}"
+    );
+    let parsed = mysbx::config::Config::parse(&text).expect("the written config must parse");
+    assert_eq!(parsed.multiplexer, Some(Multiplexer::None), "{text}");
+    assert_eq!(parsed.default_agent.as_deref(), Some("pi"), "{text}");
+}
+
 /// [`fixture`] with `backend` and `multiplexer = "<mux>"` in the USER
 /// config — the shape the generated myconfig layer has on a host with
 /// that multiplexer wired.

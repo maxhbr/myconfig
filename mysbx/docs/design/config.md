@@ -2385,8 +2385,11 @@ The recorded keys still ride along: the `multiplexer` value recorded from
 the user layer (D17) and the `default-agent` (D32) are spliced in at the
 root-table insertion point (`toml::layout`) — before the first table
 header, above its documenting comments — because a root key appended
-after `[env]` would silently belong to that table. The git-dir approvals
-of `init` (D13) are appended the same way as before.
+after `[env]` would silently belong to that table. A key the template
+already decides ACTIVELY is not recorded at all: writing the user layer's
+value next to the template's own would emit the key twice, a TOML
+duplicate-key error that would make the fresh config unparsable. The
+git-dir approvals of `init` (D13) are appended the same way as before.
 
 **A template that does not parse is refused.** The template is repo
 content, and repo content is untrusted (D3): a syntax error or unknown

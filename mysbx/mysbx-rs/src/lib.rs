@@ -9191,32 +9191,47 @@ fn default_agent_template(user_value: Option<String>) -> String {
 /// (both the `None` arms — the commented-out forms — are documentation
 /// the built-in template already has, so a repo template does not
 /// need them repeated).
+///
+/// A repo template (config.md D36) may set `multiplexer` or
+/// `default-agent` as an ACTIVE key itself — recording the user
+/// layer's value next to it would emit the key TWICE, a TOML
+/// duplicate-key error, an unparsable config from the very command
+/// whose purpose is to write a parsable one. The caller therefore
+/// passes whether the TEMPLATE already decides each key; a decided
+/// one is not recorded (the template's own decision stays verbatim,
+/// D36: the template IS the body).
 fn recorded_keys_template(
+    template_decides: (bool, bool),
     multiplexer: Option<config::Multiplexer>,
     default_agent: Option<String>,
 ) -> Option<String> {
+    let (decides_mux, decides_agent) = template_decides;
     let mut out = String::new();
     if let Some(mux) = multiplexer {
-        out.push_str(&format!(
-            "\n# The interactive payload, recorded from the host-wide user\n\
-             # configuration layer (docs/design/config.md D17): this file\n\
-             # changes nothing until you edit it — the sidecar wins.\n\
-             # One of: {}.\n\
-             multiplexer = \"{mux}\"\n",
-            config::Multiplexer::NAMES
-                .iter()
-                .map(|n| format!("\"{n}\""))
-                .collect::<Vec<_>>()
-                .join(", ")
-        ));
+        if !decides_mux {
+            out.push_str(&format!(
+                "\n# The interactive payload, recorded from the host-wide user\n\
+                 # configuration layer (docs/design/config.md D17): this file\n\
+                 # changes nothing until you edit it — the sidecar wins.\n\
+                 # One of: {}.\n\
+                 multiplexer = \"{mux}\"\n",
+                config::Multiplexer::NAMES
+                    .iter()
+                    .map(|n| format!("\"{n}\""))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ));
+        }
     }
     if let Some(kind) = default_agent {
-        out.push_str(&format!(
-            "\n# The agent the interactive session starts, recorded from the\n\
-             # host-wide user configuration layer (docs/design/config.md D32):\n\
-             # this file changes nothing until you edit it — the sidecar wins.\n\
-             default-agent = \"{kind}\"\n"
-        ));
+        if !decides_agent {
+            out.push_str(&format!(
+                "\n# The agent the interactive session starts, recorded from the\n\
+                 # host-wide user configuration layer (docs/design/config.md D32):\n\
+                 # this file changes nothing until you edit it — the sidecar wins.\n\
+                 default-agent = \"{kind}\"\n"
+            ));
+        }
     }
     if out.is_empty() {
         None
@@ -9406,6 +9421,10 @@ enum Outcome {
 /// `config.toml`, taken verbatim as the body of the fresh sidecar
 /// config. `Ok(None)` when the repo carries no template — the built-in
 /// one applies. `Err` names a file that exists but cannot be used.
+/// The `Some((text, _))` carries the PARSED config as well: the caller
+/// needs to know which keys the template already decides, so the
+/// recorded user-layer values are not written next to them (a duplicate
+/// key would make the fresh config unparsable).
 ///
 /// Read on the HOST, from the resolved repo root, before any sidecar
 /// is built — both by `init` and by `edit` (both write the same fresh
@@ -9413,7 +9432,9 @@ enum Outcome {
 /// the repo: the sidecar `<repo>.mysbx` is a SIBLING (D2) and never
 /// enters the sandbox, but this template lives WITH the repo's own
 /// files, so a clone carries it and the sandbox can read it too.
-fn read_repo_config_template(repo: &repo::Repo) -> Result<Option<String>, String> {
+fn read_repo_config_template(
+    repo: &repo::Repo,
+) -> Result<Option<(String, crate::config::Config)>, String> {
     let path = repo.root.join(".mysbx").join("config.toml.template");
     let Ok(text) = std::fs::read_to_string(&path) else {
         // Not there — or unreadable for reasons the operator must hear
@@ -9431,13 +9452,13 @@ fn read_repo_config_template(repo: &repo::Repo) -> Result<Option<String>, String
     // error to every fresh clone. The REAL parser decides, with the
     // file named — an unparsable template fails `init`/`edit` instead
     // of initializing the repo with a config no run can read.
-    if let Err(e) = crate::config::Config::parse(&text) {
-        return Err(format!(
+    let parsed = crate::config::Config::parse(&text).map_err(|e| {
+        format!(
             "{}: refusing to use it as the initial config: {e}",
             path.display()
-        ));
-    }
-    Ok(Some(text))
+        )
+    })?;
+    Ok(Some((text, parsed)))
 }
 
 /// Write the default sidecar `config.toml` if it is missing and report
@@ -9481,10 +9502,19 @@ fn ensure_sidecar_config(repo: &repo::Repo, snapshot_git_dirs: bool) -> Result<O
     // the template decides nothing (a commented key is not a policy).
     let mux = user_layer_multiplexer();
     let agent = user_layer_default_agent();
+    // What the repo template (when present) already decides: a key it
+    // sets actively must not be recorded AGAIN from the user layer —
+    // the same key twice is a TOML duplicate-key error, an unparsable
+    // config written by the very command that exists to write a
+    // parsable one.
+    let mut template_decides = (false, false);
     let mut contents = match read_repo_config_template(repo) {
         // D36: a checked-in template is the body, verbatim — the
         // built-in root/table documentation is the repo author's job now.
-        Ok(Some(text)) => text,
+        Ok(Some((text, parsed))) => {
+            template_decides = (parsed.multiplexer.is_some(), parsed.default_agent.is_some());
+            text
+        }
         Ok(None) => {
             let mut builtin = SIDECAR_TEMPLATE_ROOT.to_owned();
             builtin.push_str(&multiplexer_template(mux));
@@ -9506,7 +9536,7 @@ fn ensure_sidecar_config(repo: &repo::Repo, snapshot_git_dirs: bool) -> Result<O
         .join("config.toml.template")
         .is_file()
     {
-        if let Some(recorded) = recorded_keys_template(mux, agent) {
+        if let Some(recorded) = recorded_keys_template(template_decides, mux, agent) {
             let at = crate::toml::layout(&contents)
                 .map_err(|e| format!("{}: {e}", repo.root.display()))?
                 .insert_at;
