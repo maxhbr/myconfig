@@ -122,6 +122,19 @@ in
       # STMicroelectronics ST-LINK/V2 (various IDs; keep MODE conservative)
       SUBSYSTEM=="usb", ATTR{idVendor}=="0483", ATTR{idProduct}=="3748", TAG+="uaccess"
       SUBSYSTEM=="usb", ATTR{idVendor}=="0483", ATTR{idProduct}=="374b", TAG+="uaccess"
+
+      # Nordic Semiconductor USB devices (1915:*): the Raytac
+      # MDBT50Q-CX-40 dongle (nRF52840) exposes a Nordic DFU-trigger
+      # vendor interface next to its CDC ACM port. nrfutil needs raw
+      # USB access to it to ask the running app to reboot into the
+      # nRF5 open bootloader (see embedded-with-agent-test2:
+      # udev/99-raytac-dfu.rules). uaccess mirrors what systemd does
+      # for the tty node, so DFU works for the seat user without
+      # root. ModemManager must leave Nordic CDC ports alone, or it
+      # probes them after re-enumeration and eats the first DFU
+      # SLIP frames.
+      SUBSYSTEM=="usb", ATTRS{idVendor}=="1915", TAG+="uaccess"
+      SUBSYSTEM=="tty", ATTRS{idVendor}=="1915", ENV{ID_MM_DEVICE_IGNORE}="1"
     '';
   };
 }
