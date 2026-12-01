@@ -21,6 +21,7 @@
         "kanshi-audio-card alsa_card.pci-0000_c1_00.6 auto"
         "kanshi-mute-sink"
         "set-idle-inhibitor off"
+        "powerprofilesctl set balanced"
       ];
     }
   ];

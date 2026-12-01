@@ -29,6 +29,7 @@
       profile.exec = [
         "l alsa_card.pci-0000_c1_00.1 off"
         "l alsa_card.pci-0000_c1_00.6 off"
+        "powerprofilesctl set performance"
       ];
     }
   ];
