@@ -30,7 +30,7 @@ type=bind,src=/synth/repo,dst=/synth/repo,rw
 --mount
 type=bind,src=/dev/null,dst=/synth/repo/.env,ro
 --mount
-type=tmpfs,dst=/synth/repo/.aws
+type=tmpfs,dst=/synth/repo/.aws,ro
 --mount
 type=bind,src=/dev/null,dst=/synth/repo/.mcp.json,ro
 --mount

@@ -965,12 +965,23 @@ pub fn podman_run_argv(
 
     // 5a-bis. the writable-grant hygiene binds (config.md D37): the
     // same materialized masks/protects the bwrap backend emits,
-    // computed by the SAME helper (`workspace_grant_binds`) so the
+    // computed by the SAME helper (`workspace_grant_layout`) so the
     // two argv builders cannot drift — a `--mount type=bind` of
-    // `/dev/null` for a file entry, an empty tmpfs for a directory
-    // one, the existing path ro-bound for a present `protected`
-    // entry. Emitted AFTER the workspace bind, like bwrap's.
-    for entry in crate::bwrap::workspace_grant_binds(cfg, &workspace_dest, &workspace_src) {
+    // `/dev/null` for a file entry, an empty read-only tmpfs for a
+    // directory one, the existing path ro-bound for a present
+    // `protected` entry. Emitted AFTER the workspace bind, like
+    // bwrap's. The absent-parent prerequisites are NOT needed here
+    // (PR-119 findings 3/4: podman creates a bind's parent chain in
+    // the container filesystem view itself — the same
+    // namespace-local materialization bwrap gets from `--dir`), and
+    // the tmpfs is `ro` at creation (`--mount type=tmpfs,ro`), the
+    // fix for bwrap's finding-4 writable-tmpfs gap spelled in this
+    // backend's own idiom.
+    for entry in crate::bwrap::workspace_grant_binds(cfg, &workspace_dest, &workspace_src)
+        .map_err(|e| Error::GrantHygiene {
+            message: e.to_string(),
+        })?
+    {
         if let Some(protected) = check_dest(&entry.dest) {
             return Err(Error::ProtectedDest {
                 dest: entry.dest,
@@ -981,7 +992,7 @@ pub fn podman_run_argv(
             crate::bwrap::GrantSource::Null => {
                 bind_mount(&mut argv, "/dev/null", &entry.dest, false)
             }
-            crate::bwrap::GrantSource::EmptyDir => tmpfs_mount(&mut argv, &entry.dest),
+            crate::bwrap::GrantSource::EmptyDir => mask_tmpfs_mount(&mut argv, &entry.dest),
             crate::bwrap::GrantSource::ExistingReadOnly { src } => {
                 bind_mount(&mut argv, &src, &entry.dest, false)
             }
@@ -1725,6 +1736,20 @@ fn tmpfs_mount(argv: &mut Vec<String>, dest: &str) {
     argv.extend(["--mount".into(), format!("type=tmpfs,dst={dest}")]);
 }
 
+/// The writable-grant hygiene tmpfs (config.md D37, PR-119 finding
+/// 4): READ-ONLY at creation — a mask directory must be unreadable
+/// AND un-creatable, and a writable in-memory directory lets the
+/// payload plant decoy files at the masked path for the length of
+/// the session. The same idiom as [`tmpfs_mount`] plus `ro`, kept
+/// separate so the writable tmpfses of the base/state section stay
+/// untouched.
+fn mask_tmpfs_mount(argv: &mut Vec<String>, dest: &str) {
+    argv.extend([
+        "--mount".into(),
+        format!("type=tmpfs,dst={dest},ro"),
+    ]);
+}
+
 /// Normalize a path string: resolve `..` components lexically.
 fn normalize(path: &str) -> PathBuf {
     let mut components = Vec::new();
@@ -2049,11 +2074,19 @@ pub enum Error {
     /// nothing consumes. Refused — never accepted and silently
     /// mounted.
     KrunScratchOnGvisor,
+    /// A `masked`/`protected` workspace entry resolves through a
+    /// symlink under the workspace source (config.md D37, PR-119
+    /// finding 1) — the shared `workspace_grant_layout` refused it;
+    /// the message is the bwrap diagnosis, verbatim, so the two
+    /// builders cannot drift in what they say about the same
+    /// configuration.
+    GrantHygiene { message: String },
 }
 
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Error::GrantHygiene { message } => f.write_str(&message),
             Error::ProtectedDest { dest, protected } => write!(
                 f,
                 "mount dest {dest} would shadow or overwrite the protected \

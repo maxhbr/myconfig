@@ -2445,12 +2445,35 @@ deny-paths = ["~/.config/something/id_rsa"]     # host-shaped, must be inside th
 - **`protected`** = workspace-relative paths bound READ-ONLY when
   present, empty-materialized when absent. The payload may *read*
   them (`.git/config` is needed for git to work at all) but never
-  *write* them — the host-persistence guard: a file inside a writable
-  grant that executes on the host's next *unsandboxed* run (agent
-  config, git hooks) must not be writable from inside the box.
+  *write* them — the session-integrity guard: a file inside a writable
+  grant that the operator's *unsandboxed* next run (or host tooling)
+  consumes (agent config, git hooks) must not be writable from inside
+  the box. PR-119 finding 2 narrowed what argv can promise, and the
+  record follows the code: the guard pins the PATH, not the
+  directory entry — `.git/config` is ro-bound, but `.git` itself
+  stays writable in a plain repository (it is a directory inside
+  the rw workspace bind, and no bind mount can refuse the rename of
+  an ancestor of a mount point: `mv .git .gitx; mkdir .git` moves
+  the protection out of the way and plants a fresh writable
+  `.git/config` the next unsandboxed git would read). What the key
+  buys is mid-session tampering protection of the named paths
+  (plus the launch-time symlink refusal below) — it is NOT a
+  host-persistence guarantee against a hostile payload renaming
+  directories, and the earlier drafts' "host-persistence guard"
+  name promised more than argv can enforce. A repo whose git
+  metadata must survive a hostile session intact has the stronger
+  tools: `must-use-session` (D35, the host repo is not mounted at
+  all) or reviewing before the next unsandboxed git run.
 - **Mask wins over protect**: a path in both lists is masked, never
-  protected — the stricter bind is the only sound combination, and the
-  resolved set is computed once at merge time.
+  protected — the stricter bind is the only sound combination. The
+  comparison is PATH-BASED, not string-based (PR-119 finding 6):
+  the trailing `/` is a shape hint, not a path component, so
+  `masked = [".aws/"]` masks a sidecar's `protected = [".aws"]`
+  and `protected = [".aws/credentials"]` alike — a repo-side layer
+  can never lift a user-layer mask by re-spelling the path. A
+  protected entry at or below a masked one collapses into the
+  mask (one bind, the stricter source); the resolved set is
+  computed once at argv-build time from the merged lists.
 - **`deny-paths`** = a per-`[[mounts]]` row key vetoing HOST subpaths
   inside that otherwise-granted mount: the row grants the tree, the key
   carves out the one credential file inside it — the missing expression
@@ -2481,8 +2504,44 @@ background re-scan watch (omac's 10-second scanner is a deliberate
 non-goal): materialization makes the watch unnecessary — the bind
 cannot be bypassed by writing the file later.
 
+Three launch-time rules PR-119 added to the emission (its findings
+1–4, reviewed with bwrap 0.9):
+
+- **No symlink is ever followed below the workspace source.** A
+  `masked`/`protected` entry whose path (or any parent component of
+  it) is a symlink is a REFUSED run: `--ro-bind` resolves its source
+  on the host, so a protected bind through `.devcontainer -> ../..`
+  would carry host content from OUTSIDE the workspace into the
+  sandbox, and a mask through a symlinked parent would bind over
+  the redirected path while the real one stays exposed. A cloned
+  repo with such a link and no hygiene keys pointed at it used to
+  expose nothing — the refusal keeps it that way by refusing the
+  entry instead of silently following or silently skipping it.
+- **Nothing is created on the host.** The absent parents of a
+  materialized dest become `--dir` arguments — directories bwrap
+  creates INSIDE THE MOUNT NAMESPACE, over the workspace bind — and
+  the dest itself is materialized by the mask/protect bind alone.
+  One run therefore does not litter the operator's checkout with
+  `.env`, `.npmrc`, `.netrc`, `.gitmodules`, an empty `.mcp.json`,
+  `.aws/`, `.kube/`, `.cargo/…`, `.docker/…` (the review's list).
+  This also fixes the linked-worktree/submodule abort (finding 3):
+  a `.git` FILE makes bwrap's own mkdir-parents refuse
+  (`Can't mkdir parents … Not a directory`) — the `--dir`
+  prerequisites are created in the namespace where the dest's
+  parent chain is whatever the argv built, never the host's `.git`
+  file, so the default protected set works in workmux worktrees and
+  submodules exactly like in plain repositories.
+- **A masked directory tmpfs is read-only.** bwrap's `--tmpfs`
+  starts writable; the argv follows it with `--remount-ro` of the
+  same dest (podman spells it `type=tmpfs,ro`), so the empty
+  directory is empty for good — the payload cannot plant decoy
+  files at the masked path for the length of the session. (The
+  earlier docs and report said "empty read-only directory" while
+  the argv emitted a writable tmpfs — the code now matches the
+  words instead of the other way round.)
+
 Materialization does NOT touch the host tree: the `/dev/null`/tmpfs
-bind exists only inside the sandbox's mount namespace. `.env` stays on
+binds exist only inside the sandbox's mount namespace. `.env` stays on
 the host, readable by the operator's unsandboxed tools.
 
 #### Layering: the user layer is the baseline, the sidecar may only ADD
@@ -2524,6 +2583,22 @@ admits. `allow-domains`-style host-wide config (`…config.masked`)
 may of course include it — the default is a *curated* starting set,
 not a cap.
 
+**The defaults are backend-aware (PR-119 finding 5).** The NixOS
+module seeds the template ONLY when the host-wide `backend` is not
+one of the three virtiofs VM backends: a `krun`, `microvm-qemu` or
+`microvm-ch` host renders NO `masked`/`protected` keys into the
+generated user config, because the crate refuses every run whose
+merged layers declare any hygiene key on those backends (the
+refusal matrix below) — always-rendered defaults would have refused
+every run the moment the module was enabled, and the "layers
+declared nothing" exemption can never apply to a generated layer
+that carries the template. `backend = null` (the choice left to the
+sidecar) seeds the defaults: a sidecar that then picks a VM backend
+is a repo-level decision that meets the repo-level refusal, and the
+run tells the operator exactly that. A host that sets the option
+values explicitly (`…config.masked = […]`) still gets them rendered
+— only the curated DEFAULT is backend-gated.
+
 #### Per-backend honesty: the refusal matrix
 
 Enforcement is bind-mount-based: Landlock cannot deny a subtree of a
@@ -2554,12 +2629,18 @@ and the `--dry-run` early return, so a dry run audits it too; it
 names the backend and the reason (virtiofs shares cannot express
 subtree masking), and the keys are never silently dropped
 (D34: refuse-or-announce, never accept-and-ignore). The refusal is
-gated on the merged set being non-empty PLUS a default-template
-exemption: a VM run whose layers declared NOTHING is a run with no
-masking policy at all and proceeds (the host-wide generated layer
-carries the default set, so a VM host that seeds it refuses every
-VM run — the honest outcome; the host operator removes the seeding
-for VM-first repos or switches the repo's backend).
+gated on the merged set being non-empty; a VM run whose layers
+declared NOTHING is a run with no masking policy at all and
+proceeds — and thanks to the backend-aware defaults above that is
+the SHAPE a module-host VM run actually has: the generated user
+layer carries the template only on bind-backend hosts, so a
+VM-backend host does not refuse every run out of the box (PR-119
+finding 5 — the always-rendered defaults made the exemption dead
+letter on module hosts). A host that seeds the keys anyway (an
+explicit option value, or `backend = null` with a sidecar that
+picks a VM backend) meets the refusal, which is the honest
+outcome: the operator removes the seeding for VM-first repos or
+switches the repo's backend.
 
 #### Deny-scan: the report-only walk
 

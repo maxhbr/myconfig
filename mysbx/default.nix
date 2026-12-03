@@ -546,12 +546,42 @@ let
   }
   # The D37 writable-grant hygiene sets: rendered in declaration
   # order (option default order for a host that adds nothing), the
-  # user layer's baseline a sidecar may only extend. Always
-  # rendered when non-empty — the option defaults carry the
-  # curated template, so an unconfigured host still gets the
-  # clampdown set.
-  // lib.optionalAttrs (cfg.config.masked != [ ]) { masked = cfg.config.masked; }
-  // lib.optionalAttrs (cfg.config.protected != [ ]) { protected = cfg.config.protected; }
+  # user layer's baseline a sidecar may only extend. Rendered ONLY
+  # when the host-wide `backend` is not one of the three virtiofs VM
+  # backends (PR-119 finding 5): `krun`, `microvm-qemu` and
+  # `microvm-ch` cannot express subtree binds, and the crate
+  # refuses a run whose merged config declares any hygiene key —
+  # always-rendered defaults would refuse EVERY run on such a host,
+  # because the "layers declared nothing" exemption never applies
+  # to a generated layer that carries the curated template. A
+  # VM-backend host therefore seeds NO defaults; the sidecar rule
+  # stays additive, so a repo that runs the bind backends on the
+  # same host still gets its own entries from the sidecar (and a
+  # user who really wants the template on a VM host can write the
+  # same lines into `myconfig.ai.dev.mysbx.config.masked` — the
+  # option is still there, only its DEFAULT is backend-aware).
+  # `backend = null` (the choice left to the sidecar) seeds the
+  # defaults: a sidecar that then picks a VM backend is a
+  # repo-level decision that meets the repo-level refusal, and the
+  # run tells the operator exactly that.
+  // lib.optionalAttrs (
+    cfg.config.backend != null
+    && !builtins.elem cfg.config.backend [
+      "krun"
+      "microvm-qemu"
+      "microvm-ch"
+    ]
+    && cfg.config.masked != [ ]
+  ) { masked = cfg.config.masked; }
+  // lib.optionalAttrs (
+    cfg.config.backend != null
+    && !builtins.elem cfg.config.backend [
+      "krun"
+      "microvm-qemu"
+      "microvm-ch"
+    ]
+    && cfg.config.protected != [ ]
+  ) { protected = cfg.config.protected; }
   // lib.optionalAttrs (cfg.config.memory != null) { inherit (cfg.config) memory; }
   // lib.optionalAttrs (cfg.config.scratchSize != null) { "scratch-size" = cfg.config.scratchSize; }
   // lib.optionalAttrs (cfg.config.cpus != null) { inherit (cfg.config) cpus; }
@@ -2230,9 +2260,7 @@ in
                 p != ""
                 && !lib.hasPrefix "/" p
                 && !lib.hasPrefix "~" p
-                && lib.all (c: c != "" && c != "." && c != "..") (
-                  lib.splitString "/" (lib.removeSuffix "/" p)
-                )
+                && lib.all (c: c != "" && c != "." && c != "..") (lib.splitString "/" (lib.removeSuffix "/" p))
               )
             );
             default = [
@@ -2274,9 +2302,7 @@ in
                 p != ""
                 && !lib.hasPrefix "/" p
                 && !lib.hasPrefix "~" p
-                && lib.all (c: c != "" && c != "." && c != "..") (
-                  lib.splitString "/" (lib.removeSuffix "/" p)
-                )
+                && lib.all (c: c != "" && c != "." && c != "..") (lib.splitString "/" (lib.removeSuffix "/" p))
               )
             );
             default = [

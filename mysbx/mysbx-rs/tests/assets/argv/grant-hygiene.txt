@@ -49,6 +49,8 @@
 /synth/repo/.env
 --tmpfs
 /synth/repo/.aws
+--remount-ro
+/synth/repo/.aws
 --ro-bind
 /dev/null
 /synth/repo/.mcp.json
