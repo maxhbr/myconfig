@@ -2517,11 +2517,23 @@ what exists at launch:
   present masked directory** → empty tmpfs + `--remount-ro`
   (podman: `type=tmpfs,…,ro`) over it; **a present protected
   entry** → `--ro-bind` of the real path. An absent entry — or
-  one whose parent chain is not directories, which includes every
-  below-`.git`-FILE entry of a linked worktree or submodule
-  (round-2 B: the old `--dir` prerequisites made bwrap abort with
-  `Can't mkdir parents … Not a directory` in a real `git worktree
-  add` checkout) — is skipped, emitting nothing, creating nothing.
+  one whose parent chain is not directories (round-2 B: the old
+  `--dir` prerequisites made bwrap abort with `Can't mkdir parents
+  … Not a directory` in a real `git worktree add` checkout) — is
+  skipped, emitting nothing, creating nothing.
+- **A linked worktree's `.git/<rest>` entries target the git
+  dirs.** When the workspace's `.git` is a FILE and the run binds
+  the git dirs it points at (a live or once run — D13's
+  `git_dirs`, rw at their identity paths), `.git/<rest>` names
+  `<git-dir>/<rest>` in every bound git dir (the common dir and
+  the per-worktree gitdir), plus `<git-dir>/config.worktree` for
+  `.git/config`. So `.git/config` protects the common dir's
+  `config`, `.git/hooks` protects `<common>/hooks`. The binds are
+  identity binds (source = dest) emitted after the git-dir binds,
+  so they win; the same existence and symlink rules apply to the
+  mapped paths. A clone workspace binds no git dir and keeps the
+  workspace-path behavior. A submodule's `.git` FILE takes the same
+  path when its gitdir is bound.
 - **No symlink is ever followed below the workspace source.** A
   `masked`/`protected` entry whose path (or any parent component
   of it) is a symlink is a REFUSED run: `--ro-bind` resolves its
@@ -2538,10 +2550,29 @@ what exists at launch:
   a protect lands on top of the protect's ro-bind, and a protect
   below a mask is dropped from the protect set.
 
-The skip of an absent entry is not a hole the TOCTOU rule left:
-creating the path later hits the workspace bind, which is rw — the
-operator's own tree governs what appears there, and the
-deny-scan report names what does.
+**An absent entry is not protected against creation.** Creating the
+path later hits the workspace bind, which is rw, so the payload can
+write a `.env` or a `.mcp.json` the config meant to mask or protect.
+The launcher cannot close that gap without host writes; it detects
+it instead:
+
+- Every launch outside a session (dry runs and the detach handoff
+  excluded; a detached run's inner launch records) records the masked and protected
+  entries that are absent at launch (trailing `/` trimmed, one per
+  line) in `<sidecar>/hygiene-absent`, written atomically when the
+  sidecar directory exists.
+- The next launch reads the previous record first and prints
+  `mysbx: warning: <path> did not exist when the previous run
+  started and exists now — …` for each recorded entry that exists
+  now.
+- A `--once` or `run --result` launch, which waits for the payload,
+  repeats the check against its own launch set after the payload
+  exits (`… when this run started …`). The default exec launch
+  replaces the launcher, so only the next launch can report.
+
+The warning is the signal to review the file before a host tool
+trusts it; the entry is bound normally from the next launch on,
+because it now exists.
 
 #### Layering: the user layer is the baseline, the sidecar may only ADD
 

@@ -979,12 +979,16 @@ pub fn podman_run_argv(
     // here; the container's view of the bind IS the host tree), and
     // the tmpfs is `ro` at creation (`--mount type=tmpfs,ro`), the
     // fix for bwrap's finding-4 writable-tmpfs gap spelled in this
-    // backend's own idiom.
+    // backend's own idiom. A linked worktree's `.git/<rest>` entries
+    // map onto the git dirs bound above (`bound_git_dirs`).
+    let bound_git_dirs: &[PathBuf] = match params.workspace {
+        Workspace::Clone { .. } => &[],
+        _ => &repo.git_dirs,
+    };
     for entry in
-        crate::bwrap::workspace_grant_binds(cfg, &workspace_dest, &workspace_src).map_err(|e| {
-            Error::GrantHygiene {
-                message: e.to_string(),
-            }
+        crate::bwrap::workspace_grant_layout(cfg, &workspace_dest, &workspace_src, bound_git_dirs)
+            .map_err(|e| Error::GrantHygiene {
+            message: e.to_string(),
         })?
     {
         if let Some(protected) = check_dest(&entry.dest) {

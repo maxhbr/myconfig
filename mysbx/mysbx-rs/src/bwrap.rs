@@ -1034,9 +1034,12 @@ pub fn bwrap_argv(
     // HOST checkout — the reviewer measured `.env`, `.aws/` and
     // `--dir`-created directories left behind — so an absent entry
     // is skipped and D37 states existence-at-launch as the
-    // contract (a created `.env` is repo content the deny-scan
-    // report names, and a worktree's `.git` FILE makes its
-    // below-`.git` entries skip instead of aborting the run). A
+    // contract: an absent entry is NOT protected against creation;
+    // the launcher records the absent set and warns when one
+    // appears (`hygiene_absent_launch_check` in lib.rs). In a
+    // linked worktree a `.git/<rest>` entry maps onto the bound git
+    // dirs (`bound_git_dirs`), whose identity binds precede this
+    // section, so the ro-bind wins over their rw bind. A
     // masked DIRECTORY tmpfs is followed by `--remount-ro`
     // (finding 4: a plain `--tmpfs` is writable in-memory — the
     // mask must be unreadable AND un-creatable, and a writable
@@ -1047,7 +1050,11 @@ pub fn bwrap_argv(
     // workspace). The dest sits below the workspace bind, never on
     // a protected base path — checked once here so the guards
     // below see argv the builder stands behind.
-    let grant_binds = workspace_grant_layout(cfg, &workspace_dest, &workspace_src)?;
+    let bound_git_dirs: &[PathBuf] = match params.workspace {
+        Workspace::Clone { .. } => &[],
+        _ => &repo.git_dirs,
+    };
+    let grant_binds = workspace_grant_layout(cfg, &workspace_dest, &workspace_src, bound_git_dirs)?;
     for entry in grant_binds {
         if let Some(protected) = check_dest(&entry.dest, params.inner.is_some()) {
             return Err(Error::ProtectedDest {
@@ -2969,22 +2976,30 @@ pub struct GrantBind {
 /// a protected bind through it exposes host content).
 ///
 /// **Only entries that EXIST at launch are bound (PR-119 round-2
-/// A/B).** An absent entry — masked or protected, and a worktree's
-/// `.git` FILE makes `.git/config` absent the same as a plain
-/// missing file — is SKIPPED, not materialized: under a read-write
-/// workspace bind there is no namespace-local creation, bwrap
-/// mkdirs the dest's parent chain and every bind's mountpoint
-/// inside the bind, which lands on the HOST checkout (`--dir`,
-/// `--ro-bind /dev/null R/.env`, `--tmpfs R/.aws` all leave host
-/// paths behind — the reviewer reproduced each). A skipped entry
-/// narrows nothing: the workspace is read-write, so the payload
-/// can always CREATE a file the config meant to mask — that half
-/// of the promise is the deny-scan report's (a created `.env` is
-/// repo content a run's report names), and D37 states it.
+/// A/B).** An absent entry — masked or protected — is SKIPPED, not
+/// materialized: under a read-write workspace bind there is no
+/// namespace-local creation, bwrap mkdirs the dest's parent chain
+/// and every bind's mountpoint inside the bind, which lands on the
+/// HOST checkout (`--dir`, `--ro-bind /dev/null R/.env`,
+/// `--tmpfs R/.aws` all leave host paths behind — the reviewer
+/// reproduced each). A skipped entry narrows nothing: the
+/// workspace is read-write, so the payload can CREATE a file the
+/// config meant to mask or protect. The layout does not close that
+/// gap; the launcher detects it after the fact (the
+/// `hygiene-absent` record and its warnings, D37).
+///
+/// **Linked worktrees.** When `<workspace_src>/.git` is a FILE and
+/// `bound_git_dirs` is non-empty (the git dirs the backend binds rw
+/// at their identity paths), an entry `.git/<rest>` targets
+/// `<git_dir>/<rest>` in every bound git dir instead of the
+/// workspace path, plus `<git_dir>/config.worktree` for
+/// `.git/config`; source and dest are the same host path. Pass an
+/// empty slice when no git dir is bound (a clone workspace).
 pub fn workspace_grant_layout(
     cfg: &crate::merge::Merged,
     workspace_dest: &str,
     workspace_src: &str,
+    bound_git_dirs: &[PathBuf],
 ) -> Result<Vec<GrantBind>, Error> {
     let src_root = std::path::Path::new(workspace_src);
     // The trailing-`/`-stripped spelling of an entry — the PATH the
@@ -2998,9 +3013,9 @@ pub fn workspace_grant_layout(
     // themselves are checked separately: a symlinked final component
     // is a refusal, a symlinked PARENT redirects the mask itself).
     // Returns the symlink that was found, for the diagnosis.
-    let symlink_in_chain = |rel: &str| -> Option<std::path::PathBuf> {
-        let mut probe = src_root.to_path_buf();
-        for comp in std::path::Path::new(rel).components() {
+    let symlink_in_chain = |root: &Path, rel: &Path| -> Option<std::path::PathBuf> {
+        let mut probe = root.to_path_buf();
+        for comp in rel.components() {
             probe.push(comp);
             if std::fs::symlink_metadata(&probe)
                 .map(|md| md.file_type().is_symlink())
@@ -3019,36 +3034,67 @@ pub fn workspace_grant_layout(
         .iter()
         .map(|e| std::path::PathBuf::from(trimmed(e)))
         .collect();
-    let dest_of = |rel: &str| -> String {
-        format!(
-            "{}/{}",
-            workspace_dest.trim_end_matches('/'),
-            rel.trim_start_matches('/')
-        )
+    // Where ONE declared entry lives on the host: normally the entry
+    // below the workspace, bound at the same path below the workspace
+    // dest. In a linked worktree `<ws>/.git` is a FILE and the
+    // `.git/<rest>` entries live in the bound git dirs (the
+    // worktree's gitdir and the shared common dir, both bound rw at
+    // their identity paths), so the entry maps onto `<git-dir>/<rest>`
+    // in each of them, plus `config.worktree` for `config`. Each
+    // target is `(host root, path below it, dest)`.
+    let targets = |rel: &str| -> Vec<(PathBuf, PathBuf, String)> {
+        let rel_path = Path::new(rel);
+        let rest = rel_path
+            .strip_prefix(".git")
+            .ok()
+            .filter(|r| !r.as_os_str().is_empty());
+        let dot_git_is_file = std::fs::symlink_metadata(src_root.join(".git"))
+            .map(|md| md.file_type().is_file())
+            .unwrap_or(false);
+        match rest {
+            Some(rest) if dot_git_is_file && !bound_git_dirs.is_empty() => {
+                let mut subs = vec![rest.to_path_buf()];
+                if rest == Path::new("config") {
+                    subs.push(PathBuf::from("config.worktree"));
+                }
+                let mut out: Vec<(PathBuf, PathBuf, String)> = Vec::new();
+                for g in bound_git_dirs {
+                    for sub in &subs {
+                        let dest = g.join(sub).to_string_lossy().into_owned();
+                        if !out.iter().any(|(_, _, d)| *d == dest) {
+                            out.push((g.clone(), sub.clone(), dest));
+                        }
+                    }
+                }
+                out
+            }
+            _ => vec![(
+                src_root.to_path_buf(),
+                rel_path.to_path_buf(),
+                format!(
+                    "{}/{}",
+                    workspace_dest.trim_end_matches('/'),
+                    rel.trim_start_matches('/')
+                ),
+            )],
+        }
     };
-    // One DECLARED entry's host facts, or the reason it is skipped:
-    // absent entries (a missing file, or a parent that is not a
-    // directory — a worktree's `.git` FILE makes `.git/config`
-    // ENOTDIR-absent) are skipped, never materialized (PR-119
-    // round-2 A/B — under a rw workspace bind, bwrap's
-    // mountpoint/parent creation lands on the HOST checkout).
+    // One target's host facts, or the reason it is skipped: absent
+    // targets (a missing file, or a parent that is not a directory)
+    // are skipped, never materialized (PR-119 round-2 A/B — under a
+    // rw bind, bwrap's mountpoint/parent creation lands on the HOST).
     enum Fact {
         Dir,
         File,
         Skipped,
     }
-    let fact_of = |rel: &str| -> Fact {
-        let host = src_root.join(rel);
-        match std::fs::symlink_metadata(&host) {
+    let fact_of = |host: &Path| -> Fact {
+        match std::fs::symlink_metadata(host) {
             Ok(md) if md.is_dir() => Fact::Dir,
             // A present entry that is a symlink was refused by the
-            // chain check below before this runs; any other present
+            // chain check before this runs; any other present
             // non-directory (a plain file) is one.
             Ok(_) => Fact::File,
-            // Absent for ANY reason — a plain missing path, or an
-            // ENOTDIR from a `.git` FILE in the chain (round-2 B:
-            // the old code then tried to materialize the parent
-            // chain and bwrap aborted with "Can't mkdir parents").
             Err(_) => Fact::Skipped,
         }
     };
@@ -3069,26 +3115,26 @@ pub fn workspace_grant_layout(
             // a MASK as well: a mask through a symlinked parent
             // binds `/dev/null` at a redirected path and leaves the
             // real path unmasked.
-            if let Some(link) = symlink_in_chain(rel) {
-                return Err(Error::GrantSymlink {
-                    entry: entry.clone(),
-                    link: link.to_string_lossy().into_owned(),
-                });
-            }
-            match fact_of(rel) {
-                // Absent entries are skipped (round-2 A/B): no
-                // materialization, no host writes, and a worktree's
-                // `.git` FILE makes its below-`.git` entries skip
-                // instead of aborting.
-                Fact::Skipped => {}
-                Fact::Dir => out.push(GrantBind {
-                    dest: dest_of(rel),
-                    source: GrantSource::EmptyDir,
-                }),
-                Fact::File => out.push(GrantBind {
-                    dest: dest_of(rel),
-                    source: GrantSource::Null,
-                }),
+            for (root, sub, dest) in targets(rel) {
+                if let Some(link) = symlink_in_chain(&root, &sub) {
+                    return Err(Error::GrantSymlink {
+                        entry: entry.clone(),
+                        link: link.to_string_lossy().into_owned(),
+                    });
+                }
+                match fact_of(&root.join(&sub)) {
+                    // Absent targets are skipped (round-2 A/B): no
+                    // materialization, no host writes.
+                    Fact::Skipped => {}
+                    Fact::Dir => out.push(GrantBind {
+                        dest,
+                        source: GrantSource::EmptyDir,
+                    }),
+                    Fact::File => out.push(GrantBind {
+                        dest,
+                        source: GrantSource::Null,
+                    }),
+                }
             }
         }
         Ok(())
@@ -3110,34 +3156,27 @@ pub fn workspace_grant_layout(
                 continue; // an earlier protect covers it
             }
             seen.push(rel_path);
-            if let Some(link) = symlink_in_chain(rel) {
-                return Err(Error::GrantSymlink {
-                    entry: entry.clone(),
-                    link: link.to_string_lossy().into_owned(),
-                });
-            }
-            let host = src_root.join(rel);
-            match std::fs::symlink_metadata(&host) {
-                // Present and a directory: ro-bind the real thing.
-                Ok(md) if md.is_dir() => protects.push(GrantBind {
-                    dest: dest_of(rel),
-                    source: GrantSource::ExistingReadOnly {
-                        src: host.to_string_lossy().into_owned(),
-                    },
-                }),
-                // Present, not a directory (a symlinked final
-                // component was refused by the chain check above):
-                // a plain file — ro-bind it.
-                Ok(_) => protects.push(GrantBind {
-                    dest: dest_of(rel),
-                    source: GrantSource::ExistingReadOnly {
-                        src: host.to_string_lossy().into_owned(),
-                    },
-                }),
-                // Absent (or a `.git` FILE above it): skipped —
-                // materialization would write the host repo
-                // (round-2 A/B).
-                Err(_) => {}
+            for (root, sub, dest) in targets(rel) {
+                if let Some(link) = symlink_in_chain(&root, &sub) {
+                    return Err(Error::GrantSymlink {
+                        entry: entry.clone(),
+                        link: link.to_string_lossy().into_owned(),
+                    });
+                }
+                let host = root.join(&sub);
+                // Present (a directory, or a plain file — a symlinked
+                // final component was refused above): ro-bind the
+                // real thing. Absent: skipped — materialization would
+                // write the host repo (round-2 A/B).
+                match fact_of(&host) {
+                    Fact::Skipped => {}
+                    Fact::Dir | Fact::File => protects.push(GrantBind {
+                        dest,
+                        source: GrantSource::ExistingReadOnly {
+                            src: host.to_string_lossy().into_owned(),
+                        },
+                    }),
+                }
             }
         }
     }
@@ -3157,7 +3196,7 @@ pub fn workspace_grant_binds(
     workspace_dest: &str,
     workspace_src: &str,
 ) -> Result<Vec<GrantBind>, Error> {
-    workspace_grant_layout(cfg, workspace_dest, workspace_src)
+    workspace_grant_layout(cfg, workspace_dest, workspace_src, &[])
 }
 
 /// One bind of a host path into the sandbox, ro or rw, with the sandbox
@@ -4590,7 +4629,7 @@ mod tests {
     fn absent_entries_create_no_host_paths_and_no_dirs() {
         let base = grant_tmpdir("no-host-writes");
         let cfg = grant_merged(&[".env", ".aws/"], &[".git/config", ".deep/protected/file"]);
-        let binds = workspace_grant_layout(&cfg, "/ws", &base.to_string_lossy()).unwrap();
+        let binds = workspace_grant_layout(&cfg, "/ws", &base.to_string_lossy(), &[]).unwrap();
         assert!(
             binds.is_empty(),
             "absent entries must be skipped, not materialized: {binds:?}"
@@ -4605,7 +4644,7 @@ mod tests {
         }
         // A second pass answers identically (idempotent — nothing
         // became "present" through the first).
-        let again = workspace_grant_layout(&cfg, "/ws", &base.to_string_lossy()).unwrap();
+        let again = workspace_grant_layout(&cfg, "/ws", &base.to_string_lossy(), &[]).unwrap();
         assert_eq!(again, binds);
     }
 
@@ -4813,6 +4852,54 @@ mod tests {
         // The worktree's tree is unchanged — nothing was created.
         assert!(wt.join(".git").is_file());
         assert!(!wt.join(".git").exists() || wt.join(".git").is_file());
+
+        // With the worktree's git dirs bound (the real run: resolved
+        // and approved), `.git/<rest>` maps onto the git dirs: the
+        // common dir's `config` and `hooks` are ro-bound at their
+        // identity paths AFTER the rw git-dir binds, so the main
+        // repository's config and hooks are not writable.
+        let resolved = crate::repo::resolve(&wt, None).unwrap();
+        let common = std::fs::canonicalize(main.join(".git")).unwrap();
+        assert!(resolved.git_dirs.contains(&common), "{resolved:?}");
+        let mut cfg = cfg;
+        cfg.git_dirs = vec![common.clone()];
+        let repo = Repo {
+            root: wt.clone(),
+            sidecar: base.join("wt.mysbx"),
+            git_dirs: resolved.git_dirs.clone(),
+            worktrees: None,
+        };
+        let binds =
+            workspace_grant_layout(&cfg, "/ws", &wt.to_string_lossy(), &repo.git_dirs).unwrap();
+        let common_config = common.join("config").to_string_lossy().into_owned();
+        let common_hooks = common.join("hooks").to_string_lossy().into_owned();
+        for want in [&common_config, &common_hooks] {
+            assert!(
+                binds.iter().any(|b| b.dest == *want
+                    && matches!(&b.source, GrantSource::ExistingReadOnly { src } if src == want)),
+                "{want} must be protected: {binds:?}"
+            );
+        }
+        let argv = bwrap_argv(&cfg, &repo, &Payload::Shell, &HostEnv::new(), &params()).unwrap();
+        let common_s = common.to_string_lossy().into_owned();
+        let rw_common = argv
+            .windows(3)
+            .position(|w| w[0] == "--bind" && w[1] == common_s && w[2] == common_s)
+            .expect("the common dir is bound rw");
+        for want in [&common_config, &common_hooks] {
+            let ro = argv
+                .windows(3)
+                .position(|w| w[0] == "--ro-bind" && w[1] == *want && w[2] == *want)
+                .unwrap_or_else(|| panic!("{want} ro-bind missing: {argv:?}"));
+            assert!(
+                ro > rw_common,
+                "the protect must follow the rw git-dir bind"
+            );
+        }
+        assert!(
+            !argv.iter().any(|a| a == "--dir"),
+            "no --dir may be emitted: {argv:?}"
+        );
     }
 
     /// PR-119 round-2 C: a protect ABOVE a mask must not re-expose

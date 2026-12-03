@@ -6497,6 +6497,16 @@ fn sandbox_pipeline(
     if !backends::find(backend).is_some_and(|row| row.podman()) {
         cmd.env_clear();
     }
+    // config.md D37: an absent `masked`/`protected` entry is not
+    // bound, so the payload can create it in the rw workspace. Warn
+    // about entries that appeared since the previous run's launch and
+    // record this launch's absent set; a waited run re-checks after
+    // the payload.
+    let hygiene_absent = if session.is_none() && !preflight_only {
+        hygiene_absent_launch_check(&merged, &repo)
+    } else {
+        Vec::new()
+    };
     match mode {
         // The outer's handoff (detach.md B4 step 2): registry, lock,
         // state file and the dtach spawn — everything above was the
@@ -6608,6 +6618,7 @@ fn sandbox_pipeline(
                 egress_child,
                 egress_run_dir_path.as_deref(),
             );
+            warn_hygiene_appeared(&repo.root, &hygiene_absent, "this run");
             if let Some(temp) = &once {
                 *once_kept = once::teardown(temp, &repo);
             }
@@ -6625,6 +6636,7 @@ fn sandbox_pipeline(
                 // results; a live run keeps `<sidecar>/result.json`.
                 session.as_ref().map(|s| s.result.clone()),
             );
+            warn_hygiene_appeared(&repo.root, &hygiene_absent, "this run");
             cleanup_per_run_state(
                 waypipe_child,
                 merged
@@ -6641,6 +6653,63 @@ fn sandbox_pipeline(
             exit
         }
     }
+}
+
+/// The sidecar file holding the `masked`/`protected` entries that
+/// were absent at the last live launch (config.md D37), one per line.
+const HYGIENE_ABSENT_FILE: &str = "hygiene-absent";
+
+/// The declared `masked`/`protected` entries absent below `root` —
+/// the ones the grant layout skips, which the rw workspace lets the
+/// payload create (config.md D37).
+fn hygiene_absent_entries(merged: &merge::Merged, root: &std::path::Path) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for entry in merged.masked.iter().chain(merged.protected.iter()) {
+        let rel = entry.trim_end_matches('/').to_owned();
+        if !out.contains(&rel) && std::fs::symlink_metadata(root.join(&rel)).is_err() {
+            out.push(rel);
+        }
+    }
+    out
+}
+
+/// Warn about each of `absent` that exists below `root` now: the
+/// entry was not protected against creation (config.md D37).
+fn warn_hygiene_appeared(root: &std::path::Path, absent: &[String], when: &str) {
+    for rel in absent {
+        if std::fs::symlink_metadata(root.join(rel)).is_ok() {
+            eprintln!(
+                "mysbx: warning: {} did not exist when {when} started and exists now — \
+                 masked/protected entries absent at launch are not protected against \
+                 creation (config.md D37); review it before a host tool trusts it",
+                root.join(rel).display()
+            );
+        }
+    }
+}
+
+/// The launch half of the D37 creation check: warn about entries the
+/// previous launch recorded as absent that exist now, then record this
+/// launch's absent set in the sidecar (when it exists). Returns this
+/// launch's absent set for the post-run re-check of a waited run.
+fn hygiene_absent_launch_check(merged: &merge::Merged, repo: &repo::Repo) -> Vec<String> {
+    let record = repo.sidecar.join(HYGIENE_ABSENT_FILE);
+    if let Ok(text) = std::fs::read_to_string(&record) {
+        let previous: Vec<String> = text
+            .lines()
+            .filter(|l| !l.is_empty())
+            .map(str::to_owned)
+            .collect();
+        warn_hygiene_appeared(&repo.root, &previous, "the previous run");
+    }
+    let absent = hygiene_absent_entries(merged, &repo.root);
+    if repo.sidecar.is_dir() {
+        let body: String = absent.iter().map(|e| format!("{e}\n")).collect();
+        if let Err(e) = write_atomically(&record, &body) {
+            eprintln!("mysbx: {e}");
+        }
+    }
+    absent
 }
 
 /// The per-run host state a WAITED run cleans up after the backend
@@ -9928,8 +9997,9 @@ const SIDECAR_TEMPLATE_ROOT: &str = r#"# mysbx sidecar config
 # inside the sandbox by launch-time binds — masked = PRESENT paths
 # bound to /dev/null (files) or an empty ro dir (directories), an
 # ABSENT entry skipped, never materialized on the host; protected
-# = present paths ro-bound, absent ones skipped. Both layers
-# declare; the lists concatenate, so a sidecar may only ADD
+# = present paths ro-bound, absent ones skipped. An absent entry
+# is NOT protected against creation: the payload may create it, and
+# mysbx warns once it exists. Both layers declare; the lists concatenate, so a sidecar may only ADD
 # (narrow), never remove. The bind-mount backends enforce both —
 # krun and the microvm backends refuse the run, except the seeded
 # defaults of the host's generated user layer, which travel with

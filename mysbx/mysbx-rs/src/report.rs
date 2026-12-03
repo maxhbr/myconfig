@@ -408,9 +408,11 @@ pub fn lines(r: &Report<'_>) -> Vec<String> {
     if !r.merged.masked.is_empty() {
         // Existence at launch is the contract (PR-119 round-2 A): an
         // absent entry is skipped, never materialized — under the rw
-        // workspace bind the stub would land on the host checkout.
+        // workspace bind the stub would land on the host checkout —
+        // so the payload can create it; the launcher warns when it
+        // appears.
         p(format!(
-            "masked:         {} (present entries bound to /dev/null or an empty ro dir; absent ones skipped — D37)",
+            "masked:         {} (present entries bound to /dev/null or an empty ro dir; absent ones skipped and creatable, warned about once created — D37)",
             r.merged.masked.join(", ")
         ));
     }
@@ -458,7 +460,7 @@ pub fn lines(r: &Report<'_>) -> Vec<String> {
                 })
                 .collect();
             p(format!(
-                "protected:      {} (present entries bound ro, absent ones skipped — D37)",
+                "protected:      {} (present entries bound ro, absent ones skipped and creatable, warned about once created — D37)",
                 shown.join(", ")
             ));
         }

@@ -7613,6 +7613,69 @@ fn a_session_refused_before_its_first_clone_still_writes_its_record() {
 }
 
 #[test]
+fn an_absent_protected_entry_created_by_the_payload_is_warned_about() {
+    // config.md D37: an absent protected entry is not bound, so the
+    // payload can create it in the rw workspace. A waited run warns
+    // after the payload; the next launch warns about what appeared
+    // since the previous launch's record.
+    let (inv, repo, sidecar) = fixture_with_backend("hygiene-absent-created", &[]);
+    std::fs::write(
+        sidecar.join("config.toml"),
+        "backend = \"bubblewrap\"\nprotected = [\".mcp.json\"]\n",
+    )
+    .unwrap();
+    let planted = repo.join(".mcp.json");
+    let stub = repo.parent().unwrap().join("stub-bwrap");
+    std::fs::write(
+        &stub,
+        format!("#!/bin/sh\n: > '{}'\n", planted.to_string_lossy()),
+    )
+    .unwrap();
+    std::fs::set_permissions(&stub, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let run = || {
+        let mut cmd = spawn_with_args(&inv, &["run", "--result", "--", "ls"]);
+        cmd.env("MYSBX_BWRAP", &stub);
+        let out = cmd.output().expect("failed to spawn mysbx");
+        (
+            out.status.code(),
+            String::from_utf8_lossy(&out.stderr).into_owned(),
+        )
+    };
+    let (code, stderr) = run();
+    assert_eq!(code, Some(0), "{stderr}");
+    assert!(planted.exists(), "the stub plants the entry: {stderr}");
+    assert!(
+        stderr.contains(&format!(
+            "{} did not exist when this run started",
+            planted.display()
+        )),
+        "{stderr}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(sidecar.join("hygiene-absent")).unwrap(),
+        ".mcp.json\n"
+    );
+    // The next launch: the recorded absent entry exists now.
+    let (code, stderr) = run();
+    assert_eq!(code, Some(0), "{stderr}");
+    assert!(
+        stderr.contains(&format!(
+            "{} did not exist when the previous run started",
+            planted.display()
+        )),
+        "{stderr}"
+    );
+    assert!(
+        !stderr.contains("did not exist when this run started"),
+        "a present entry is not re-reported: {stderr}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(sidecar.join("hygiene-absent")).unwrap(),
+        ""
+    );
+}
+
+#[test]
 fn a_refused_result_run_honors_the_sidecar_override() {
     // PR-119 round-2 E: the wrapper ignored `--sidecar ALT`, writing
     // the record into the DEFAULT sidecar's result.json instead of
