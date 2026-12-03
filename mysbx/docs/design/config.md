@@ -1471,7 +1471,9 @@ The `[[host-services]]` rows (D34) are the proxy-only channel's
 counterpart of these keys: they name HOST loopback services a
 `network = "proxy-only"` run may reach through the per-run egress
 broker, and they ride the same per-backend honesty rule — a backend
-without the broker channel refuses them.
+without the broker channel refuses them. `mysbx check` (cli.md D33)
+states this pairing table's violations of a merged config without a
+run (the D20/D21/D34 legality is its first invariant group).
 
 ### D22: the sandbox's own SSH keypair, generated into the sidecar state
 
@@ -1914,6 +1916,8 @@ proxy holds the model credential, and the sandbox reaches only that
 proxy. The rules below make "no credential in the sandbox" an
 enforced property instead of an intention. They apply to the profile
 only — `network = "shared"` keeps today's `forward-env` behaviour.
+`mysbx check` (cli.md D33) states the credential-shape findings of a
+merged config without a run; the refusal here is the run-time half.
 
 **Forward-env is narrowed to the display/locale/editor base.** Under
 the profile the forwarded environment is exactly

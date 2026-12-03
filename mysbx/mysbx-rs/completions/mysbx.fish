@@ -335,6 +335,7 @@ complete -c mysbx -f -n '__mysbx_no_verb' -a help -d 'Print this help'
 complete -c mysbx -f -n '__mysbx_no_verb' -a session -d 'The session group: list | destroy | hunk | fetch | merge | push | diff'
 complete -c mysbx -f -n '__mysbx_no_verb' -a worktree -d 'The worktree group: list | diff | hunk'
 complete -c mysbx -f -n '__mysbx_no_verb' -a status -d 'The one-command overview: init state, effective config, sessions, worktrees'
+complete -c mysbx -f -n '__mysbx_no_verb' -a check -d 'Print the merged effective config and the statically decidable boundary invariants (pure, no run)'
 complete -c mysbx -f -n '__mysbx_no_verb' -a attach -d 'Connect this terminal to the detached run of the live repo (or of --session NAME)'
 complete -c mysbx -f -n '__mysbx_no_verb' -a doctor -d 'Host health check of the configured backend (or the named ones)'
 complete -c mysbx -f -n '__mysbx_no_verb' -a diagnose -d 'The diagnose group: read the egress broker\'s decision log (egress)'
@@ -451,8 +452,10 @@ complete -c mysbx -n '__mysbx_in_podman_load_image' -l test -d 'Report the state
 complete -c mysbx -n '__mysbx_in_podman_load_image' -l image -x -d 'Image reference to load (overrides $MYSBX_PODMAN_IMAGE; the pinned tarball is still loaded)'
 
 # `doctor [BACKEND...]`: the backends to check instead of the
-# configured one.
+# configured one, plus the --fix repair-hint flag (bd
+# myconfig-nj1s).
 complete -c mysbx -f -n '__mysbx_in_doctor' -a 'bubblewrap podman-gvisor nono podman-krun' -d 'Backend to check'
+complete -c mysbx -f -n '__mysbx_in_doctor' -l fix -d 'Print the known repair as explicit fix lines (never writes anything)'
 
 # `diagnose`: one sub-verb today, `egress`, with its two flags.
 complete -c mysbx -f -n '__mysbx_in_diagnose' -a egress -d 'Read the proxy-only broker\'s decision log back'
