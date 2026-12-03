@@ -30,6 +30,31 @@
 let
   cfg = config.myconfig.ai.dev.mysbx;
 
+  # The curated D37 hygiene templates (the idea file's clampdown
+  # study): named so the generator can tell the DEFAULT from an
+  # EXPLICIT user value — on a VM backend only the defaults are
+  # suppressed (PR-119 finding 5), never what the host spelled out
+  # itself.
+  maskedDefault = [
+    ".env"
+    ".env.local"
+    ".npmrc"
+    ".netrc"
+    ".pgpass"
+    ".pypirc"
+    ".aws/"
+    ".kube/"
+    ".cargo/credentials.toml"
+    ".docker/config.json"
+  ];
+  protectedDefault = [
+    ".git/config"
+    ".git/hooks"
+    ".gitmodules"
+    ".mcp.json"
+    ".devcontainer"
+  ];
+
   # Nix has no `builtins.toToml` (only `builtins.fromTOML`), so the
   # nixpkgs TOML generator is the equivalent: it renders `[[mounts]]`
   # arrays of tables and an `[env]` table, which is exactly the subset
@@ -546,42 +571,49 @@ let
   }
   # The D37 writable-grant hygiene sets: rendered in declaration
   # order (option default order for a host that adds nothing), the
-  # user layer's baseline a sidecar may only extend. Rendered ONLY
-  # when the host-wide `backend` is not one of the three virtiofs VM
-  # backends (PR-119 finding 5): `krun`, `microvm-qemu` and
-  # `microvm-ch` cannot express subtree binds, and the crate
-  # refuses a run whose merged config declares any hygiene key —
-  # always-rendered defaults would refuse EVERY run on such a host,
-  # because the "layers declared nothing" exemption never applies
-  # to a generated layer that carries the curated template. A
-  # VM-backend host therefore seeds NO defaults; the sidecar rule
-  # stays additive, so a repo that runs the bind backends on the
-  # same host still gets its own entries from the sidecar (and a
-  # user who really wants the template on a VM host can write the
-  # same lines into `myconfig.ai.dev.mysbx.config.masked` — the
-  # option is still there, only its DEFAULT is backend-aware).
-  # `backend = null` (the choice left to the sidecar) seeds the
-  # defaults: a sidecar that then picks a VM backend is a
-  # repo-level decision that meets the repo-level refusal, and the
-  # run tells the operator exactly that.
-  // lib.optionalAttrs (
-    cfg.config.backend != null
-    && !builtins.elem cfg.config.backend [
-      "krun"
-      "microvm-qemu"
-      "microvm-ch"
-    ]
-    && cfg.config.masked != [ ]
-  ) { masked = cfg.config.masked; }
-  // lib.optionalAttrs (
-    cfg.config.backend != null
-    && !builtins.elem cfg.config.backend [
-      "krun"
-      "microvm-qemu"
-      "microvm-ch"
-    ]
-    && cfg.config.protected != [ ]
-  ) { protected = cfg.config.protected; }
+  # user layer's baseline a sidecar may only extend. The curated
+  # DEFAULTS are suppressed on the three virtiofs VM backends
+  # (PR-119 finding 5): `krun`, `microvm-qemu` and `microvm-ch`
+  # cannot express subtree binds, and the crate refuses a run whose
+  # merged config declares any hygiene key — always-rendered
+  # defaults would refuse EVERY run on such a host, because the
+  # "layers declared nothing" exemption never applies to a
+  # generated layer that carries the curated template. An EXPLICIT
+  # value is never suppressed: a host that spells its own entries
+  # out meets the run-side refusal, which is the honest answer —
+  # the generated layer silently dropping what the host configured
+  # would be the dishonest one. `backend = null` (the choice left
+  # to the sidecar) seeds the defaults: a sidecar that then picks a
+  # VM backend is a repo-level decision that meets the repo-level
+  # refusal, and the run tells the operator exactly that.
+  //
+    lib.optionalAttrs
+      (
+        cfg.config.backend == null
+        || !(builtins.elem cfg.config.backend [
+          "krun"
+          "microvm-qemu"
+          "microvm-ch"
+        ])
+        || cfg.config.masked != maskedDefault
+      )
+      {
+        masked = cfg.config.masked;
+      }
+  //
+    lib.optionalAttrs
+      (
+        cfg.config.backend == null
+        || !(builtins.elem cfg.config.backend [
+          "krun"
+          "microvm-qemu"
+          "microvm-ch"
+        ])
+        || cfg.config.protected != protectedDefault
+      )
+      {
+        protected = cfg.config.protected;
+      }
   // lib.optionalAttrs (cfg.config.memory != null) { inherit (cfg.config) memory; }
   // lib.optionalAttrs (cfg.config.scratchSize != null) { "scratch-size" = cfg.config.scratchSize; }
   // lib.optionalAttrs (cfg.config.cpus != null) { inherit (cfg.config) cpus; }
@@ -2263,18 +2295,7 @@ in
                 && lib.all (c: c != "" && c != "." && c != "..") (lib.splitString "/" (lib.removeSuffix "/" p))
               )
             );
-            default = [
-              ".env"
-              ".env.local"
-              ".npmrc"
-              ".netrc"
-              ".pgpass"
-              ".pypirc"
-              ".aws/"
-              ".kube/"
-              ".cargo/credentials.toml"
-              ".docker/config.json"
-            ];
+            default = maskedDefault;
             description = ''
               Writable-grant hygiene, the masked set
               (./docs/design/config.md D37): workspace-relative paths
@@ -2305,13 +2326,7 @@ in
                 && lib.all (c: c != "" && c != "." && c != "..") (lib.splitString "/" (lib.removeSuffix "/" p))
               )
             );
-            default = [
-              ".git/config"
-              ".git/hooks"
-              ".gitmodules"
-              ".mcp.json"
-              ".devcontainer"
-            ];
+            default = protectedDefault;
             description = ''
               Writable-grant hygiene, the protected set
               (./docs/design/config.md D37): workspace-relative paths

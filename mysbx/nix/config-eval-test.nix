@@ -390,6 +390,31 @@ let
         myconfig.ai.dev.mysbx.krun.nix.scratchSize = "100g";
       }
     ];
+    # The D37 hygiene defaults are backend-aware (PR-119 finding 5,
+    # bd myconfig-z5we): a VM-backend host (`krun`, `microvm-qemu`,
+    # `microvm-ch`) cannot express subtree binds and the crate
+    # REFUSES a merged config that declares any hygiene key, so the
+    # generator seeds the curated `masked`/`protected` template
+    # ONLY on the non-VM backends — always-seeded defaults would
+    # refuse every run on a VM host. A VM-backend host's generated
+    # layer therefore carries NO hygiene keys; the null backend
+    # (the choice left to the sidecar) still seeds them.
+    vmBackendNoHygiene = generated [
+      {
+        myconfig.ai.dev.mysbx.krun.enable = true;
+        myconfig.ai.dev.mysbx.config.backend = "krun";
+      }
+    ];
+    vmBackendExplicitHygiene = generated [
+      {
+        myconfig.ai.dev.mysbx.krun.enable = true;
+        myconfig.ai.dev.mysbx.config.backend = "krun";
+        # The explicit spelling a user who WANTS the template on a VM
+        # host writes — the option is still there, only its DEFAULT
+        # is backend-aware.
+        myconfig.ai.dev.mysbx.config.masked = [ ".config/syncthing" ];
+      }
+    ];
     # The nested-virt key (docs/design/config.md D27): `null` (the
     # default) leaves the decision to the sidecar, so the generated
     # layer carries no key; an explicit host-wide value reaches the
@@ -1029,6 +1054,8 @@ pkgs.runCommand "mysbx-generated-config-test"
       limits
       scratchDefault
       scratchDirectOnly
+      vmBackendNoHygiene
+      vmBackendExplicitHygiene
       nestedVirtOn
       nestedVirtOff
       mustUseSessionOn
@@ -1210,6 +1237,22 @@ pkgs.runCommand "mysbx-generated-config-test"
       || fail "krun.nix.scratchSize did not default config.scratchSize" "$scratchDefault"
     grep -q '^scratch-size = "100g"$' "$scratchDirectOnly" \
       || fail "the direct-only krun host (podman off) lost its scratch-size default" "$scratchDirectOnly"
+
+    # ... the D37 hygiene keys are backend-aware (PR-119 finding 5): a
+    # VM-backend host's generated layer carries NO seeded
+    # `masked`/`protected` defaults (they would refuse every run),
+    # an EXPLICIT option still reaches the layer, and the non-VM
+    # default host keeps its curated template (checked against
+    # `$nonoBackend`, whose own non-VM backend must carry it).
+    if grep -q '^masked\|^protected' "$vmBackendNoHygiene"; then
+      fail "the VM-backend host was seeded hygiene defaults (they would refuse every run)" "$vmBackendNoHygiene"
+    fi
+    grep -q '^masked = \[".config/syncthing"\]$' "$vmBackendExplicitHygiene" \
+      || fail "the explicit masked entry did not survive the backend gate" "$vmBackendExplicitHygiene"
+    grep -q '^masked' "$nonoBackend" \
+      || fail "the non-VM backend lost its curated masked template" "$nonoBackend"
+    grep -q '^protected' "$nonoBackend" \
+      || fail "the non-VM backend lost its curated protected template" "$nonoBackend"
     if grep -qE '^(memory|cpus|pids-limit|scratch-size) ' "$nonoBackend"; then
       fail "an unset limit option leaked a key" "$nonoBackend"
     fi
