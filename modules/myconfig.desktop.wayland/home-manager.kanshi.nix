@@ -192,9 +192,19 @@ let
   waybarApplet = profileNames != [ ] && config.programs.waybar.enable;
 in
 {
+  # Import order defines match priority: kanshi takes the FIRST matching
+  # profile in config order, and the module system's mkMerge appends list
+  # definitions in *reverse* module import order (lib/modules.nix reverses
+  # the module list before merging). Reversing the file list here cancels
+  # that out, so alphabetical file order == priority order in the generated
+  # kanshi config: a profile in `aaa.nix` beats one in `zzz.nix`. Use this
+  # for wildcard profiles, which must sort AFTER any serial-specific
+  # profile of the same monitor (e.g. zUFO1.nix vs desk.nix).
   imports = lib.optionals (builtins.pathExists layoutsDir) (
     map (n: layoutsDir + "/${n}") (
-      lib.filter (lib.hasSuffix ".nix") (builtins.attrNames (builtins.readDir layoutsDir))
+      lib.reverseList (
+        lib.filter (lib.hasSuffix ".nix") (builtins.attrNames (builtins.readDir layoutsDir))
+      )
     )
   );
 
