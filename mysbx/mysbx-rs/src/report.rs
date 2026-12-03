@@ -115,6 +115,13 @@ pub struct Report<'a> {
     /// myconfig-0ql) instead of exec'ing — the `mode:` line must not
     /// say "executing" for a run whose outcome is interpreted.
     pub result: bool,
+    /// The deny-scan findings (config.md D37): dotenv/credential-
+    /// shaped file paths found by the launch-time host-side walk of
+    /// the ro mount sources and the workspace, pre-rendered as
+    /// report lines (the walk itself lives in lib.rs — this module
+    /// is pure, so the caller passes the strings in). Report-only:
+    /// no masking, no refusal.
+    pub deny_scan: Vec<String>,
 }
 
 /// Render the report as `## `-prefixed stdout lines, without trailing
@@ -389,6 +396,54 @@ pub fn lines(r: &Report<'_>) -> Vec<String> {
            (D35)"
                 .to_string(),
         );
+    }
+
+    // The writable-grant hygiene sets (config.md D37): listed like
+    // the mounts are — a masked path is the one place the run's
+    // repo mount is narrower than "rw and wholesale", and the
+    // operator reading the report must see it. Mask wins over
+    // protect: a path in both sets is masked only.
+    if !r.merged.masked.is_empty() {
+        p(format!(
+            "masked:         {} (bound to /dev/null or an empty ro dir, materialized at launch — D37)",
+            r.merged.masked.join(", ")
+        ));
+    }
+    if !r.merged.protected.is_empty() {
+        let masked: Vec<&str> = r.merged.masked.iter().map(String::as_str).collect();
+        let protected_only: Vec<&str> = r
+            .merged
+            .protected
+            .iter()
+            .map(String::as_str)
+            .filter(|e| !masked.contains(e))
+            .collect();
+        if !protected_only.is_empty() {
+            p(format!(
+                "protected:      {} (bound ro when present, empty-materialized when absent — D37)",
+                protected_only.join(", ")
+            ));
+        }
+    }
+    // The per-row `deny-paths` vetoes: one line per row that carries
+    // any, the same one-per-entry shape the mounts get.
+    for m in &r.merged.mounts {
+        if !m.deny_paths.is_empty() {
+            p(format!(
+                "deny-paths:     {} (bound to /dev/null inside the mount of {} — D37)",
+                m.deny_paths.join(", "),
+                m.path
+            ));
+        }
+    }
+    // The deny-scan findings (config.md D37): report-only warnings
+    // from the launch-time walk of the ro mount sources and the
+    // workspace — dotenv/credential-shaped files the configuration
+    // did NOT mask. One `warning:` line each, never a refusal and
+    // never a mask: the report is where the operator reads what the
+    // run is about to expose.
+    for finding in &r.deny_scan {
+        p(format!("warning:        {finding}"));
     }
 
     // The workspace of this run (workspace.md D1): the live repo —
@@ -957,12 +1012,14 @@ mod tests {
                     path: "/synth/shared".into(),
                     dest: None,
                     mode: Mode::Rw,
+                    deny_paths: Vec::new(),
                 },
                 Mount {
                     file: false,
                     path: "/synth/shared/sub".into(),
                     dest: Some("/inside".into()),
                     mode: Mode::Ro,
+                    deny_paths: Vec::new(),
                 },
             ],
             env,
@@ -982,6 +1039,8 @@ mod tests {
             profile: None,
             default_agent: None,
             must_use_session: false,
+            masked: Vec::new(),
+            protected: Vec::new(),
             multiplexer: Multiplexer::None,
             display: Display::Off,
         };
@@ -1032,6 +1091,7 @@ mod tests {
             payload,
             dry_run,
             result: false,
+            deny_scan: Vec::new(),
         })
     }
 
@@ -1152,6 +1212,7 @@ mod tests {
             payload: &Payload::Shell,
             dry_run: true,
             result: false,
+            deny_scan: Vec::new(),
         })
         .join("\n");
         assert!(
@@ -1211,6 +1272,7 @@ mod tests {
             payload: &Payload::Shell,
             dry_run: true,
             result: false,
+            deny_scan: Vec::new(),
         })
         .join("\n");
         assert!(
@@ -1302,6 +1364,7 @@ mod tests {
                 payload: &Payload::Shell,
                 dry_run: true,
                 result: false,
+                deny_scan: Vec::new(),
             })
             .join("\n");
             assert!(
@@ -1377,6 +1440,7 @@ mod tests {
             payload: &Payload::Shell,
             dry_run: true,
             result: false,
+            deny_scan: Vec::new(),
         })
         .join("\n");
         assert!(
@@ -1437,6 +1501,7 @@ mod tests {
             payload: &Payload::Shell,
             dry_run: false,
             result: false,
+            deny_scan: Vec::new(),
         })
         .join("\n");
         assert!(joined.contains("network:        shared"), "{joined}");
@@ -1503,6 +1568,7 @@ mod tests {
             payload: &Payload::Shell,
             dry_run: true,
             result: false,
+            deny_scan: Vec::new(),
         })
         .join("\n");
         assert!(
@@ -1566,6 +1632,7 @@ mod tests {
             payload: &Payload::Shell,
             dry_run: true,
             result: false,
+            deny_scan: Vec::new(),
         })
         .join("\n");
         assert!(
@@ -1635,6 +1702,7 @@ mod tests {
                     payload,
                     dry_run: true,
                     result: false,
+                    deny_scan: Vec::new(),
                 })
                 .join("\n")
             };
@@ -1733,6 +1801,7 @@ mod tests {
                 payload: &Payload::Shell,
                 dry_run: true,
                 result: false,
+                deny_scan: Vec::new(),
             })
             .join("\n")
         };
@@ -1831,6 +1900,7 @@ mod tests {
                 payload,
                 dry_run: true,
                 result: false,
+                deny_scan: Vec::new(),
             })
             .join("\n")
         };
@@ -1883,6 +1953,7 @@ mod tests {
             payload: &Payload::Shell,
             dry_run: true,
             result: false,
+            deny_scan: Vec::new(),
         })
         .join("\n");
         assert!(
@@ -1920,6 +1991,7 @@ mod tests {
             payload: &Payload::Shell,
             dry_run: true,
             result: false,
+            deny_scan: Vec::new(),
         })
         .join("\n");
         assert!(
@@ -1950,6 +2022,7 @@ mod tests {
             path: "/synth/granted".into(),
             dest: None,
             mode: Mode::Ro,
+            deny_paths: Vec::new(),
         });
         let params = Params {
             shell: "/synth/bin/bash",
@@ -1992,6 +2065,7 @@ mod tests {
             payload: &payload,
             dry_run: true,
             result: false,
+            deny_scan: Vec::new(),
         });
         assert!(
             out.contains(&"##   ro /synth/granted -> /synth/granted  [command line]".to_owned()),
@@ -2055,6 +2129,7 @@ mod tests {
             payload: &Payload::Command(vec!["ls".into()]),
             dry_run: false,
             result: true,
+            deny_scan: Vec::new(),
         })
         .join("\n");
         assert!(
@@ -2121,6 +2196,7 @@ mod tests {
             payload: &Payload::Shell,
             dry_run: true,
             result: false,
+            deny_scan: Vec::new(),
         })
         .join("\n");
         assert!(
@@ -2215,6 +2291,7 @@ mod tests {
             payload: &Payload::Shell,
             dry_run: true,
             result: false,
+            deny_scan: Vec::new(),
         })
         .join("\n");
         assert!(
@@ -2290,6 +2367,7 @@ mod tests {
                 payload: &Payload::Shell,
                 dry_run: true,
                 result: false,
+                deny_scan: Vec::new(),
             })
             .join("\n")
         };
@@ -2303,6 +2381,80 @@ mod tests {
         assert!(
             !joined.contains("host-services:"),
             "no rows, no line: {joined}"
+        );
+    }
+
+    #[test]
+    fn grant_hygiene_sets_and_deny_scan_findings_get_report_lines() {
+        // config.md D37: the merged sets are part of the run's visible
+        // policy — `masked:`/`protected:` lines like the mounts get,
+        // one `deny-paths:` line per row that carries any, and one
+        // `warning:` line per deny-scan finding. Mask wins over
+        // protect: a path in both sets appears as masked only.
+        let (repo, mut merged, host) = fixture_report();
+        merged.masked = vec![".env".to_owned(), ".git/config".to_owned()];
+        merged.protected = vec![".git/config".to_owned(), ".mcp.json".to_owned()];
+        merged.mounts[1].deny_paths = vec!["/synth/shared/sub/token".to_owned()];
+        let params = Params {
+            shell: "/synth/bin/bash",
+            tools_path: "/synth/bin",
+            bin_sh: None,
+            nix_conf: None,
+            ca_bundle: None,
+            policy_paths: &[],
+            mux_entry: None,
+            agent: None,
+            waypipe: None,
+            workspace: Workspace::Live,
+            inner: None,
+            detachable: false,
+            egress: None,
+            npmrc: None,
+            node_major: None,
+        };
+        let joined = lines(&Report {
+            repo: &repo,
+            sidecar_exists: true,
+            user_config: Path::new("/synth/xdg/mysbx/config.toml"),
+            user_config_exists: true,
+            sidecar_config: Path::new("/synth/repo.mysbx/config.toml"),
+            sidecar_config_exists: false,
+            parent_configs: &[],
+            merged: &merged,
+            backend_from_cli: false,
+            user_mount_count: 1,
+            cli_mount_count: 0,
+            host_env: &host,
+            dropped_env: &[],
+            placeholder_env: &[],
+            reserved_env: &[],
+            params: &params,
+            bwrap_bin: "bwrap",
+            backend: "bubblewrap",
+            image: None,
+            payload: &Payload::Shell,
+            dry_run: true,
+            result: false,
+            deny_scan: vec![
+                "/synth/repo holds a dotenv/credential-shaped file the configuration does not mask: .env.production".to_owned(),
+            ],
+        })
+        .join("\n");
+        assert!(
+            joined.contains("masked:         .env, .git/config"),
+            "{joined}"
+        );
+        assert!(
+            joined.contains("protected:      .mcp.json"),
+            "a path in both sets is masked only: {joined}"
+        );
+        assert!(
+            joined.contains("deny-paths:     /synth/shared/sub/token"),
+            "{joined}"
+        );
+        assert!(
+            joined.contains("warning:        /synth/repo holds"),
+            "{joined}"
         );
     }
 }

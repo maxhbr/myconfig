@@ -59,6 +59,15 @@
   #               home-manager activation writes via rsync, not
   #               `home.file`). The source is dereferenced the same
   #               way as `home.file` entries.
+  # `exclude`  — relative targets OMITTED from the copied tree
+  #               (config.md D37, per-kind excluded files): the
+  #               store-tree-build-time filter for files the tool
+  #               must not see inside the sandbox (opencode's
+  #               `service.json` — host-side service state, not
+  #               configuration). A `dir/<child>` spelling excludes
+  #               the child and everything below it. The `mounts`
+  #               are UNCHANGED: the mounted tree simply does not
+  #               carry the excluded paths.
   #
   # Returns `{ tree, mounts }`:
   #   `tree`   — the dereferenced copy derivation;
@@ -71,6 +80,7 @@
       name,
       homeDirectory ? null,
       extraFiles ? { },
+      exclude ? [ ],
     }:
     let
       # Home-manager's own trick (modules/files.nix `sourceStorePath`): a
@@ -122,8 +132,15 @@
         else
           t;
       inSubtree = target: builtins.any (sub: target == sub || lib.hasPrefix "${sub}/" target) subtrees;
+      # The D37 exclusion filter: an excluded target (or anything
+      # below an excluded directory) never reaches the copy list.
+      excluded =
+        target:
+        builtins.any (
+          ex: target == ex || lib.hasPrefix "${ex}/" target
+        ) exclude;
       entries = lib.mapAttrs' (target: v: lib.nameValuePair (normalize target) v) (
-        lib.filterAttrs (target: _: inSubtree (normalize target)) homeFile
+        lib.filterAttrs (target: _: inSubtree (normalize target) && !excluded (normalize target)) homeFile
       );
 
       # `extraFiles` are entries the host does NOT deploy through
@@ -137,7 +154,9 @@
           target = normalize target;
           enable = true;
         }
-      ) (lib.filterAttrs (target: _: inSubtree (normalize target)) extraFiles);
+      ) (
+        lib.filterAttrs (target: _: inSubtree (normalize target) && !excluded (normalize target)) extraFiles
+      );
 
       # Home-manager's own deployment skips `enable = false` entries
       # (modules/files.nix `enabledFiles`); the copies must match, or a

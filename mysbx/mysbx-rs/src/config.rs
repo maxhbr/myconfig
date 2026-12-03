@@ -506,6 +506,15 @@ pub struct Mount {
     /// a DIRECTORY and a file grant a single file — the grant
     /// emitters pick the flag from this flag (nono.rs section 4).
     pub file: bool,
+    /// Host subpaths inside this otherwise-granted mount that the run
+    /// binds to `/dev/null` — the per-row `deny-paths` veto
+    /// (docs/design/config.md D37, bd myconfig-f852): omac's key,
+    /// the missing expression between "mount all" and "refuse".
+    /// Written in the D8 spellings and canonicalized by the merge
+    /// together with the row's `path`; the merge REFUSES an entry
+    /// that is not at-or-below its own row's canonicalized source
+    /// (a veto outside the granted tree can never bind).
+    pub deny_paths: Vec<String>,
 }
 
 // The repo itself is deliberately not part of the schema: it is the sidecar's
@@ -718,6 +727,23 @@ pub struct Config {
     /// step 4-bis of the pipeline (lib.rs), like the profile gate
     /// of D30.
     pub must_use_session: Option<bool>,
+    /// Workspace-relative paths bound to `/dev/null` (files) or an
+    /// empty read-only directory (directories) whether or not they
+    /// exist at launch (docs/design/config.md D37, bd
+    /// myconfig-f852): the clampdown TOCTOU fix — a file cannot
+    /// appear mid-session where the mask sits. Both layers declare;
+    /// the lists concatenate like `state-dirs` (the D15 merge
+    /// precedent) with dedup keeping the first occurrence, so a
+    /// sidecar may only ADD (narrow), never remove.
+    pub masked: Vec<String>,
+    /// Workspace-relative paths bound READ-ONLY when present and
+    /// empty-materialized when absent (docs/design/config.md D37):
+    /// the host-persistence guard for files inside the writable
+    /// workspace that execute on the host's next UNSANDBOXED run
+    /// (`.git/config`, git hooks, agent config). Mask wins over
+    /// protect — a path in both lists is masked. Same layer rule as
+    /// [`Config::masked`].
+    pub protected: Vec<String>,
 }
 
 impl Default for Config {
@@ -747,6 +773,8 @@ impl Default for Config {
             profile: None,
             default_agent: None,
             must_use_session: None,
+            masked: Vec::new(),
+            protected: Vec::new(),
         }
     }
 }
@@ -804,6 +832,8 @@ impl Config {
         "pids-limit",
         "store",
         "must-use-session",
+        "masked",
+        "protected",
     ];
 
     /// Parse a configuration from TOML text.
@@ -945,6 +975,14 @@ impl Config {
                 "must-use-session" => {
                     config.must_use_session = Some(boolean(value, "must-use-session")?)
                 }
+                // masked/protected (config.md D37): workspace-relative
+                // paths, the same spelling rules as `state-dirs`
+                // entries — they name paths below the WORKSPACE bind
+                // (the repo root in a live run, the clone in a session
+                // run, D13/D3), so neither a host path nor an ambiguous
+                // climbing component can mean anything there.
+                "masked" => config.masked = workspace_paths(value, "masked")?,
+                "protected" => config.protected = workspace_paths(value, "protected")?,
                 // The config key D22 replaced: the sandbox's own SSH
                 // keypair is ALWAYS generated now, so the key decides
                 // nothing anymore. A config written for the old schema
@@ -998,6 +1036,7 @@ fn mounts(value: &Value) -> Result<Vec<Mount>, Error> {
         let mut path = None;
         let mut dest = None;
         let mut mode = Mode::Ro;
+        let mut deny_paths: Vec<String> = Vec::new();
         for (key, value) in t {
             match key.as_str() {
                 "path" => {
@@ -1013,6 +1052,22 @@ fn mounts(value: &Value) -> Result<Vec<Mount>, Error> {
                     )?)
                 }
                 "mode" => mode = Mode::parse(string(value, &format!("{at}: mode"))?, &at)?,
+                // The per-row subtree veto (config.md D37): host paths
+                // in the D8 spellings, canonicalized by the merge with
+                // the row's own `path` and refused there when outside
+                // it — the parser only checks the SHAPE.
+                "deny-paths" => {
+                    let items = value.as_array().ok_or_else(|| {
+                        Error::Schema(format!(
+                            "{at}: deny-paths: expected an array of strings, found {}",
+                            value.type_name()
+                        ))
+                    })?;
+                    for (i, v) in items.iter().enumerate() {
+                        let entry_at = format!("{at}: deny-paths #{}", i + 1);
+                        deny_paths.push(host_path(string(v, &entry_at)?, &entry_at)?);
+                    }
+                }
                 other => return Err(unknown(&at, other)),
             }
         }
@@ -1023,9 +1078,68 @@ fn mounts(value: &Value) -> Result<Vec<Mount>, Error> {
             path,
             dest,
             mode,
+            deny_paths,
         });
     }
     Ok(out)
+}
+
+/// Parse the `masked`/`protected` lists (config.md D37): arrays of
+/// WORKSPACE-relative paths — the same spelling rules as `state-dirs`
+/// entries (no leading `/`, no `~/`, no `.`/`..`), because they name
+/// paths below the workspace bind, not host locations. The MESSAGE is
+/// workspace-specific (not [`state_dir_path`]'s): a masked entry is
+/// narrowed inside the repo/clone bind, never inside the sandbox home.
+fn workspace_paths(value: &Value, key: &str) -> Result<Vec<String>, Error> {
+    let items = value.as_array().ok_or_else(|| {
+        Error::Schema(format!(
+            "{key}: expected an array of strings, found {}",
+            value.type_name()
+        ))
+    })?;
+    let bad = |at: &str, why: &str, path: &str| {
+        Error::Schema(format!(
+            "{at}: must be a relative path below the workspace ({why}): `{path}`"
+        ))
+    };
+    items
+        .iter()
+        .enumerate()
+        .map(|(i, v)| {
+            let at = format!("{key} #{}", i + 1);
+            let path = string(v, &at)?;
+            if path.is_empty() {
+                return Err(bad(&at, "must not be empty", path));
+            }
+            if path.starts_with('/') {
+                return Err(bad(
+                    &at,
+                    "no leading `/` — the entry names a path inside the repo/clone the run mounts",
+                    path,
+                ));
+            }
+            if path.starts_with('~') {
+                return Err(bad(
+                    &at,
+                    "no `~/` prefix — the workspace is not the host home",
+                    path,
+                ));
+            }
+            // A SINGLE trailing `/` spells a DIRECTORY (the `.aws/`
+            // convention of the default template): trim it before the
+            // component walk, keep it in the stored spelling.
+            let walked = path.strip_suffix('/').unwrap_or(path);
+            for component in walked.split('/') {
+                if component.is_empty() {
+                    return Err(bad(&at, "no empty `//` components", path));
+                }
+                if component == "." || component == ".." {
+                    return Err(bad(&at, "no `.` or `..` components", path));
+                }
+            }
+            Ok(path.to_owned())
+        })
+        .collect()
 }
 
 /// Parse the `git-dirs` approval list: an array of host-path strings,

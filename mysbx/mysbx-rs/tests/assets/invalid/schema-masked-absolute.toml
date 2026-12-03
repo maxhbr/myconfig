@@ -1,0 +1,6 @@
+# masked/protected entries are paths RELATIVE to the workspace bind —
+# the repo root in a live run, the clone in a session run (config.md
+# D37). Every spelling that could make the dest escape the workspace is
+# a schema error, the same rule the state-dirs entries follow: absolute,
+# `~/`, empty components, `.`, `..`.
+masked = ["/etc/passwd"]

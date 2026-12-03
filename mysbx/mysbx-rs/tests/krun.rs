@@ -60,6 +60,8 @@ fn base(network: bool) -> Merged {
         profile: None,
         default_agent: None,
         must_use_session: false,
+        masked: Vec::new(),
+        protected: Vec::new(),
         multiplexer: Multiplexer::None,
         display: mysbx::config::Display::Off,
     }
@@ -71,6 +73,7 @@ fn make_mount(path: &str, dest: Option<&str>, mode: Mode) -> Mount {
         path: path.to_string(),
         dest: dest.map(|d| d.to_string()),
         mode,
+        deny_paths: Vec::new(),
     }
 }
 
@@ -748,7 +751,7 @@ fn a_mount_covering_a_state_dir_is_refused() {
     )
     .unwrap_err();
     assert!(
-        matches!(&err, mysbx::krun::Error::HiddenMount { dest, hidden }
+        matches!(&err, mysbx::krun::Error::HiddenMount { dest, hidden, .. }
             if dest == "/mysbx-home/.claude" && hidden == "/mysbx-home/.claude/projects"),
         "{err}"
     );

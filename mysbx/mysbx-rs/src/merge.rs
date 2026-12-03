@@ -236,6 +236,22 @@ pub struct Merged {
     /// of the merge may re-decide it. Enforced at start (step 4-bis
     /// in lib.rs): a `true` refuses every run without `--session`.
     pub must_use_session: bool,
+    /// Workspace-relative paths bound to `/dev/null` (files) or an
+    /// empty read-only directory (directories), materialized at
+    /// launch whether or not present (config.md D37): both layers'
+    /// entries, user layer first, deduplicated keeping the first
+    /// occurrence — the D15 concatenation rule, so a sidecar may
+    /// only ADD (narrow), never remove. Mask wins over protect: a
+    /// path in both lists is masked (the argv builders consult the
+    /// masked set first). Enforced per backend (the refusal matrix
+    /// of D37): bind-based on bwrap/nono/podman, refused on the
+    /// virtiofs VM backends.
+    pub masked: Vec<String>,
+    /// Workspace-relative paths bound READ-ONLY when present and
+    /// empty-materialized when absent (config.md D37): the same
+    /// layer rule as `masked`. A path in both lists is MASKED — the
+    /// argv builders check `masked` first.
+    pub protected: Vec<String>,
 }
 
 impl Merged {
@@ -383,6 +399,17 @@ pub enum Error {
         earlier_port: u16,
         later_port: u16,
     },
+    /// A `deny-paths` entry (docs/design/config.md D37) resolves
+    /// outside its own `[[mounts]]` row's canonicalized source: a
+    /// veto outside the granted tree can never bind as a `/dev/null`
+    /// bind after the mount, so it is refused in the layer that
+    /// wrote it — a hard error, never a silent no-op.
+    DenyPathOutsideMount {
+        file: PathBuf,
+        raw: String,
+        mount: PathBuf,
+        resolved: PathBuf,
+    },
     /// Reading or parsing one of the layers failed.
     Load(String),
 }
@@ -435,6 +462,20 @@ impl fmt::Display for Error {
                  different ports ({earlier_port} vs {later_port}); a row's name selects \
                  exactly one forward — align the rows or drop one \
                  (docs/design/config.md D34)"
+            ),
+            Error::DenyPathOutsideMount {
+                file,
+                raw,
+                mount,
+                resolved,
+            } => write!(
+                f,
+                "{}: deny-paths `{raw}` resolves to {}, which is not inside the \
+                 mount source {} — a veto outside the granted tree can never bind \
+                 (docs/design/config.md D37)",
+                file.display(),
+                resolved.display(),
+                mount.display()
             ),
             Error::Load(m) => f.write_str(m),
         }
@@ -606,6 +647,12 @@ fn fold_two(
         // is resolved, never refused (the child repo may demand what
         // the parent host config does not, and the reverse).
         must_use_session: later.must_use_session.or(earlier.must_use_session),
+        // masked/protected (config.md D37): the D15 concatenation
+        // rule — the child (sidecar/child in a chain) may only ADD,
+        // never remove; dedup keeps the first occurrence so the
+        // declaration order stays visible.
+        masked: dedupe(&earlier.masked, &later.masked),
+        protected: dedupe(&earlier.protected, &later.protected),
         // The chain is consumed by the fold: the folded layer has no
         // parent of its own.
         parent: None,
@@ -843,6 +890,7 @@ pub fn load_layer_chain(
                 dest: m.dest,
                 mode: m.mode,
                 file: m.file,
+                deny_paths: m.deny_paths,
             })
             .collect();
         cfg.git_dirs = canonicalize_git_dirs(&cfg, &current, home)?
@@ -998,11 +1046,43 @@ fn canonicalize_layer(
             // nono grant flag later. Symlinks are already resolved by
             // the canonicalize, so metadata reports the real target's
             // kind — a mount never grants a thing it does not bind.
-            let file = std::fs::symlink_metadata(&canon)
+            let is_file = std::fs::symlink_metadata(&canon)
                 .map(|md| !md.is_dir())
                 .unwrap_or(false);
             let mut m = m.clone();
-            m.file = file;
+            m.file = is_file;
+            // The row's `deny-paths` vetoes (config.md D37): the same
+            // D8 treatment as the row's own path — resolved against
+            // this layer's directory and canonicalized — plus the
+            // containment rule: a veto outside the row's source can
+            // never bind, so it is a hard error here, in the layer
+            // that wrote it, rather than a silent no-op later.
+            m.deny_paths = m
+                .deny_paths
+                .iter()
+                .enumerate()
+                .map(|(j, raw)| {
+                    let at = format!("[[mounts]] #{}: deny-paths #{}", i + 1, j + 1);
+                    let resolved = resolve_path(raw, home, config_dir);
+                    let canon_denied =
+                        std::fs::canonicalize(&resolved).map_err(|e| Error::Canonicalize {
+                            file: file.to_owned(),
+                            key: at.clone(),
+                            raw: raw.clone(),
+                            path: resolved.clone(),
+                            source: e.to_string(),
+                        })?;
+                    if !canon_denied.starts_with(&canon) {
+                        return Err(Error::DenyPathOutsideMount {
+                            file: file.to_owned(),
+                            raw: raw.clone(),
+                            mount: canon.clone(),
+                            resolved: canon_denied,
+                        });
+                    }
+                    Ok(canon_denied.to_string_lossy().into_owned())
+                })
+                .collect::<Result<Vec<String>, Error>>()?;
             Ok((canon, m))
         })
         .collect()
@@ -1218,6 +1298,7 @@ pub fn merge(
             dest: m.dest.clone(),
             mode: m.mode,
             file: m.file,
+            deny_paths: m.deny_paths.clone(),
         })
         .collect();
 
@@ -1383,7 +1464,36 @@ pub fn merge(
             .must_use_session
             .or(user.must_use_session)
             .unwrap_or(false),
+        // masked/protected (config.md D37): the D15 concatenation
+        // rule — user layer first, sidecar entries added, dedup
+        // keeping the first occurrence. A sidecar may only ADD
+        // (narrow): the entries form a set the later layer can
+        // never shrink, so repo-side configuration cannot lift a
+        // host-wide mask.
+        masked: dedupe_workspace_paths(&user.masked, &sidecar.masked),
+        protected: dedupe_workspace_paths(&user.protected, &sidecar.protected),
     })
+}
+
+/// Concatenate the `masked`/`protected` entries of the two layers
+/// (config.md D37): user layer first, sidecar's added, dedup keeping
+/// the first occurrence — the D15 rule. The entries are workspace-
+/// relative paths validated by the parser, so nothing canonicalizes
+/// against the host here (the same no-op as `state-dirs`).
+fn dedupe_workspace_paths(user: &[String], sidecar: &[String]) -> Vec<String> {
+    let mut seen: Vec<&str> = Vec::new();
+    user.iter()
+        .chain(sidecar.iter())
+        .filter(|e| {
+            if seen.contains(&e.as_str()) {
+                false
+            } else {
+                seen.push(e.as_str());
+                true
+            }
+        })
+        .cloned()
+        .collect()
 }
 
 /// Resolve, canonicalize and validate one host path of a run flag
@@ -3702,5 +3812,96 @@ mod tests {
         )
         .unwrap();
         assert!(merged.forward_env.is_empty());
+    }
+
+    #[test]
+    fn masked_and_protected_concatenate_user_first() {
+        // config.md D37, the D15 rule: user entries first, the
+        // sidecar's added, dedup keeping the first occurrence. A
+        // sidecar may only ADD — the merged set can never be SMALLER
+        // than what the user layer alone declared, which is what
+        // makes "the user layer is the baseline" true.
+        let user = cfg("masked = [\".env\", \".npmrc\"]\nprotected = [\".mcp.json\"]\n");
+        let sidecar = cfg("masked = [\".npmrc\", \".netrc\"]\nprotected = [\".devcontainer\"]\n");
+        let merged = merge(user, sidecar, &user_file(), &sidecar_file(), &no_home()).unwrap();
+        assert_eq!(merged.masked, vec![".env", ".npmrc", ".netrc"]);
+        assert_eq!(merged.protected, vec![".mcp.json", ".devcontainer"]);
+    }
+
+    #[test]
+    fn masked_stay_empty_when_neither_layer_declares() {
+        let merged = merge(
+            cfg("backend = \"bubblewrap\"\n"),
+            cfg(""),
+            &user_file(),
+            &sidecar_file(),
+            &no_home(),
+        )
+        .unwrap();
+        assert!(merged.masked.is_empty());
+        assert!(merged.protected.is_empty());
+    }
+
+    #[test]
+    fn deny_paths_are_canonicalized_against_their_row() {
+        // The per-row veto (config.md D37): each entry canonicalizes
+        // like a mount path (D8) — existing, resolved — and lands on
+        // the row's canonicalized deny list.
+        let base = tmpdir("deny-canonicalize");
+        let granted = dir(&base, &["tree"]);
+        std::fs::write(granted.join("credentials"), "secret\n").unwrap();
+        let user = cfg(&format!(
+            "[[mounts]]\npath = \"{}\"\nmode = \"ro\"\ndeny-paths = [\"{}/credentials\"]\n",
+            granted.display(),
+            granted.display()
+        ));
+        let merged = merge(
+            user,
+            Config::default(),
+            &user_file(),
+            &sidecar_file(),
+            &no_home(),
+        )
+        .unwrap();
+        assert_eq!(merged.mounts[0].deny_paths.len(), 1);
+        assert!(merged.mounts[0].deny_paths[0].ends_with("/tree/credentials"));
+    }
+
+    #[test]
+    fn deny_paths_outside_the_mount_are_refused() {
+        // A veto outside the granted tree can never bind as a
+        // /dev/null bind after the mount, so the merge refuses it in
+        // the layer that wrote it — a hard error naming the entry,
+        // the row and the resolved path, never a silent no-op.
+        let base = tmpdir("deny-outside");
+        let granted = dir(&base, &["tree"]);
+        let outside = dir(&base, &["elsewhere"]);
+        let user = cfg(&format!(
+            "[[mounts]]\npath = \"{}\"\nmode = \"ro\"\ndeny-paths = [\"{}\"]\n",
+            granted.display(),
+            outside.display()
+        ));
+        let e = merge(
+            user,
+            Config::default(),
+            &user_file(),
+            &sidecar_file(),
+            &no_home(),
+        )
+        .unwrap_err();
+        match e {
+            Error::DenyPathOutsideMount {
+                ref raw,
+                ref mount,
+                ref resolved,
+                ..
+            } => {
+                assert_eq!(raw, &outside.to_string_lossy().to_string());
+                assert!(mount.ends_with("tree"));
+                assert_eq!(resolved, &outside);
+            }
+            other => panic!("wrong error: {other}"),
+        }
+        assert!(e.to_string().contains("not inside the mount source"), "{e}");
     }
 }

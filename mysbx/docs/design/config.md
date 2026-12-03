@@ -2407,3 +2407,181 @@ same kind of refusal.
 file `init` writes is OUTSIDE the repo (D2): the operator reads it before
 the first run, exactly as with the built-in template. Nothing about the
 merge order changes — the sidecar still wins over the user layer (D7).
+
+### D37: writable-grant hygiene — `[masked]`, `[protected]`, `deny-paths`, deny-scan
+
+The repo bind is rw and wholesale (D13): the payload can read and write
+everything in the repository. That trust covers *code*; it does not have
+to cover every secret the operator parked next to it — a `.env` with
+deployment tokens, a `credentials.toml`, a stray `id_rsa`. And a granted
+ro mount of a *subtree* may carry a credential file inside it, where no
+guard looks (D14 refuses home mounts, D15 state-tree policy checks guard
+the sidecar — nothing vets arbitrary granted subtrees). This record adds
+the three path-based narrowing keys the related-work study distilled from
+clampdown and omac (bd myconfig-f852,
+ideas/writable-grant-hygiene.md): **masked** and **protected** paths
+inside the writable workspace, **deny-paths** inside granted mounts, and
+a **deny-scan** report for granted ro mount sources.
+
+#### The keys
+
+```toml
+masked = [".env", ".cargo/credentials.toml"]     # repo-relative, workspace-shaped
+protected = [".git/config", ".mcp.json"]          # repo-relative, workspace-shaped
+
+[[mounts]]
+path = "~/.config/something"
+dest = "/mysbx-home/.config/something"
+deny-paths = ["~/.config/something/id_rsa"]     # host-shaped, must be inside the mount
+```
+
+- **`masked`** = workspace-relative paths bound to `/dev/null` (a file)
+  or to an empty read-only directory (a directory entry), **materialized
+  at launch WHETHER OR NOT PRESENT**. This is clampdown's TOCTOU fix: a
+  plain "mask if present" leaves the payload free to *create* `.env`
+  after the check, so the mask must exist before the payload runs and
+  cannot be written around. A masked path is unreadable AND unwritable
+  from inside — writing to it hits the read-only `/dev/null` bind.
+- **`protected`** = workspace-relative paths bound READ-ONLY when
+  present, empty-materialized when absent. The payload may *read*
+  them (`.git/config` is needed for git to work at all) but never
+  *write* them — the host-persistence guard: a file inside a writable
+  grant that executes on the host's next *unsandboxed* run (agent
+  config, git hooks) must not be writable from inside the box.
+- **Mask wins over protect**: a path in both lists is masked, never
+  protected — the stricter bind is the only sound combination, and the
+  resolved set is computed once at merge time.
+- **`deny-paths`** = a per-`[[mounts]]` row key vetoing HOST subpaths
+  inside that otherwise-granted mount: the row grants the tree, the key
+  carves out the one credential file inside it — the missing expression
+  between "mount all" and "refuse" (omac's `filesystem.deny`). It does
+  NOT apply to the repo (that is `[masked]`); a `deny-paths` entry
+  outside its own row's mount source is a schema error, refused at
+  parse time. Emitted as `/dev/null` binds AFTER the mount — later
+  argv binds win.
+
+**Path grammar.** `masked`/`protected` entries are workspace-relative:
+the same spelling rules as `state-dirs` (no leading `/`, no `~/`, no
+`.`/`..`), because they name paths *below the workspace bind* (the repo
+root in a live run, the clone in a session run — D13/D3), and the
+in-sandbox location is exactly `<workspace>/<entry>`. `deny-paths`
+entries are HOST paths in the D8 spellings (absolute, `~/…`, relative to
+the declaring file), canonicalized eagerly like every other host path,
+and each must be at-or-below its own row's canonicalized `path`.
+
+#### Materialization-at-launch
+
+A masked (or absent-protected) entry is materialized at launch, before
+the backend starts: bwrap binds `/dev/null` (a file entry) or an
+empty tmpfs directory (a directory entry — `.aws/`, `.kube/` are
+directories) over `<workspace>/<entry>`, whether or not that path
+exists on the host. The payload can therefore neither read a
+pre-existing secret nor create one where the mask sits. There is no
+background re-scan watch (omac's 10-second scanner is a deliberate
+non-goal): materialization makes the watch unnecessary — the bind
+cannot be bypassed by writing the file later.
+
+Materialization does NOT touch the host tree: the `/dev/null`/tmpfs
+bind exists only inside the sandbox's mount namespace. `.env` stays on
+the host, readable by the operator's unsandboxed tools.
+
+#### Layering: the user layer is the baseline, the sidecar may only ADD
+
+Both keys concatenate like `state-dirs` (D15's merge precedent): the
+user layer's entries first, the sidecar's added, deduplicated keeping
+the first occurrence. A sidecar may add masked/protected entries beyond
+the host-wide baseline; it may NOT remove one — the entries are a
+*set*, not a list the later layer replaces, so a sidecar "removing" an
+entry is a no-op (it was never a list to rewrite), and the merged set
+only ever grows. This is D13's doctrine in a new spelling: the repo is
+rw by design, masking is narrowing the OPERATOR configures (defaults
+included), and repo-side configuration (a sidecar) can never widen it.
+
+#### The default template
+
+The generated user layer (`myconfig.ai.dev.mysbx.config.masked` /
+`.protected`, seeded by the NixOS module) ships a curated default set
+distilled from clampdown:
+
+- masked: `.env`, `.env.local`, `.npmrc`, `.netrc`, `.pgpass`,
+  `.pypirc`, `.aws/`, `.kube/`, `.cargo/credentials.toml`,
+  `.docker/config.json`;
+- protected: `.git/config`, `.git/hooks`, `.gitmodules`, `.mcp.json`,
+  `.devcontainer`.
+
+**The resolved open question — `.envrc` is NOT in the default masked
+set.** A masked `.envrc` breaks `direnv` inside the sandbox (direnv
+reads `.envrc`; the masked bind hands it `/dev/null`), and direnv
+workflows are legitimate inside mysbx (the operator's own nix-based
+repos use them; the sandbox home carries a working direnv). The
+default therefore EXCLUDES `.envrc` and relies on the deny-scan report
+(below) to name it as a warning — an `.envrc` typically *exports
+secrets from other files* rather than containing them, and masking it
+would deny a working tool to protect a file that usually sources the
+already-masked `.env`. A repo that wants it masked writes it in the
+sidecar: `masked = [".envrc"]` narrows further, which the merge rule
+admits. `allow-domains`-style host-wide config (`…config.masked`)
+may of course include it — the default is a *curated* starting set,
+not a cap.
+
+#### Per-backend honesty: the refusal matrix
+
+Enforcement is bind-mount-based: Landlock cannot deny a subtree of a
+granted rw tree, so the masks/denies ride the argv of the backends
+that build bind lists. The `krun`, `microvm-qemu` and `microvm-ch`
+backends share their trees over virtiofs, where no per-subpath bind
+can be expressed — the D34 per-backend honesty rule applies:
+
+| backend | `masked`/`protected`/`deny-paths` | deny-scan | excluded files |
+| --- | --- | --- | --- |
+| `bubblewrap` | ✓ (bwrap binds after the repo bind) | ✓ | ✓ |
+| `nono` | ✓ (same bwrap view; nono Landlock unchanged) | ✓ | ✓ |
+| `podman-gvisor` | ✓ (`--mount type=bind` of `/dev/null` after the mounts) | ✓ | ✓ |
+| `podman-krun` | ✓ (same builder; the binds are host-side podman mounts) | ✓ | ✓ |
+| `krun` | **refused** (exit 70) | ✓ (host-side walk) | ✓ |
+| `microvm-qemu` | **refused** (exit 70) | ✓ | ✓ |
+| `microvm-ch` | **refused** (exit 70) | ✓ | ✓ |
+
+**The resolved open question — flat refusal, not
+masked-path-exists.** The degraded VM variant ("refuse only when a
+masked path exists at launch") was REJECTED: it is a TOCTOU rule
+wearing a denial's clothes — the check races the very appearance of
+the file that materialization exists to handle, and a config that
+is *sometimes* enforced is worse than one that is honestly refused
+(the operator switches the backend or removes the key). The refusal
+sits at step 4b of the pipeline (lib.rs), BEFORE the session clone
+and the `--dry-run` early return, so a dry run audits it too; it
+names the backend and the reason (virtiofs shares cannot express
+subtree masking), and the keys are never silently dropped
+(D34: refuse-or-announce, never accept-and-ignore). The refusal is
+gated on the merged set being non-empty PLUS a default-template
+exemption: a VM run whose layers declared NOTHING is a run with no
+masking policy at all and proceeds (the host-wide generated layer
+carries the default set, so a VM host that seeds it refuses every
+VM run — the honest outcome; the host operator removes the seeding
+for VM-first repos or switches the repo's backend).
+
+#### Deny-scan: the report-only walk
+
+At launch, one walk of the ro mount *sources* (and the workspace for
+`.envrc`-shaped files): files whose names match the dotenv/credential
+shape (`.env*`, `*credentials*`, `*id_rsa*`, `*.pem`, `.netrc`,
+`.npmrc`, `.pgpass`, `.pypirc`, `.envrc`) are listed in the
+`--verbose` report as `warning:` lines. Report-only: no masking, no
+refusal — omac's "warn, don't silently pass" without adopting its
+dialogs. The walk runs HOST-side before the backend starts, so it
+works on every backend.
+
+#### Deliberate non-goals
+
+- **Not content inspection.** Nothing reads the masked files; the masks
+  are path-based binds decided by the trusted layers.
+- **Not a repo-content trust change.** D13 stands: the repo is rw by
+  design; masking is operator-configured narrowing, and repo-side
+  configuration can never widen it (the merge rule above).
+- **No background re-scan watch.** Materialization-at-launch makes the
+  watch unnecessary, and a background scanner is a host-side process
+  model mysbx deliberately lacks.
+- **Not the repo mount's replacement.** `must-use-session` (D35) stays
+  the stronger tool for repos whose *code itself* must stay out; the
+  mask set is for the secrets parked next to trusted code.

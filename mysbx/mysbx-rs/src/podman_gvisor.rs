@@ -963,6 +963,31 @@ pub fn podman_run_argv(
             }
         };
 
+    // 5a-bis. the writable-grant hygiene binds (config.md D37): the
+    // same materialized masks/protects the bwrap backend emits,
+    // computed by the SAME helper (`workspace_grant_binds`) so the
+    // two argv builders cannot drift — a `--mount type=bind` of
+    // `/dev/null` for a file entry, an empty tmpfs for a directory
+    // one, the existing path ro-bound for a present `protected`
+    // entry. Emitted AFTER the workspace bind, like bwrap's.
+    for entry in crate::bwrap::workspace_grant_binds(cfg, &workspace_dest, &workspace_src) {
+        if let Some(protected) = check_dest(&entry.dest) {
+            return Err(Error::ProtectedDest {
+                dest: entry.dest,
+                protected,
+            });
+        }
+        match entry.source {
+            crate::bwrap::GrantSource::Null => {
+                bind_mount(&mut argv, "/dev/null", &entry.dest, false)
+            }
+            crate::bwrap::GrantSource::EmptyDir => tmpfs_mount(&mut argv, &entry.dest),
+            crate::bwrap::GrantSource::ExistingReadOnly { src } => {
+                bind_mount(&mut argv, &src, &entry.dest, false)
+            }
+        }
+    }
+
     // 5a. state-dirs binds (config.md D15) — plus the implicit `.ssh`
     // entry of the unconditional sandbox keypair (docs/design/config.md D22): the
     // generated keypair lands at `/mysbx-home/.ssh` in the container,
@@ -1133,6 +1158,33 @@ pub fn podman_run_argv(
             m.dest.as_deref().unwrap_or(&m.path),
             !ro,
         );
+        // The row's `deny-paths` vetoes (config.md D37), the podman
+        // spelling: a `--mount type=bind,src=/dev/null` AFTER the
+        // row (podman applies binds in argument order like bwrap),
+        // an empty tmpfs for a directory-shaped entry — the same
+        // materialization the bwrap backend emits, computed by the
+        // same helper so the two argv builders cannot drift.
+        let mount_dest = m.dest.as_deref().unwrap_or(&m.path);
+        for denied in &m.deny_paths {
+            let rest = denied.strip_prefix(&m.path).unwrap_or(denied.as_str());
+            let in_sandbox = if rest.is_empty() {
+                mount_dest.to_string()
+            } else {
+                format!(
+                    "{}/{}",
+                    mount_dest.trim_end_matches('/'),
+                    rest.trim_start_matches('/')
+                )
+            };
+            let dir_shaped = std::fs::symlink_metadata(denied)
+                .map(|md| md.is_dir())
+                .unwrap_or(false);
+            if dir_shaped {
+                tmpfs_mount(&mut argv, &in_sandbox);
+            } else {
+                bind_mount(&mut argv, "/dev/null", &in_sandbox, false);
+            }
+        }
     }
 
     // 6b. the guest-root git trust bind (bd myconfig-zj2): the

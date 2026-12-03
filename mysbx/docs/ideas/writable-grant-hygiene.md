@@ -5,12 +5,11 @@ SPDX-License-Identifier: MIT
 
 # Idea: writable-grant hygiene — masked/protected paths, deny-paths, deny-scan
 
-Status: **idea** — not agreed, not scheduled. Distilled from a
-related-work study (2026-12-03); sources: clampdown (masked/protected
-workdir paths with start-time materialization — its single most
-adoptable feature), omac (deny-paths inside granted trees, dotenv
-deny-scan report, per-harness excluded secret files), cplt
-(host-persistence guard doctrine).
+Status: **adopted** — implemented as [config.md D37](../design/config.md) (bd
+myconfig-f852): the `[masked]`/`[protected]` keys, `deny-paths`, the
+deny-scan report and the per-agent-kind excluded files landed; the
+remaining open questions are decided in that record. This file stays
+as the provenance of the workstream.
 
 ## The problem
 
