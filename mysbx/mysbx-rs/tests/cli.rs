@@ -12870,6 +12870,48 @@ fn diagnose_egress_reports_a_recorded_run() {
 }
 
 #[test]
+fn diagnose_egress_renders_the_teaching_guidance_of_a_denial() {
+    // bd myconfig-whpt: a recorded `deny` renders the same guidance
+    // the payload saw live (egress.md E4's `why` vocabulary): the
+    // broker's deny `why` ends with the shared hint, and the report
+    // extracts it verbatim — one `guidance:` line naming the
+    // operator's edit surfaces and the verb. A deny without the
+    // marker (an older broker's line) renders no guidance rather
+    // than a fabricated one.
+    let (inv, _repo, sidecar) = fixture("diagnose-egress-guidance", &[]);
+    let dir = sidecar.join("egress").join("4242");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("decisions.jsonl"),
+        concat!(
+            r#"{"ts":10,"pid":4242,"event":"listen","why":"chan -> 127.0.0.1:4000"}"#,
+            "\n",
+            r#"{"ts":11,"pid":4242,"event":"deny","why":"pid 9 uid 0 -> example.com:443: host example.com is not in the allowed domains; mysbx: egress denied: example.com:443 is not in the broker's CONNECT lane. The operator allows a target with the `allow-domains`/`connect-ports` or `[[host-services]]` keys of the sidecar config.toml (`mysbx edit`), and `mysbx diagnose egress` reads past decisions back."}"#,
+            "\n",
+            // An older broker's deny: no marker, no guidance line.
+            r#"{"ts":12,"pid":4242,"event":"deny","why":"pid 10 uid 0 -> old.example:443: host not in the allowed domains"}"#,
+            "\n",
+        ),
+    )
+    .unwrap();
+    let (code, stdout, stderr) = run_command(spawn_with_args(&inv, &["diagnose", "egress"]));
+    assert_eq!(code, 0, "stderr: {stderr}");
+    assert!(stdout.contains("2 denials"), "{stdout}");
+    assert!(
+        stdout.contains("guidance:"),
+        "the report renders the teaching line: {stdout}"
+    );
+    assert!(
+        stdout.contains("mysbx: egress denied: example.com:443"),
+        "the guidance is the recorded hint, verbatim: {stdout}"
+    );
+    assert!(
+        stdout.contains("`allow-domains`/`connect-ports`"),
+        "the guidance names the edit surfaces: {stdout}"
+    );
+}
+
+#[test]
 fn diagnose_egress_json_is_one_object_per_run() {
     let (inv, _repo, sidecar) = fixture("diagnose-egress-json", &[]);
     for pid in ["7", "9"] {
@@ -12987,6 +13029,218 @@ fn diagnose_needs_a_known_sub_verb() {
         run_command(spawn_with_args(&inv, &["diagnose", "egress", "--run"]));
     assert_eq!(code, 2, "stderr: {stderr}");
     assert!(stderr.contains("needs a pid"), "{stderr}");
+}
+
+// ---- `mysbx watch egress` (docs/design/cli.md D33, bd myconfig-whpt) -----
+
+/// Spawn `mysbx watch egress`, wait until its stdout carries the
+/// `watching` line of the durable source, append `lines` to `path`,
+/// wait until the stdout carries `needle`, then kill the watcher and
+/// return what it printed. The watcher is an endless loop; the test
+/// owns its lifetime, and a stuck watcher is a FAILED test (the
+/// deadline kills it and the assertion on the printed output fails).
+fn watch_until(
+    inv: &Invocation,
+    args: &[&str],
+    path: &Path,
+    lines: &str,
+    needle: &str,
+) -> (i32, String) {
+    use std::io::Read as _;
+    use std::io::Write as _;
+    let mut cmd = spawn_with_args(inv, args);
+    cmd.stdout(std::process::Stdio::piped());
+    cmd.stderr(std::process::Stdio::piped());
+    let mut child = cmd.spawn().expect("spawn mysbx watch egress");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let mut stdout_pipe = child.stdout.take().expect("piped stdout");
+    let mut out = String::new();
+    let mut appended = false;
+    let mut saw_watch_line = false;
+    loop {
+        // Drain what the watcher printed so far (a partial read of
+        // the pipe is fine — the needle check is `contains`).
+        let mut buf = [0u8; 4096];
+        match stdout_pipe.read(&mut buf) {
+            Ok(0) | Err(_) => {}
+            Ok(n) => out.push_str(&String::from_utf8_lossy(&buf[..n])),
+        }
+        if out.contains(needle) {
+            break;
+        }
+        // The durable `log.jsonl` exists once the fixture wrote it;
+        // append only after the watcher announced it (the tail rule:
+        // the watcher starts at the file's END — appending before it
+        // announced would race its first offset).
+        if !appended && out.contains("## watching") {
+            saw_watch_line = true;
+        }
+        if saw_watch_line && !appended {
+            // Give the watcher one poll cycle to take its offset.
+            std::thread::sleep(std::time::Duration::from_millis(400));
+            let mut file = std::fs::OpenOptions::new()
+                .append(true)
+                .open(path)
+                .expect("open the watched file");
+            file.write_all(lines.as_bytes()).expect("append lines");
+            appended = true;
+        }
+        if std::time::Instant::now() > deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("mysbx watch egress never printed {needle:?}; got: {out}");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    let _ = child.kill();
+    let status = child.wait().expect("wait");
+    (status.code().unwrap_or(-1), out)
+}
+
+#[test]
+fn watch_egress_tails_new_lines_of_the_live_and_durable_sources() {
+    // D33: the watcher announces the sources it follows and prints
+    // every NEW decision line as the broker (or the test, standing
+    // in for one) appends it. The per-run `decisions.jsonl` is a
+    // LIVE source: its existing lines print when it joins (the
+    // `listen` context), so a watcher joining late still sees the
+    // channel. The durable `log.jsonl` is history: followed from
+    // its END, so its pre-existing lines do NOT print — that is
+    // `diagnose egress`'s job. A `deny` line prints with its
+    // teaching `why` verbatim.
+    let (inv, _repo, sidecar) = fixture("watch-egress", &[]);
+    let egress = sidecar.join("egress");
+    let run = egress.join("4242");
+    std::fs::create_dir_all(&run).unwrap();
+    std::fs::write(
+        run.join("decisions.jsonl"),
+        concat!(
+            r#"{"ts":10,"pid":4242,"event":"listen","why":"chan -> 127.0.0.1:4000"}"#,
+            "\n",
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        egress.join("log.jsonl"),
+        concat!(
+            r#"{"ts":1,"pid":7,"event":"listen","why":"old history"}"#,
+            "\n",
+        ),
+    )
+    .unwrap();
+    let fresh = concat!(
+        r#"{"ts":11,"pid":4242,"event":"deny","why":"pid 9 uid 0 -> example.com:443: host not in the allowed domains; mysbx: egress denied: example.com:443 is not in the broker's CONNECT lane."}"#,
+        "\n",
+    );
+    let (code, out) = watch_until(
+        &inv,
+        &["watch", "egress"],
+        &run.join("decisions.jsonl"),
+        fresh,
+        "example.com:443",
+    );
+    assert_eq!(code, -1, "the watcher ends killed, not by itself: {out}");
+    assert!(
+        out.contains(&format!(
+            "## watching {}",
+            run.join("decisions.jsonl").display()
+        )),
+        "the live per-run source is announced: {out}"
+    );
+    assert!(
+        out.contains("## watching") && out.contains("log.jsonl"),
+        "the durable source is announced: {out}"
+    );
+    // The live source's existing line prints when it joins (the
+    // `listen` context); the durable history does not.
+    assert!(!out.contains("old history"), "{out}");
+    assert!(
+        out.contains("10 4242 listen"),
+        "the per-run source prints its existing listen line: {out}"
+    );
+    assert!(
+        out.contains("11 4242 deny"),
+        "the new line prints pretty: {out}"
+    );
+    assert!(
+        out.contains("mysbx: egress denied: example.com:443"),
+        "the teaching why prints verbatim: {out}"
+    );
+}
+
+#[test]
+fn watch_egress_needs_a_known_sub_verb_and_refuses_the_run_scoped_flags() {
+    // The group mirrors `diagnose`'s (D29's shape on the fourth noun):
+    // an unknown or missing sub-verb is a usage error naming
+    // `egress`, and `--run` without a pid names the flag.
+    let (inv, _repo, _sidecar) = fixture("watch-usage", &[]);
+    let (code, _stdout, stderr) = run_command(spawn_with_args(&inv, &["watch"]));
+    assert_eq!(code, 2, "stderr: {stderr}");
+    assert!(stderr.contains("a sub-verb is required"), "{stderr}");
+    let (code, _stdout, stderr) = run_command(spawn_with_args(&inv, &["watch", "nope"]));
+    assert_eq!(code, 2, "stderr: {stderr}");
+    assert!(stderr.contains("unknown sub-verb"), "{stderr}");
+    let (code, _stdout, stderr) = run_command(spawn_with_args(&inv, &["watch", "egress", "--run"]));
+    assert_eq!(code, 2, "stderr: {stderr}");
+    assert!(stderr.contains("needs a pid"), "{stderr}");
+    // The run-scoped overrides are refused with the verb, exactly
+    // like on `diagnose` (its flags are its own).
+    let (code, _stdout, stderr) = run_command(spawn_with_args(
+        &inv,
+        &["--sidecar", "/tmp", "watch", "egress"],
+    ));
+    assert_eq!(code, 2, "stderr: {stderr}");
+    assert!(
+        stderr.contains("--sidecar is not valid with `watch`"),
+        "{stderr}"
+    );
+    let (code, _stdout, stderr) = run_command(spawn_with_args(
+        &inv,
+        &["--config", "/tmp", "watch", "egress"],
+    ));
+    assert_eq!(code, 2, "stderr: {stderr}");
+    assert!(
+        stderr.contains("--config is not valid with `watch`"),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn watch_egress_creates_nothing_in_a_sidecar_without_an_egress_root() {
+    // The read-only contract, the D33/D29 shape: a sidecar with no
+    // `egress/` directory stays exactly that — the watcher follows a
+    // source that does not exist yet (a broker that starts later
+    // joins) instead of creating anything.
+    let (inv, _repo, sidecar) = fixture("watch-empty", &[]);
+    let mut cmd = spawn_with_args(&inv, &["watch", "egress"]);
+    cmd.stdout(std::process::Stdio::piped());
+    let mut child = cmd.spawn().expect("spawn");
+    std::thread::sleep(std::time::Duration::from_millis(700));
+    let created = sidecar.join("egress").exists();
+    let _ = child.kill();
+    let _ = child.wait();
+    assert!(!created, "the watcher must not create the egress root");
+}
+
+#[test]
+fn watch_egress_is_allowed_in_a_once_run() {
+    // D33/D22: `watch` reads the HOST sidecar like `diagnose`, so the
+    // once gate must not refuse it — the `doctor`/`diagnose`
+    // precedent.
+    let (inv, _repo, _sidecar) = fixture("watch-once", &[]);
+    let mut cmd = spawn_with_args(&inv, &["watch", "egress"]);
+    cmd.env("MYSBX_ONCE", "1");
+    cmd.stdout(std::process::Stdio::piped());
+    cmd.stderr(std::process::Stdio::piped());
+    let mut child = cmd.spawn().expect("spawn");
+    std::thread::sleep(std::time::Duration::from_millis(700));
+    let _ = child.kill();
+    let out = child.wait_with_output().expect("wait");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        !stderr.contains("mysbx-once"),
+        "watch must not hit the once refusal: {stderr}"
+    );
 }
 
 // ---- the session picker verb (docs/design/tui.md, bd myconfig-dm7b) ---------

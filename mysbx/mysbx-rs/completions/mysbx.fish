@@ -121,6 +121,12 @@ function __mysbx_in_diagnose
     contains -- diagnose (__mysbx_tokens)
 end
 
+function __mysbx_in_watch
+    __mysbx_past_dd
+    and return 1
+    contains -- watch (__mysbx_tokens)
+end
+
 function __mysbx_in_podman_load_image
     __mysbx_past_dd
     and return 1
@@ -338,6 +344,7 @@ complete -c mysbx -f -n '__mysbx_no_verb' -a status -d 'The one-command overview
 complete -c mysbx -f -n '__mysbx_no_verb' -a attach -d 'Connect this terminal to the detached run of the live repo (or of --session NAME)'
 complete -c mysbx -f -n '__mysbx_no_verb' -a doctor -d 'Host health check of the configured backend (or the named ones)'
 complete -c mysbx -f -n '__mysbx_no_verb' -a diagnose -d 'The diagnose group: read the egress broker\'s decision log (egress)'
+complete -c mysbx -f -n '__mysbx_no_verb' -a watch -d 'The watch group: tail the egress broker\'s decisions live (egress)'
 complete -c mysbx -f -n '__mysbx_no_verb' -a tui -d 'The session picker: one row per one-run decision (backend, multiplexer, default-agent); Enter dispatches, Esc or q exits 0'
 complete -c mysbx -f -n '__mysbx_no_verb' -a ssh-pubkey -d 'Print the sandbox ssh keypair\'s public key (GitHub deploy key / gitolite keydir value)'
 complete -c mysbx -f -n '__mysbx_no_verb' -a podman-load-image -d 'Load the agent container image into Podman (--force, --test, --image <ref>)'
@@ -458,6 +465,11 @@ complete -c mysbx -f -n '__mysbx_in_doctor' -a 'bubblewrap podman-gvisor nono po
 complete -c mysbx -f -n '__mysbx_in_diagnose' -a egress -d 'Read the proxy-only broker\'s decision log back'
 complete -c mysbx -f -n '__mysbx_in_diagnose; and contains -- egress (__mysbx_tokens)' -l run -r -d 'Narrow to one run pid'
 complete -c mysbx -f -n '__mysbx_in_diagnose; and contains -- egress (__mysbx_tokens)' -l json -d 'Print one JSON object per run'
+
+# `watch`: one sub-verb today, `egress`, with its flag — the live
+# tail of what `diagnose egress` summarizes.
+complete -c mysbx -f -n '__mysbx_in_watch' -a egress -d 'Tail the proxy-only broker\'s decisions live'
+complete -c mysbx -f -n '__mysbx_in_watch; and contains -- egress (__mysbx_tokens)' -l run -r -d 'Narrow to one run pid'
 
 # The NAME position of the session handoff verbs (D6) and of
 # `session destroy` / `session hunk` (D7): the existing sessions of
