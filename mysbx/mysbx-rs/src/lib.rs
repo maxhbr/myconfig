@@ -2763,10 +2763,7 @@ fn sandbox(flags: Flags, payload: bwrap::Payload, mode: RunMode) -> i32 {
         // is the honest answer for it.
         result::reset_recorded();
         let exit = sandbox_pipeline(flags, payload.clone(), mode, None, &mut false);
-        if mode == RunMode::Result
-            && exit == EXIT_INFRASTRUCTURE
-            && !result::recorded()
-        {
+        if mode == RunMode::Result && exit == EXIT_INFRASTRUCTURE && !result::recorded() {
             record_refusal_result(&payload);
         }
         return exit;
@@ -7029,9 +7026,11 @@ fn record_refusal_result(payload: &bwrap::Payload) {
         timeout: None,
         payload_exit: None,
         payload_signal: None,
-        error: Some("the run was refused before the backend started \
+        error: Some(
+            "the run was refused before the backend started \
                      (exit 70 — read the mysbx: diagnostics of this invocation)"
-            .to_owned()),
+                .to_owned(),
+        ),
         hints: crate::hints::take()
             .ids()
             .iter()
@@ -7865,8 +7864,9 @@ fn hint_for_bwrap_error(e: &bwrap::Error) -> &'static str {
     match e {
         bwrap::Error::MultiplexerUnavailable { .. } => crate::hints::MULTIPLEXER_UNAVAILABLE,
         bwrap::Error::PolicyFileWritable { .. } => crate::hints::POLICY_FILE_WRITABLE,
-        bwrap::Error::GitDirNotApproved { .. }
-        | bwrap::Error::GitDirProtected { .. } => crate::hints::GIT_TRUST_INVALID,
+        bwrap::Error::GitDirNotApproved { .. } | bwrap::Error::GitDirProtected { .. } => {
+            crate::hints::GIT_TRUST_INVALID
+        }
         _ => crate::hints::MOUNT_INVALID,
     }
 }
@@ -10295,7 +10295,9 @@ mod tests {
             hints::ENV_OVERRIDE
         );
         assert_eq!(
-            hint_for_merge_error(&merge::Error::NetworkUpgrade { message: String::new() }),
+            hint_for_merge_error(&merge::Error::NetworkUpgrade {
+                message: String::new()
+            }),
             hints::NETWORK_UPGRADE
         );
         assert_eq!(

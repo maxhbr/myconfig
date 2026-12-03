@@ -653,7 +653,10 @@ mod tests {
         // allowed — the dotfile-seeding mounts of D14 the standard
         // config generates by the dozen (`dest =
         // "/mysbx-home/.config/…"`), which the old mirror flagged.
-        assert_eq!(crate::bwrap::check_dest("/mysbx-home/.config/git", false), None);
+        assert_eq!(
+            crate::bwrap::check_dest("/mysbx-home/.config/git", false),
+            None
+        );
         // The home ITSELF (or an ancestor) stays refused.
         assert_eq!(
             crate::bwrap::check_dest("/mysbx-home", false),

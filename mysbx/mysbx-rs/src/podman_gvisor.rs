@@ -977,9 +977,11 @@ pub fn podman_run_argv(
     // the tmpfs is `ro` at creation (`--mount type=tmpfs,ro`), the
     // fix for bwrap's finding-4 writable-tmpfs gap spelled in this
     // backend's own idiom.
-    for entry in crate::bwrap::workspace_grant_binds(cfg, &workspace_dest, &workspace_src)
-        .map_err(|e| Error::GrantHygiene {
-            message: e.to_string(),
+    for entry in
+        crate::bwrap::workspace_grant_binds(cfg, &workspace_dest, &workspace_src).map_err(|e| {
+            Error::GrantHygiene {
+                message: e.to_string(),
+            }
         })?
     {
         if let Some(protected) = check_dest(&entry.dest) {
@@ -1744,10 +1746,7 @@ fn tmpfs_mount(argv: &mut Vec<String>, dest: &str) {
 /// separate so the writable tmpfses of the base/state section stay
 /// untouched.
 fn mask_tmpfs_mount(argv: &mut Vec<String>, dest: &str) {
-    argv.extend([
-        "--mount".into(),
-        format!("type=tmpfs,dst={dest},ro"),
-    ]);
+    argv.extend(["--mount".into(), format!("type=tmpfs,dst={dest},ro")]);
 }
 
 /// Normalize a path string: resolve `..` components lexically.

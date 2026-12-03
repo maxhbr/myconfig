@@ -4525,7 +4525,12 @@ mod tests {
 
         let cfg = grant_merged(&[".aws/"], &[".aws/credentials"]);
         let binds = workspace_grant_binds(&cfg, "/ws", &base.to_string_lossy()).unwrap();
-        assert_eq!(binds.len(), 1, "the protect below the mask collapses: {:?}", binds);
+        assert_eq!(
+            binds.len(),
+            1,
+            "the protect below the mask collapses: {:?}",
+            binds
+        );
         assert!(matches!(binds[0].source, GrantSource::EmptyDir));
     }
 
@@ -4536,12 +4541,8 @@ mod tests {
     #[test]
     fn materialization_creates_no_host_paths() {
         let base = grant_tmpdir("no-host-writes");
-        let cfg = grant_merged(
-            &[".env", ".aws/"],
-            &[".git/config", ".deep/protected/file"],
-        );
-        let (dirs, binds) =
-            workspace_grant_layout(&cfg, "/ws", &base.to_string_lossy()).unwrap();
+        let cfg = grant_merged(&[".env", ".aws/"], &[".git/config", ".deep/protected/file"]);
+        let (dirs, binds) = workspace_grant_layout(&cfg, "/ws", &base.to_string_lossy()).unwrap();
         // The dir prerequisites are the absent PARENT chains below
         // the workspace root, in-sandbox spellings only.
         let dests: Vec<&str> = dirs.iter().map(|d| d.dest.as_str()).collect();
@@ -4555,8 +4556,7 @@ mod tests {
         }
         // A second pass answers identically (idempotent — nothing
         // became "present" through the first one).
-        let (dirs2, _) =
-            workspace_grant_layout(&cfg, "/ws", &base.to_string_lossy()).unwrap();
+        let (dirs2, _) = workspace_grant_layout(&cfg, "/ws", &base.to_string_lossy()).unwrap();
         assert_eq!(dirs2, dirs);
         let _ = binds;
     }

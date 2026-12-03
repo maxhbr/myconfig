@@ -7366,8 +7366,7 @@ fn a_refused_result_run_still_writes_the_refusal_record() {
     // saying the backend never started) and points at the file on
     // stderr like every other result.
     let (inv, _, sidecar) = fixture("result-refused-nobackend", &[]);
-    let (code, stdout, stderr) =
-        run_binary_with(&inv, &["run", "--result", "--", "ls"]);
+    let (code, stdout, stderr) = run_binary_with(&inv, &["run", "--result", "--", "ls"]);
     assert_eq!(code, mysbx::EXIT_INFRASTRUCTURE, "stderr: {stderr}");
     let result = read_result(&sidecar);
     assert!(
@@ -7399,7 +7398,13 @@ fn the_spawn_side_record_wins_over_the_wrapper_refusal_record() {
     let (inv, _, sidecar) = fixture_with_backend("result-refused-spawn", &[]);
     let mut cmd = spawn_with_args(
         &inv,
-        &["run", "--result", "--", "/nonexistent/mysbx-bwrap", "payload"],
+        &[
+            "run",
+            "--result",
+            "--",
+            "/nonexistent/mysbx-bwrap",
+            "payload",
+        ],
     );
     cmd.env("MYSBX_BWRAP", "/nonexistent/mysbx-bwrap");
     let out = cmd.output().expect("failed to spawn mysbx");
@@ -13456,7 +13461,10 @@ fn watch_egress_prints_a_swept_runs_lines_once_not_twice() {
             match stdout_pipe.read(&mut buf) {
                 Ok(0) | Err(_) => break,
                 Ok(n) => {
-                    if tx.send(String::from_utf8_lossy(&buf[..n]).into_owned()).is_err() {
+                    if tx
+                        .send(String::from_utf8_lossy(&buf[..n]).into_owned())
+                        .is_err()
+                    {
                         break;
                     }
                 }
