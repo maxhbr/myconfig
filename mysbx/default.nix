@@ -572,47 +572,23 @@ let
   # The D37 writable-grant hygiene sets: rendered in declaration
   # order (option default order for a host that adds nothing), the
   # user layer's baseline a sidecar may only extend. The curated
-  # DEFAULTS are suppressed on the three virtiofs VM backends
-  # (PR-119 finding 5): `krun`, `microvm-qemu` and `microvm-ch`
-  # cannot express subtree binds, and the crate refuses a run whose
-  # merged config declares any hygiene key — always-rendered
-  # defaults would refuse EVERY run on such a host, because the
-  # "layers declared nothing" exemption never applies to a
-  # generated layer that carries the curated template. An EXPLICIT
-  # value is never suppressed: a host that spells its own entries
-  # out meets the run-side refusal, which is the honest answer —
-  # the generated layer silently dropping what the host configured
-  # would be the dishonest one. `backend = null` (the choice left
-  # to the sidecar) seeds the defaults: a sidecar that then picks a
-  # VM backend is a repo-level decision that meets the repo-level
-  # refusal, and the run tells the operator exactly that.
+  # DEFAULTS travel with the `hygiene-default` provenance marker
+  # (PR-119 round-2 D): the crate cannot tell a curated template
+  # from an explicit value by comparing lists, so the generator
+  # states which one it wrote — and a VM backend chosen by FLAG or
+  # by a SIDECAR on a bubblewrap host then skips the seed instead
+  # of refusing the run over keys the host machinery owns (the
+  # round-1 suppression keyed on the HOST-wide backend could not
+  # see those). An EXPLICIT value renders WITHOUT the marker and
+  # still meets the run-side refusal — the honest answer.
+  // {
+    masked = cfg.config.masked;
+    protected = cfg.config.protected;
+  }
   //
-    lib.optionalAttrs
-      (
-        cfg.config.backend == null
-        || !(builtins.elem cfg.config.backend [
-          "krun"
-          "microvm-qemu"
-          "microvm-ch"
-        ])
-        || cfg.config.masked != maskedDefault
-      )
+    lib.optionalAttrs (cfg.config.masked == maskedDefault && cfg.config.protected == protectedDefault)
       {
-        masked = cfg.config.masked;
-      }
-  //
-    lib.optionalAttrs
-      (
-        cfg.config.backend == null
-        || !(builtins.elem cfg.config.backend [
-          "krun"
-          "microvm-qemu"
-          "microvm-ch"
-        ])
-        || cfg.config.protected != protectedDefault
-      )
-      {
-        protected = cfg.config.protected;
+        "hygiene-default" = true;
       }
   // lib.optionalAttrs (cfg.config.memory != null) { inherit (cfg.config) memory; }
   // lib.optionalAttrs (cfg.config.scratchSize != null) { "scratch-size" = cfg.config.scratchSize; }

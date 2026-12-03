@@ -35,6 +35,11 @@ must-use-session = true
 # virtiofs VM backends refuse the run.
 masked = [".env", ".cargo/credentials.toml"]
 protected = [".git/config", ".git/hooks", ".mcp.json"]
+# The provenance marker of the hygiene keys (PR-119 round-2 D): true
+# only when the sets are the Nix host's seeded defaults. This asset
+# spells explicit values, so it uses the marker in its FALSE
+# spelling — every key must appear in the full asset.
+hygiene-default = false
 
 network = true
 

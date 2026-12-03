@@ -57,16 +57,20 @@
 # must-use-session = true
 #
 # Writable-grant hygiene (D37): narrow what the writable workspace
-# grant actually exposes. `masked` — workspace-relative paths bound
-# to /dev/null or an empty ro dir at launch, materialized even when
-# the path does not exist; `protected` — ro-bound when the path
-# exists, empty-materialized when it does not. A sidecar may only
-# ADD entries; it never removes what the user layer declared. Bind-
-# mount backends enforce both; the virtiofs VM backends (krun,
-# microvm-qemu, microvm-ch) refuse a run that declares either.
+# grant actually exposes. `masked` — PRESENT workspace-relative paths
+# bound to /dev/null (files) or an empty ro dir (directories); an
+# absent entry is skipped, never materialized on the host.
+# `protected` — present paths ro-bound, absent ones skipped. A
+# sidecar may only ADD entries; it never removes what the user layer
+# declared. Bind-mount backends enforce both; the virtiofs VM
+# backends (krun, microvm-qemu, microvm-ch) refuse a run that
+# declares either — except the SEEDED defaults of the host's
+# generated user layer, which travel with `hygiene-default = true`
+# and are skipped on a VM run instead of refusing it.
 #
 # masked = [".env", ".npmrc"]
 # protected = [".git/config", ".mcp.json"]
+# hygiene-default = false
 #
 # The network allowlist (D21): backend-agnostic, enforced by `nono` and
 # refused by a backend that cannot enforce it.

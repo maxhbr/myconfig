@@ -2746,25 +2746,37 @@ fn sandbox(flags: Flags, payload: bwrap::Payload, mode: RunMode) -> i32 {
     // populated is removed unconditionally (the dirty-worktree
     // guard could not find work to lose — nothing ran).
     if !matches!(mode, RunMode::Once) {
-        // PR-119 finding 11: a `--result` run's exit-70 refusals are
-        // the run's OUTCOME, not a vanished run — a batch driver
-        // polling `result.json` needs the refusal record (state
-        // `infrastructure-error`, the refusal's hint IDs, no payload
-        // exit) or it cannot tell a refused run from a machine that
-        // never started one. Every early `EXIT_INFRASTRUCTURE`
-        // return of the pipeline is funneled through this wrapper,
-        // which records BEFORE propagating the code. A deeper layer
-        // that already wrote its own record — the spawn-side failure
-        // of `run_with_result` — wins, so the wrapper does not
-        // overwrite the richer record with its refusal sketch. The
-        // repo the pipeline resolved may be unresolvable when even
-        // the resolution failed — that refusal is the one class with
-        // no sidecar to write to, and the driver's "no result file"
-        // is the honest answer for it.
+        // PR-119 finding 11 (round-2 E): a `--result` run's exit-70
+        // refusals are the run's OUTCOME, not a vanished run — a
+        // batch driver polling `result.json` needs the refusal
+        // record (state `infrastructure-error`, the refusal's hint
+        // IDs, no payload exit) or it cannot tell a refused run
+        // from a machine that never started one. Every early
+        // `EXIT_INFRASTRUCTURE` return of the pipeline is funneled
+        // through this wrapper, which records BEFORE propagating
+        // the code. A deeper layer that already wrote its own
+        // record — the spawn-side failure of `run_with_result` —
+        // wins, so the wrapper does not overwrite the richer
+        // record with its refusal sketch. A DRY run records
+        // nothing (D9: a dry run creates nothing — the refusal
+        // prints on stderr, that is its whole report). The TARGET
+        // is the one the pipeline would write to: `--session NAME`
+        // records to `clones/NAME.json` (workspace.md D5 — the
+        // live file is another session's), and `--sidecar ALT`
+        // redirects like every other sidecar use (D30) — the
+        // wrapper resolves both the same way the pipeline does,
+        // from the flags it already holds. A repo the resolution
+        // cannot place has no sidecar to write to: that refusal
+        // is the one class with no record, and the driver's "no
+        // result file" is the honest answer for it.
         result::reset_recorded();
-        let exit = sandbox_pipeline(flags, payload.clone(), mode, None, &mut false);
-        if mode == RunMode::Result && exit == EXIT_INFRASTRUCTURE && !result::recorded() {
-            record_refusal_result(&payload);
+        let exit = sandbox_pipeline(flags.clone(), payload.clone(), mode, None, &mut false);
+        if mode == RunMode::Result
+            && exit == EXIT_INFRASTRUCTURE
+            && !flags.dry_run
+            && !result::recorded()
+        {
+            record_refusal_result(&flags, &payload);
         }
         return exit;
     }
@@ -3083,7 +3095,12 @@ fn sandbox_pipeline(
         Ok(m) => m,
         Err(e) => {
             eprintln!("mysbx: {e}");
-            crate::hints::print(crate::hints::CONFIG_BROKEN);
+            // The merge refusal carries its own hint ID (PR-119
+            // finding 11, round-2 F): the error-to-hint map, never
+            // the generic class — this call site is the one that
+            // produces HomeExposed, EnvOverride, NetworkUpgrade and
+            // HostServiceConflict.
+            crate::hints::print(hint_for_merge_error(&e));
             return EXIT_INFRASTRUCTURE;
         }
     };
@@ -3470,8 +3487,32 @@ fn sandbox_pipeline(
     // honestly refused. A run whose layers declared NOTHING has no
     // masking policy at all and proceeds (the default-template
     // exemption of the record).
-    let hygiene_keys_set = !merged.masked.is_empty() || !merged.protected.is_empty();
+    let mut hygiene_keys_set = !merged.masked.is_empty() || !merged.protected.is_empty();
     let deny_paths_set = merged.mounts.iter().any(|m| !m.deny_paths.is_empty());
+    // The seed exemption (PR-119 round-2 D): when the merged
+    // hygiene sets are the user layer's NIX-SEEDED defaults and
+    // nothing else (`Merged::hygiene_default`, the provenance
+    // marker the generator writes), the host's backend choice —
+    // bubblewrap — was the reason the seed was rendered at all, so
+    // a run that resolves to a VM backend by FLAG or sidecar
+    // cannot be refused over keys the host machinery owns: the
+    // sets are DROPPED for this run (with a note) and the run
+    // proceeds. An explicit spelling — a hand-written layer or a
+    // sidecar entry, which clears the marker — still refuses:
+    // nothing can absorb an operator's narrowing.
+    if hygiene_keys_set && !deny_paths_set && merged.hygiene_default {
+        if backends::find(backend).is_some_and(|row| row.vm) {
+            eprintln!(
+                "mysbx: the `masked`/`protected` entries are the seeded host \
+                 defaults, not a decision of this repository — the `{backend}` \
+                 backend cannot express them, so they are skipped for this run \
+                 (docs/design/config.md D37)"
+            );
+            merged.masked.clear();
+            merged.protected.clear();
+            hygiene_keys_set = false;
+        }
+    }
     if (hygiene_keys_set || deny_paths_set) && backends::find(backend).is_some_and(|row| row.vm) {
         eprintln!(
             "mysbx: this configuration declares {} — the `{backend}` backend \
@@ -5254,7 +5295,9 @@ fn sandbox_pipeline(
                 Ok(a) => a,
                 Err(e) => {
                     eprintln!("mysbx: {e}");
-                    crate::hints::print(crate::hints::MOUNT_INVALID);
+                    // The builder's own row (PR-119 round-2 F), never
+                    // the blanket mount-invalid the site printed.
+                    crate::hints::print(e.hint());
                     return EXIT_INFRASTRUCTURE;
                 }
             };
@@ -5676,7 +5719,9 @@ fn sandbox_pipeline(
                                 f.parent().expect("trust file lives in its dir"),
                             );
                         }
-                        crate::hints::print(crate::hints::MOUNT_INVALID);
+                        // The builder's own row (PR-119 round-2 F),
+                        // never the blanket mount-invalid.
+                        crate::hints::print(e.hint());
                         return EXIT_INFRASTRUCTURE;
                     }
                 }
@@ -5710,7 +5755,9 @@ fn sandbox_pipeline(
                                 f.parent().expect("trust file lives in its dir"),
                             );
                         }
-                        crate::hints::print(crate::hints::MOUNT_INVALID);
+                        // The builder's own row (PR-119 round-2 F),
+                        // never the blanket mount-invalid.
+                        crate::hints::print(e.hint());
                         return EXIT_INFRASTRUCTURE;
                     }
                 }
@@ -5724,7 +5771,9 @@ fn sandbox_pipeline(
                                 f.parent().expect("trust file lives in its dir"),
                             );
                         }
-                        crate::hints::print(crate::hints::MOUNT_INVALID);
+                        // The builder's own row (PR-119 round-2 F),
+                        // never the blanket mount-invalid.
+                        crate::hints::print(e.hint());
                         return EXIT_INFRASTRUCTURE;
                     }
                 }
@@ -6999,18 +7048,50 @@ fn outcome_of(status: std::process::ExitStatus) -> (result::State, Option<i32>, 
 }
 
 /// Record the refusal of a `--result` run that never spawned its
-/// backend (PR-119 finding 11): the pipeline's exit-70 early returns
-/// — the refusals a batch driver most needs to see, because no
-/// payload ran and no other artifact appears — land here through the
-/// `sandbox` wrapper, which detects them by the exit code. The
-/// record is a best-effort `infrastructure-error`: the hints the
-/// refusals printed (collected process-wide), the payload argv, no
-/// payload fate. A repo the pipeline could not resolve has no
-/// sidecar to write to — the caller already checked that it can.
-fn record_refusal_result(payload: &bwrap::Payload) {
-    let Some(repo) = repo::resolve_cwd().ok() else {
-        return; // no sidecar: nowhere to record, the driver's honest gap
+/// backend (PR-119 finding 11, round-2 E): the pipeline's exit-70
+/// early returns — the refusals a batch driver most needs to see,
+/// because no payload ran and no other artifact appears — land
+/// here through the `sandbox` wrapper, which detects them by the
+/// exit code. The record is a best-effort `infrastructure-error`:
+/// the hints the refusals printed (collected process-wide), the
+/// payload argv, no payload fate.
+///
+/// The TARGET is the one the pipeline itself would write to
+/// (round-2 E): the derived sidecar — with the `--sidecar ALT`
+/// override applied, the same resolution steps 1/1b take — and,
+/// for a `--session NAME` run, the per-session `clones/NAME.json`
+/// (workspace.md D5) so a refused clone run cannot overwrite
+/// another session's live `result.json`. Everything here is quiet
+/// and best-effort: the refusal itself already printed on stderr,
+/// and a target that cannot be resolved (no repo, a bad override)
+/// simply leaves no record — the same honest gap as a run from a
+/// directory no sidecar belongs to.
+fn record_refusal_result(flags: &Flags, payload: &bwrap::Payload) {
+    // The quiet twin of the pipeline's step 1/1b: resolve the repo,
+    // apply the `--sidecar` override without the diagnostics (the
+    // pipeline already printed them for THIS refusal).
+    let mut repo = match repo::resolve_cwd() {
+        Ok(r) => r,
+        Err(_) => return, // nowhere to record
     };
+    if let Some(raw) = &flags.sidecar {
+        let (Ok(cwd), Some(home)) = (std::env::current_dir(), std::env::var_os("HOME")) else {
+            return;
+        };
+        let Ok(sidecar) = merge::resolve_cli_path(raw, "--sidecar", Path::new(&home), &cwd) else {
+            return;
+        };
+        if repo::check_git_dirs_against_sidecar(&repo.git_dirs, &sidecar).is_err() {
+            return;
+        }
+        repo.sidecar = sidecar;
+    }
+    // workspace.md D5: a clone run's outcome lands in the session's
+    // own file, never the live one — a refusal is an outcome too.
+    let target = flags
+        .session
+        .as_deref()
+        .map(|name| session::Session::new(&repo, name).result);
     let now = std::time::SystemTime::now();
     let record = result::Record {
         state: result::State::InfrastructureError,
@@ -7037,7 +7118,7 @@ fn record_refusal_result(payload: &bwrap::Payload) {
             .map(|s| s.to_string())
             .collect(),
     };
-    record_result(&record, &repo, None);
+    record_result(&record, &repo, target.as_deref());
 }
 
 /// Write `r` to `<sidecar>/result.json` — or, for a clone run, to the
@@ -9833,16 +9914,19 @@ const SIDECAR_TEMPLATE_ROOT: &str = r#"# mysbx sidecar config
 # must-use-session = true
 #
 # Writable-grant hygiene (D37): workspace-relative paths, narrowed
-# inside the sandbox by launch-time binds — masked = /dev/null or an
-# empty ro dir, materialized WHETHER OR NOT the path exists (a file
-# cannot appear mid-session); protected = ro-bound when present,
-# empty-materialized when absent. Both layers declare; the lists
-# concatenate, so a sidecar may only ADD (narrow), never remove.
-# Only the bind-mount backends enforce them — krun and the microvm
-# backends refuse the run.
+# inside the sandbox by launch-time binds — masked = PRESENT paths
+# bound to /dev/null (files) or an empty ro dir (directories), an
+# ABSENT entry skipped, never materialized on the host; protected
+# = present paths ro-bound, absent ones skipped. Both layers
+# declare; the lists concatenate, so a sidecar may only ADD
+# (narrow), never remove. The bind-mount backends enforce both —
+# krun and the microvm backends refuse the run, except the seeded
+# defaults of the host's generated user layer, which travel with
+# hygiene-default = true and are skipped on a VM run instead.
 #
 # masked = [".env", ".cargo/credentials.toml"]
 # protected = [".git/config", ".git/hooks", ".mcp.json"]
+# hygiene-default = false
 #
 # The network allowlist (D21): backend-agnostic, enforced by `nono` and
 # refused by a backend that cannot enforce it.
@@ -12398,6 +12482,7 @@ mod final_message_tests {
             must_use_session: false,
             masked: vec![".envrc".to_string()],
             protected: Vec::new(),
+            hygiene_default: false,
             multiplexer: crate::config::Multiplexer::None,
             display: crate::config::Display::Off,
         };

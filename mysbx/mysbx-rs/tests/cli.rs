@@ -1187,6 +1187,111 @@ fn hygiene_keys_on_a_vm_backend_are_refused_before_anything_runs() {
 }
 
 #[test]
+fn seeded_hygiene_defaults_proceed_on_a_vm_backend_but_explicit_do_not() {
+    // PR-119 round-2 D: the Nix generator seeds the curated D37
+    // defaults into the USER layer together with the
+    // `hygiene-default = true` provenance marker. A VM backend
+    // chosen by FLAG or by the SIDECAR then proceeds — the seed is
+    // the host machinery's, not the repository's decision — while
+    // the same lists WITHOUT the marker (a hand-written explicit
+    // value) still refuse, and a sidecar entry that clears the
+    // marker refuses too. `krun` stands in for all three VM
+    // backends; `--dry-run` audits every branch without a VM.
+    let Some((inv, _, sidecar)) = krun_fixture("hygiene-seed-krun", &[]) else {
+        return; // no placeable krun fixture root here
+    };
+    std::fs::create_dir_all(inv.xdg.join("mysbx")).unwrap();
+    // The generator's output shape: the defaults, plus the marker.
+    std::fs::write(
+        inv.xdg.join("mysbx").join("config.toml"),
+        concat!(
+            "masked = [\".env\"]\n",
+            "protected = [\".mcp.json\"]\n",
+            "hygiene-default = true\n",
+        ),
+    )
+    .unwrap();
+    std::fs::write(sidecar.join("config.toml"), "backend = \"krun\"\n").unwrap();
+    let rootfs = sidecar.join("rootfs-stub");
+    std::fs::create_dir_all(rootfs.join("bin")).unwrap();
+    std::fs::write(rootfs.join("bin/mysbx-init"), "#!/bin/sh\n").unwrap();
+    let mut cmd = spawn_with_args(&inv, &["--dry-run"]);
+    cmd.env("MYSBX_KRUN_LAUNCHER", "/does/not/matter/dry-run")
+        .env("MYSBX_KRUN_ROOTFS", rootfs.to_str().unwrap());
+    let (code, stdout, stderr) = run_command(cmd);
+    assert_eq!(
+        code, 0,
+        "the seed is skipped, the run proceeds: {stdout} {stderr}"
+    );
+    assert!(
+        stderr.contains("seeded host defaults"),
+        "the skip is STATED, not silent: {stderr}"
+    );
+    // The argv the dry run prints carries NO hygiene bind and no
+    // refusal — the sets were dropped for this run.
+    assert!(!stdout.contains("/dev/null"), "{stdout}");
+
+    // The same lists WITHOUT the marker: explicit, refused.
+    let Some((inv, _, sidecar)) = krun_fixture("hygiene-explicit-krun", &[]) else {
+        return;
+    };
+    std::fs::create_dir_all(inv.xdg.join("mysbx")).unwrap();
+    std::fs::write(
+        inv.xdg.join("mysbx").join("config.toml"),
+        "masked = [\".env\"]\n",
+    )
+    .unwrap();
+    std::fs::write(sidecar.join("config.toml"), "backend = \"krun\"\n").unwrap();
+    let mut cmd = spawn_with_args(&inv, &["--dry-run"]);
+    cmd.env("MYSBX_KRUN_LAUNCHER", "/does/not/matter/dry-run");
+    let (code, _, stderr) = run_command(cmd);
+    assert_eq!(code, mysbx::EXIT_INFRASTRUCTURE, "{stderr}");
+    assert!(stderr.contains("`masked`"), "{stderr}");
+
+    // A seeded user layer PLUS a sidecar entry: the marker is
+    // cleared — the repo's own narrowing is explicit, refused.
+    let Some((inv, _, sidecar)) = krun_fixture("hygiene-seed-sidecar-krun", &[]) else {
+        return;
+    };
+    std::fs::create_dir_all(inv.xdg.join("mysbx")).unwrap();
+    std::fs::write(
+        inv.xdg.join("mysbx").join("config.toml"),
+        "masked = [\".env\"]\nhygiene-default = true\n",
+    )
+    .unwrap();
+    std::fs::write(
+        sidecar.join("config.toml"),
+        "backend = \"krun\"\nmasked = [\".npmrc\"]\n",
+    )
+    .unwrap();
+    let mut cmd = spawn_with_args(&inv, &["--dry-run"]);
+    cmd.env("MYSBX_KRUN_LAUNCHER", "/does/not/matter/dry-run");
+    let (code, _, stderr) = run_command(cmd);
+    assert_eq!(code, mysbx::EXIT_INFRASTRUCTURE, "{stderr}");
+    assert!(stderr.contains("`masked`"), "{stderr}");
+
+    // The same seed on the BUBBLEWRAP host backend is NOT skipped:
+    // the marker exempts nothing where the keys hold — the argv
+    // still carries the hygiene bind of a PRESENT entry (an absent
+    // one is skipped per round-2 A, so create it first).
+    let (inv, repo, sidecar) = fixture("hygiene-seed-bwrap", &["--dry-run"]);
+    std::fs::create_dir_all(inv.xdg.join("mysbx")).unwrap();
+    std::fs::write(
+        inv.xdg.join("mysbx").join("config.toml"),
+        "backend = \"bubblewrap\"\nmasked = [\".env\"]\nhygiene-default = true\n",
+    )
+    .unwrap();
+    std::fs::write(repo.join(".env"), "TOKEN=x\n").unwrap();
+    let (code, stdout, stderr) = run_binary(&inv);
+    assert_eq!(code, 0, "{stderr}");
+    assert!(
+        stdout.contains(&format!("{}/.env", repo.display())),
+        "the seed still binds on the backend that can express it: {stdout}"
+    );
+    let _ = sidecar;
+}
+
+#[test]
 fn a_must_use_session_demand_admits_a_dry_run_of_a_session_run() {
     // The positive half: with the demand set, `--session NAME
     // --dry-run` passes the gate and reaches the argv print — the
@@ -13516,6 +13621,189 @@ fn watch_egress_prints_a_swept_runs_lines_once_not_twice() {
         1,
         "the consolidated reappearance must not print the line twice: {out}"
     );
+}
+
+#[test]
+fn watch_egress_prints_identical_live_lines_twice_and_durable_once() {
+    // PR-119 round-2 H: two identical decisions within one second
+    // (whole-second ts, same why) of a LIVE run are two decisions —
+    // the per-run source prints both; the old cross-source `seen`
+    // ate the second. The durable log still dedupes the sweep's
+    // re-feed of what was already printed live.
+    use std::io::Read as _;
+    use std::io::Write as _;
+    use std::sync::mpsc;
+    let (inv, _repo, sidecar) = fixture("watch-identical", &[]);
+    let egress = sidecar.join("egress");
+    let run = egress.join("8111");
+    std::fs::create_dir_all(&run).unwrap();
+    let line = concat!(
+        r#"{"ts":42,"pid":8111,"event":"deny","why":"-> api.example:443: not allowed"}"#,
+        "\n",
+    );
+    std::fs::write(run.join("decisions.jsonl"), line).unwrap();
+    std::fs::write(egress.join("log.jsonl"), "").unwrap();
+    let mut cmd = spawn_with_args(&inv, &["watch", "egress"]);
+    cmd.stdout(std::process::Stdio::piped());
+    cmd.stderr(std::process::Stdio::piped());
+    let mut child = cmd.spawn().expect("spawn mysbx watch egress");
+    let mut stdout_pipe = child.stdout.take().expect("piped stdout");
+    let (tx, rx) = mpsc::channel::<String>();
+    std::thread::spawn(move || {
+        let mut buf = [0u8; 4096];
+        loop {
+            match stdout_pipe.read(&mut buf) {
+                Ok(0) | Err(_) => break,
+                Ok(n) => {
+                    if tx
+                        .send(String::from_utf8_lossy(&buf[..n]).into_owned())
+                        .is_err()
+                    {
+                        break;
+                    }
+                }
+            }
+        }
+    });
+    let mut out = String::new();
+    let mut drain = |out: &mut String| {
+        while let Ok(chunk) = rx.try_recv() {
+            out.push_str(&chunk);
+        }
+    };
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while {
+        drain(&mut out);
+        out.matches("-> api.example:443").count() < 1
+    } {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the live line never printed: {out}"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    // The second IDENTICAL line of the same run, within the same
+    // second: also a decision, also printed.
+    std::thread::sleep(std::time::Duration::from_millis(400));
+    let mut f = std::fs::OpenOptions::new()
+        .append(true)
+        .open(run.join("decisions.jsonl"))
+        .unwrap();
+    f.write_all(line.as_bytes()).unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while {
+        drain(&mut out);
+        out.matches("-> api.example:443").count() < 2
+    } {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the second identical live decision was eaten: {out}"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    // And the sweep's re-feed of BOTH lines into log.jsonl prints
+    // neither again.
+    std::thread::sleep(std::time::Duration::from_millis(400));
+    let mut durable = std::fs::OpenOptions::new()
+        .append(true)
+        .open(egress.join("log.jsonl"))
+        .unwrap();
+    durable.write_all(line.as_bytes()).unwrap();
+    durable.write_all(line.as_bytes()).unwrap();
+    std::fs::remove_dir_all(&run).unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(900));
+    drain(&mut out);
+    let _ = child.kill();
+    let _ = child.wait();
+    assert_eq!(
+        out.matches("-> api.example:443").count(),
+        2,
+        "the live pair prints twice; the consolidated re-feed prints nothing: {out}"
+    );
+}
+
+#[test]
+fn watch_egress_follows_a_reused_pid_directory() {
+    // PR-119 round-2 I: a swept run's directory reused by a LATER
+    // run (pids cycle) must be followed on the NEW file — the old
+    // handle stayed on the deleted inode and showed nothing. The
+    // identity check re-opens on the (dev, inode) change; the
+    // stale-handle leak is the same fix.
+    use std::io::Read as _;
+    use std::io::Write as _;
+    use std::sync::mpsc;
+    let (inv, _repo, sidecar) = fixture("watch-reuse", &[]);
+    let egress = sidecar.join("egress");
+    let run = egress.join("9090");
+    std::fs::create_dir_all(&run).unwrap();
+    let first = concat!(
+        r#"{"ts":50,"pid":9090,"event":"listen","why":"first run -> 127.0.0.1:4000"}"#,
+        "\n",
+    );
+    std::fs::write(run.join("decisions.jsonl"), first).unwrap();
+    let mut cmd = spawn_with_args(&inv, &["watch", "egress", "--run", "9090"]);
+    cmd.stdout(std::process::Stdio::piped());
+    cmd.stderr(std::process::Stdio::piped());
+    let mut child = cmd.spawn().expect("spawn mysbx watch egress");
+    let mut stdout_pipe = child.stdout.take().expect("piped stdout");
+    let (tx, rx) = mpsc::channel::<String>();
+    std::thread::spawn(move || {
+        let mut buf = [0u8; 4096];
+        loop {
+            match stdout_pipe.read(&mut buf) {
+                Ok(0) | Err(_) => break,
+                Ok(n) => {
+                    if tx
+                        .send(String::from_utf8_lossy(&buf[..n]).into_owned())
+                        .is_err()
+                    {
+                        break;
+                    }
+                }
+            }
+        }
+    });
+    let mut out = String::new();
+    let mut drain = |out: &mut String| {
+        while let Ok(chunk) = rx.try_recv() {
+            out.push_str(&chunk);
+        }
+    };
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while {
+        drain(&mut out);
+        !out.contains("first run")
+    } {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the first run's line never printed: {out}"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    // The sweep: the directory disappears…
+    std::thread::sleep(std::time::Duration::from_millis(400));
+    std::fs::remove_dir_all(&run).unwrap();
+    // …and a LATER run reuses the pid with a NEW file (a new inode).
+    std::thread::sleep(std::time::Duration::from_millis(400));
+    std::fs::create_dir_all(&run).unwrap();
+    let second = concat!(
+        r#"{"ts":51,"pid":9090,"event":"listen","why":"second run -> 127.0.0.1:4001"}"#,
+        "\n",
+    );
+    std::fs::write(run.join("decisions.jsonl"), second).unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while {
+        drain(&mut out);
+        !out.contains("second run")
+    } {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the reused pid directory was not followed — the handle stayed on the deleted inode: {out}"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    let _ = child.kill();
+    let _ = child.wait();
 }
 
 #[test]

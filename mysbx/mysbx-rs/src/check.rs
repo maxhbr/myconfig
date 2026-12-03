@@ -146,6 +146,10 @@ pub fn run(args: &[String], dry_run: bool) -> i32 {
 fn analyze(repo: &repo::Repo, merged: &Merged, user_file: &Path, sidecar_file: &Path) -> Outcome {
     let mut lines = Vec::new();
     let mut violations = Vec::new();
+    // Non-violation printouts (the seed exemption's note): facts a
+    // run states and proceeds on — `check` must not be silent about
+    // them either.
+    let mut notes = Vec::new();
     let mut p = |s: String| lines.push(s);
 
     // 1. the resolved repo and both layers with their chains (D29:
@@ -491,9 +495,18 @@ fn analyze(repo: &repo::Repo, merged: &Merged, user_file: &Path, sidecar_file: &
     // per-run guards that need live state (hidden mounts over
     // the clone, symlinkable dests over the repo bind) are NOT
     // attempted — `check` states that scope.
+    //
+    // The table is BACKEND-AWARE (PR-119 round-2 G): the layered
+    // nono run (`inner.is_some()` at the argv builder) refuses
+    // dests related to `/mysbx-nono` as well, so a `backend =
+    // "nono"` configuration must be checked with that half armed
+    // — `check` reporting `ok` on a config the run refuses is the
+    // exact gap of finding G. Every other backend shares bwrap's
+    // base table only.
+    let nono_backend = merged.backend.as_deref() == Some("nono");
     for m in &merged.mounts {
         let dest = m.dest.as_deref().unwrap_or(&m.path);
-        if let Some(protected) = crate::bwrap::check_dest(dest, false) {
+        if let Some(protected) = crate::bwrap::check_dest(dest, nono_backend) {
             violations.push(Finding {
                 rule: "docs/plan.md (the base table)",
                 detail: format!(
@@ -539,13 +552,27 @@ fn analyze(repo: &repo::Repo, merged: &Merged, user_file: &Path, sidecar_file: &
     // so the printout and the refusal cannot drift.
     let hygiene_keys_set = !merged.masked.is_empty() || !merged.protected.is_empty();
     let deny_paths_set = merged.mounts.iter().any(|m| !m.deny_paths.is_empty());
-    if (hygiene_keys_set || deny_paths_set)
-        && merged
-            .backend
-            .as_deref()
-            .and_then(crate::backends::find)
-            .is_some_and(|row| row.vm)
-    {
+    let vm_backend = merged
+        .backend
+        .as_deref()
+        .and_then(crate::backends::find)
+        .is_some_and(|row| row.vm);
+    // The seed exemption (PR-119 round-2 D), the mirror of lib.rs's
+    // step-4-ter: hygiene sets that are the user layer's NIX-SEEDED
+    // defaults (the provenance marker) are SKIPPED — not a refusal,
+    // not a silent drop either: the printout states them, so `check`
+    // cannot report `ok` for a config whose run prints a note and
+    // proceeds. Explicit entries (marker off, or a sidecar entry
+    // that cleared it) still violate.
+    if hygiene_keys_set && merged.hygiene_default && vm_backend && !deny_paths_set {
+        notes.push(
+            "the `masked`/`protected` entries are the seeded host defaults — this \
+             repository's backend shares its trees over virtiofs, so the seed is \
+             skipped on its runs; an explicit entry of this repository still \
+             refuses (docs/design/config.md D37)"
+                .to_owned(),
+        );
+    } else if (hygiene_keys_set || deny_paths_set) && vm_backend {
         let backend = merged.backend.clone().unwrap_or_default();
         let named: Vec<&str> = [
             (!merged.masked.is_empty()).then_some("`masked`"),
@@ -606,6 +633,9 @@ fn analyze(repo: &repo::Repo, merged: &Merged, user_file: &Path, sidecar_file: &
     // line. Every violation names its rule so the operator can
     // read the design contract it breaks.
     p("invariants:".to_string());
+    for n in &notes {
+        p(format!("  note: {n}"));
+    }
     if violations.is_empty() {
         p("  ok — the statically decidable invariants hold".to_string());
     }
@@ -670,5 +700,19 @@ mod tests {
             crate::bwrap::check_dest("/nix/../proc", false),
             Some("/proc")
         );
+        // PR-119 round-2 G: the layered-nono half of the table is
+        // armed exactly for `backend = "nono"` — the same
+        // `inner.is_some()` the argv builder passes — so `check`
+        // reports the dests the nono run refuses, and only those.
+        assert_eq!(
+            crate::bwrap::check_dest("/mysbx-nono", true),
+            Some(crate::bwrap::NONO_STATE)
+        );
+        assert_eq!(
+            crate::bwrap::check_dest("/mysbx-nono/x", true),
+            Some(crate::bwrap::NONO_STATE)
+        );
+        // The other backends never see the nono state as protected.
+        assert_eq!(crate::bwrap::check_dest("/mysbx-nono", false), None);
     }
 }

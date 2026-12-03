@@ -744,6 +744,18 @@ pub struct Config {
     /// protect — a path in both lists is masked. Same layer rule as
     /// [`Config::masked`].
     pub protected: Vec<String>,
+    /// The PROVENANCE marker of the hygiene keys (PR-119 round-2 D):
+    /// `true` when the `masked`/`protected` sets of THIS layer are
+    /// the Nix host's seeded defaults (the generator writes the
+    /// key next to them) — the consumer cannot tell a curated
+    /// template from an explicit value by comparing lists, and a
+    /// VM backend must refuse the one while proceeding on the
+    /// other. A HUMAN layer that spells the default lists out
+    /// itself leaves the marker off, so its explicit-looking
+    /// entries are treated as explicit. Honored from the USER
+    /// layer only (D6's trust order): a sidecar or a parent chain
+    /// cannot claim provenance over hygiene it did not seed.
+    pub hygiene_default: bool,
 }
 
 impl Default for Config {
@@ -775,6 +787,7 @@ impl Default for Config {
             must_use_session: None,
             masked: Vec::new(),
             protected: Vec::new(),
+            hygiene_default: false,
         }
     }
 }
@@ -834,6 +847,7 @@ impl Config {
         "must-use-session",
         "masked",
         "protected",
+        "hygiene-default",
     ];
 
     /// Parse a configuration from TOML text.
@@ -983,6 +997,12 @@ impl Config {
                 // climbing component can mean anything there.
                 "masked" => config.masked = workspace_paths(value, "masked")?,
                 "protected" => config.protected = workspace_paths(value, "protected")?,
+                // hygiene-default (PR-119 round-2 D): a boolean
+                // PROVENANCE marker the Nix generator writes next to
+                // the seeded defaults — never a policy in itself, so
+                // `false` (the built-in default of a hand-written
+                // layer) needs no spelling beyond the literal.
+                "hygiene-default" => config.hygiene_default = boolean(value, "hygiene-default")?,
                 // The config key D22 replaced: the sandbox's own SSH
                 // keypair is ALWAYS generated now, so the key decides
                 // nothing anymore. A config written for the old schema

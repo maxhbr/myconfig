@@ -55,6 +55,7 @@ fn base() -> Merged {
         must_use_session: false,
         masked: Vec::new(),
         protected: Vec::new(),
+        hygiene_default: false,
         multiplexer: Multiplexer::None,
         display: mysbx::config::Display::Off,
     }

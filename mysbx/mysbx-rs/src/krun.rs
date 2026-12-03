@@ -462,6 +462,19 @@ pub enum Error {
     KrunMuxSocketDest { dest: String },
 }
 
+impl Error {
+    /// The hint ID of one krun argv-builder refusal (PR-119 round-2
+    /// F): the same rule as the podman twin — the variants with
+    /// their own registry row get it, everything else stays the
+    /// `mount-invalid` class the call sites always printed.
+    pub fn hint(&self) -> &'static str {
+        match self {
+            Error::MultiplexerUnavailable { .. } => crate::hints::MULTIPLEXER_UNAVAILABLE,
+            _ => crate::hints::MOUNT_INVALID,
+        }
+    }
+}
+
 impl std::fmt::Display for Error {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {

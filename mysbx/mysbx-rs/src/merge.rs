@@ -252,6 +252,15 @@ pub struct Merged {
     /// layer rule as `masked`. A path in both lists is MASKED — the
     /// argv builders check `masked` first.
     pub protected: Vec<String>,
+    /// The merged hygiene sets are the USER layer's NIX-SEEDED
+    /// DEFAULTS and nothing else (PR-119 round-2 D): the marker
+    /// from the user layer, cleared when the SIDECAR declared any
+    /// hygiene of its own — a sidecar entry is an explicit repo
+    /// decision the defaults must not absorb. A VM backend consults
+    /// exactly this to proceed (skipping the seed) where an
+    /// explicit entry still refuses: comparing lists cannot tell
+    /// the two apart, provenance can.
+    pub hygiene_default: bool,
 }
 
 impl Merged {
@@ -653,6 +662,16 @@ fn fold_two(
         // declaration order stays visible.
         masked: dedupe(&earlier.masked, &later.masked),
         protected: dedupe(&earlier.protected, &later.protected),
+        // The provenance marker of the hygiene seed (PR-119
+        // round-2 D) folds with the sets: the child inherits the
+        // parent's seed only while it ADDS NOTHING of its own —
+        // any hygiene entry of the child's own is explicit and
+        // clears the marker (a seed cannot absorb an explicit
+        // narrowing, in a chain exactly as in the two-layer merge).
+        hygiene_default: earlier.hygiene_default
+            && later.hygiene_default
+            && later.masked.is_empty()
+            && later.protected.is_empty(),
         // The chain is consumed by the fold: the folded layer has no
         // parent of its own.
         parent: None,
@@ -1472,6 +1491,13 @@ pub fn merge(
         // host-wide mask.
         masked: dedupe_workspace_paths(&user.masked, &sidecar.masked),
         protected: dedupe_workspace_paths(&user.protected, &sidecar.protected),
+        // The provenance of the merged hygiene sets (PR-119 round-2
+        // D): the user layer's marker, invalidated the moment the
+        // sidecar declared a hygiene entry of its own — the seed
+        // cannot absorb a repo's explicit narrowing.
+        hygiene_default: user.hygiene_default
+            && sidecar.masked.is_empty()
+            && sidecar.protected.is_empty(),
     })
 }
 

@@ -134,11 +134,7 @@
       inSubtree = target: builtins.any (sub: target == sub || lib.hasPrefix "${sub}/" target) subtrees;
       # The D37 exclusion filter: an excluded target (or anything
       # below an excluded directory) never reaches the copy list.
-      excluded =
-        target:
-        builtins.any (
-          ex: target == ex || lib.hasPrefix "${ex}/" target
-        ) exclude;
+      excluded = target: builtins.any (ex: target == ex || lib.hasPrefix "${ex}/" target) exclude;
       entries = lib.mapAttrs' (target: v: lib.nameValuePair (normalize target) v) (
         lib.filterAttrs (target: _: inSubtree (normalize target) && !excluded (normalize target)) homeFile
       );
@@ -147,16 +143,19 @@
       # `home.file` (framework-synced skills: the agent-skills activation
       # rsyncs them at switch time), shaped to match `home.file` entries so
       # the copy pipeline below treats them identically.
-      extraEntries = lib.mapAttrs' (
-        target: source:
-        lib.nameValuePair (normalize target) {
-          inherit source;
-          target = normalize target;
-          enable = true;
-        }
-      ) (
-        lib.filterAttrs (target: _: inSubtree (normalize target) && !excluded (normalize target)) extraFiles
-      );
+      extraEntries =
+        lib.mapAttrs'
+          (
+            target: source:
+            lib.nameValuePair (normalize target) {
+              inherit source;
+              target = normalize target;
+              enable = true;
+            }
+          )
+          (
+            lib.filterAttrs (target: _: inSubtree (normalize target) && !excluded (normalize target)) extraFiles
+          );
 
       # Home-manager's own deployment skips `enable = false` entries
       # (modules/files.nix `enabledFiles`); the copies must match, or a

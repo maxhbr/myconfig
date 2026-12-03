@@ -32,17 +32,24 @@
 //! moment late still sees its `listen` line); the durable `log.jsonl`
 //! is tailed from its END (the tail's own rule: history is
 //! `diagnose egress`'s job). A source that disappears (its run's
-//! directory swept) is dropped from the follow set; a source that
+//! directory swept) is dropped from the follow set — handle CLOSED
+//! (PR-119 round-2 I), not merely skipped: a held handle pins the
+//! deleted inode (one leaked descriptor per swept run) and a later
+//! run reusing the pid would append to a new file the stale handle
+//! never sees; each poll also compares the on-disk `(dev, inode)`
+//! with the handle's and re-tails when they differ. A source that
 //! appears later (a new broker starting) joins it, so a long-lived
 //! watch sees run after run. A line the sweep consolidated into
 //! `log.jsonl` after the watcher printed it from the live source
-//! prints ONCE, never twice (PR-119 finding 13), and each poll reads
-//! only the bytes beyond its offset, never the never-pruned history
-//! again. The `--run` filter names the LAUNCHER's pid — the run
-//! directory's name, `diagnose`'s key; the per-run sources are
-//! filtered by directory, the durable log per line (its lines
-//! carry the BROKER's pid, a different process's, PR-119 finding
-//! 12).
+//! prints ONCE, never twice (PR-119 finding 13) — the dedupe
+//! consults ONLY durable-log lines (round-2 H: two identical
+//! CONNECTs of a live run within one second are two decisions,
+//! not one), and each poll reads only the bytes beyond its offset,
+//! never the never-pruned history again. The `--run` filter names
+//! the LAUNCHER's pid — the run directory's name, `diagnose`'s
+//! key; the per-run sources are filtered by directory, the durable
+//! log per line (its lines carry the BROKER's pid, a different
+//! process's, PR-119 finding 12).
 
 use std::io::{Read as _, Seek as _, SeekFrom, Write};
 use std::path::PathBuf;
@@ -129,6 +136,14 @@ pub fn run(args: &[String], verbose_flag: bool) -> i32 {
 struct Tailed {
     path: PathBuf,
     file: Option<std::fs::File>,
+    /// The identity (`(dev, inode)`) of the file `file` reads — the
+    /// replaced-file detector of PR-119 round-2 I: a swept run's
+    /// directory can be REUSED by a later run (pids cycle), and the
+    /// old handle stays on the deleted inode, showing nothing of
+    /// the new file. Each poll compares the identity and re-opens
+    /// when it changed (the truncate case the old shrink guard
+    /// covered is the same re-tail, minus the leak).
+    id: Option<(u64, u64)>,
     offset: usize,
     announced: bool,
     /// Whether this source's EXISTING lines print when it joins: a
@@ -143,10 +158,15 @@ struct Tailed {
 }
 
 /// The watcher's dedupe memory (PR-119 finding 13): the exact line
-/// bytes of the last [`DEDUPE_CAPACITY`] printed lines, so a line
-/// the sweep consolidated into `log.jsonl` — after the watcher
-/// printed it from the live per-run file — prints once, never
-/// twice. Same membership key the sweep's own consolidation uses.
+/// bytes of the last [`DEDUPE_CAPACITY`] lines printed from the
+/// PER-RUN sources, so a line the sweep later consolidated into
+/// `log.jsonl` — after the watcher printed it from the live file —
+/// is recognized when the durable log re-feeds it, and prints
+/// once, never twice. The CHECK runs only for durable-log lines
+/// (PR-119 round-2 H): two identical CONNECTs of a live run
+/// within one second are separate decisions, and a per-run check
+/// ate the second one. Same membership key the sweep's own
+/// consolidation uses.
 fn dedupe_remember(seen: &mut std::collections::HashSet<String>, line: &str) {
     if seen.len() >= DEDUPE_CAPACITY {
         // Over capacity: drop the memory, not the oldest entry —
@@ -171,11 +191,13 @@ fn dedupe_remember(seen: &mut std::collections::HashSet<String>, line: &str) {
 /// compared the two against each other and rejected every line of
 /// the very run `--run` asked for.
 fn follow(root: &std::path::Path, only: Option<u32>, verbose: bool) -> i32 {
+    use std::os::unix::fs::MetadataExt as _;
     let mut sources: Vec<Tailed> = Vec::new();
     let durable = root.join("log.jsonl");
-    // The printed-lines memory of the consolidation dedupe (finding
-    // 13): keyed by exact line bytes, the same key the sweep's own
-    // merge uses, so a consolidated line is recognized here too.
+    // The dedupe memory (finding 13): lines already printed from a
+    // per-run source, keyed by exact line bytes — recorded on the
+    // per-run prints, consulted ONLY for lines read from
+    // `log.jsonl` (round-2 H), the one source the sweep re-feeds.
     let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
     loop {
         // Re-discover the run directories every poll: a new broker
@@ -196,6 +218,13 @@ fn follow(root: &std::path::Path, only: Option<u32>, verbose: bool) -> i32 {
             }
         }
         candidates.push(durable.clone());
+        // PR-119 round-2 I: a source that is no longer a candidate —
+        // its run swept, or the `--run` filter changed nothing but
+        // the directory vanished — is DROPPED, handle and all: the
+        // handle held a deleted inode open (one leaked descriptor
+        // per swept run) and a later run reusing the pid would have
+        // appended to a NEW file the stale handle never saw.
+        sources.retain(|t| candidates.contains(&t.path));
         for path in candidates {
             let tailed = match sources.iter_mut().find(|t| t.path == path) {
                 Some(t) => t,
@@ -203,6 +232,7 @@ fn follow(root: &std::path::Path, only: Option<u32>, verbose: bool) -> i32 {
                     sources.push(Tailed {
                         path: path.clone(),
                         file: None,
+                        id: None,
                         offset: 0,
                         announced: false,
                         from_start: path != durable,
@@ -210,17 +240,33 @@ fn follow(root: &std::path::Path, only: Option<u32>, verbose: bool) -> i32 {
                     sources.last_mut().expect("just pushed")
                 }
             };
+            // The identity check (round-2 I): compare the file on
+            // DISK with the one the handle reads — a replaced file
+            // (the pid directory removed and recreated) means the
+            // handle is stale and the offset belongs to another
+            // inode: re-open and re-tail. This is also the
+            // truncate/rename detector the old shrink guard was.
+            let disk_id = std::fs::symlink_metadata(&tailed.path)
+                .ok()
+                .map(|md| (md.dev(), md.ino()));
+            let stale = tailed.file.is_some() && disk_id != tailed.id;
+            if stale {
+                tailed.file = None;
+                tailed.announced = false;
+                tailed.offset = 0;
+            }
             // Read only the bytes beyond the offset (finding 13): a
             // `log.jsonl` of months never shrinks the watcher's cost —
             // every poll seeks and reads what the brokers wrote since
-            // the last one. The handle is opened lazily and kept: the
-            // same inode serves until the sweep (or a truncation)
-            // replaces the file, which the shrink guard below reacts
-            // to by re-seek and the discovery loop by re-open.
+            // the last one. The handle is opened lazily and kept
+            // between polls; the identity check above is what keeps
+            // it honest.
             let file = match &mut tailed.file {
                 Some(f) => f,
                 None => match std::fs::File::open(&tailed.path) {
                     Ok(f) => {
+                        let md = f.metadata().ok();
+                        tailed.id = md.map(|m| (m.dev(), m.ino()));
                         tailed.file = Some(f);
                         tailed.file.as_mut().expect("just set")
                     }
@@ -244,8 +290,8 @@ fn follow(root: &std::path::Path, only: Option<u32>, verbose: bool) -> i32 {
                 // lines print below.
             }
             if end < tailed.offset {
-                // The file shrank (truncated, replaced): re-tail
-                // from the end rather than printing a partial line.
+                // The file shrank under the same identity (truncated
+                // in place): re-tail from the end.
                 tailed.offset = end;
                 continue;
             }
@@ -279,11 +325,16 @@ fn follow(root: &std::path::Path, only: Option<u32>, verbose: bool) -> i32 {
                 if line.is_empty() {
                     continue;
                 }
-                // The consolidation dedupe (finding 13): a swept
-                // per-run source's lines reappear here from
-                // `log.jsonl`. The line bytes are the sweep's own
-                // dedupe key, so the same key recognizes them.
-                if seen.contains(line) {
+                // The consolidation dedupe (finding 13, scoped by
+                // round-2 H): only a DURABLE-LOG line is checked —
+                // that is the one place a re-feed can come from
+                // (the sweep's E7 consolidation). A line from a
+                // per-run file is ALWAYS a decision of this moment:
+                // two identical CONNECTs within one second
+                // (whole-second timestamps, short `why`) are two
+                // decisions, and the old check-on-every-source ate
+                // the second one.
+                if is_durable && seen.contains(line) {
                     continue;
                 }
                 // The pid filter: the per-run sources were filtered
@@ -314,7 +365,15 @@ fn follow(root: &std::path::Path, only: Option<u32>, verbose: bool) -> i32 {
                     if verbose {
                         println!("  raw: {line}");
                     }
-                    dedupe_remember(&mut seen, line);
+                    // The memory holds the PER-RUN prints (the
+                    // lines a consolidation will re-feed); the
+                    // durable prints need no memory — a duplicate
+                    // written INTO log.jsonl by the broker stream
+                    // itself is the history's own content, shown as
+                    // it comes.
+                    if !is_durable {
+                        dedupe_remember(&mut seen, line);
+                    }
                 }
             }
             let _ = std::io::stdout().flush();

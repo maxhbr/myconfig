@@ -1204,6 +1204,19 @@ few thousand printed lines by their exact bytes — the sweep's own
 dedupe key — and prints each line once, never twice; each poll
 reads only the bytes beyond its per-source offset (a seek), never
 the never-pruned history again (finding 13).
+
+**PR-119 round-2 amendments (bd myconfig-mb1p).** The dedupe
+memory is scoped (findings H and I): only lines read from
+`log.jsonl` are checked against it — two identical CONNECTs of a
+live run within one whole-second timestamp are two decisions, and
+the old cross-source check ate the second — and the memory holds
+the PER-RUN prints (what the sweep re-feeds). The tailed sources
+now track their file's `(dev, inode)`: a source no longer in the
+candidate set is dropped with its handle closed (a swept run used
+to leak one descriptor and pin its deleted inode), and a poll that
+finds a different identity on disk — a later run REUSING the swept
+pid's directory — re-opens and re-tails the new file instead of
+staying silent on the old inode.
 ### D34: `mysbx check` — the merged-config printout and the static invariants (bd myconfig-nj1s)
 
 `mysbx check` is the pure verb of the transparency workstream
@@ -1270,6 +1283,17 @@ tables — and the D37 VM-backend refusal (seeded masked/protected
 defaults on `krun`/`microvm-qemu`/`microvm-ch`) is a `check`
 violation, mirroring the run-side gate (finding 7): a config a run
 would refuse must not pass `check`.
+
+**PR-119 round-2 amendments (bd myconfig-mb1p).** The dest analysis
+is backend-aware like the builder's (finding G): `check` reads the
+merged backend and passes the layered-nono flag to the same
+`check_dest` the argv builder consults, so a `nono` config's
+`/mysbx-nono` dests are judged by the rule that will enforce them.
+The D37 gate states the seed exemption too (finding D): hygiene
+sets that are the user layer's seeded defaults (the
+`hygiene-default` marker) on a VM backend are a `note:` line — the
+run proceeds with a printed skip — while an explicit entry keeps
+its `violation:` line.
 
 ### D35: Stable hint IDs on every exit-70 refusal; `doctor --fix` (bd myconfig-nj1s)
 
