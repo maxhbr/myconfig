@@ -316,6 +316,57 @@ fn analyze(repo: &repo::Repo, merged: &Merged, user_file: &Path, sidecar_file: &
                 .join(", ")
         }
     ));
+    // The D37 hygiene keys (PR-119 finding 7): `check` must state
+    // the merged masked/protected sets and the per-row deny-paths
+    // like every other effective list — they are part of what a run
+    // enforces, and the operator auditing a config needs them in
+    // the printout, not only in `--verbose` run reports. The
+    // mask-wins-over-protect filter is the report's own PATH-based
+    // one (a protect at or below a mask is covered by the mask).
+    p(format!(
+        "masked: {}",
+        if merged.masked.is_empty() {
+            "(none)".to_string()
+        } else {
+            merged.masked.join(", ")
+        }
+    ));
+    let masked_paths: Vec<std::path::PathBuf> = merged
+        .masked
+        .iter()
+        .map(|e| std::path::PathBuf::from(e.trim_end_matches('/')))
+        .collect();
+    let protected_only: Vec<&str> = merged
+        .protected
+        .iter()
+        .map(String::as_str)
+        .filter(|e| {
+            let p = std::path::Path::new(e.trim_end_matches('/'));
+            !masked_paths.iter().any(|m| p.starts_with(m))
+        })
+        .collect();
+    p(format!(
+        "protected: {}",
+        if protected_only.is_empty() {
+            "(none)".to_string()
+        } else {
+            protected_only.join(", ")
+        }
+    ));
+    let deny_rows: Vec<&crate::config::Mount> = merged
+        .mounts
+        .iter()
+        .filter(|m| !m.deny_paths.is_empty())
+        .collect();
+    p("deny-paths:".to_string());
+    if deny_rows.is_empty() {
+        p("  (none)".to_string());
+    }
+    for m in &deny_rows {
+        for denied in &m.deny_paths {
+            p(format!("  {} (inside mount {})", denied, m.path));
+        }
+    }
 
     // 4. the invariant analysis — every check statically decidable
     //    from `merged` and `repo`. A violation appends a
@@ -388,12 +439,19 @@ fn analyze(repo: &repo::Repo, merged: &Merged, user_file: &Path, sidecar_file: &
         }
     }
 
-    // D28: credential-shaped [env]/[nix] names under the
-    // proxy-only profile — the no-credential path the profile
-    // promises. `credential_shape` is the pipeline's own predicate
-    // (lib.rs), so the printout and the refusal cannot drift.
-    if merged.network.is_brokered() {
-        for (k, _v) in merged.env.iter().chain(merged.nix.iter()) {
+    // D28: credential-shaped `[env]` names and the `[nix]`
+    // `access-tokens`/`netrc-file` keys under the `proxy-only`
+    // profile — the no-credential path the profile promises
+    // (PR-119 finding 9: the run refuses exactly ProxyOnly —
+    // `public` keeps the deny-set lane and the run's credential
+    // gate does not fire there — and it refuses the two `[nix]`
+    // keys by NAME, not by shape; the earlier form here was gated on
+    // `is_brokered()`, which includes `public` and gave false
+    // positives, and never looked at `[nix]` at all).
+    // `credential_shape` is the pipeline's own predicate (lib.rs),
+    // so the printout and the refusal cannot drift.
+    if merged.network == crate::config::Network::ProxyOnly {
+        for (k, _v) in merged.env.iter() {
             if crate::credential_shape(k) {
                 violations.push(Finding {
                     rule: "docs/design/config.md D28",
@@ -404,21 +462,38 @@ fn analyze(repo: &repo::Repo, merged: &Merged, user_file: &Path, sidecar_file: &
                 });
             }
         }
+        for key in ["access-tokens", "netrc-file"] {
+            if merged.nix.contains_key(key) {
+                violations.push(Finding {
+                    rule: "docs/design/config.md D28",
+                    detail: format!(
+                        "[nix] key `{key}` carries a credential, and \
+                         network = \"proxy-only\" keeps credentials on the host"
+                    ),
+                });
+            }
+        }
     }
 
     // D8 dest analysis: the merge already resolved and refused the
     // unresolvable paths; what remains statically decidable here
     // is the dest-grammar layer of the argv guards — a dest that
-    // would shadow a protected sandbox path (bwrap's
-    // `check_dest`, reused) or a state-dirs nesting
-    // (`check_state_dirs` via the argv builder's public surface:
-    // `check_egress_dir` and the nesting the merge reports). The
+    // would shadow a protected sandbox path (bwrap's own
+    // `check_dest`, the SAME table and the SAME one-directional
+    // `/mysbx-home` rule the argv builder applies — PR-119 finding
+    // 8: the earlier hand-written mirror protected the sandbox home
+    // in BOTH directions while bwrap allows strict DESCENDANTS, the
+    // documented dotfile-seeding use of D14, so `check` exited 1 on
+    // the standard config's every `dest = "/mysbx-home/…"` mount;
+    // a mirror that disagrees with the thing it mirrors is a
+    // finding generator, so the mirror is gone) or a state-dirs
+    // nesting (see below). The
     // per-run guards that need live state (hidden mounts over
     // the clone, symlinkable dests over the repo bind) are NOT
     // attempted — `check` states that scope.
     for m in &merged.mounts {
         let dest = m.dest.as_deref().unwrap_or(&m.path);
-        if let Some(protected) = dest_protected(dest) {
+        if let Some(protected) = crate::bwrap::check_dest(dest, false) {
             violations.push(Finding {
                 rule: "docs/plan.md (the base table)",
                 detail: format!(
@@ -428,8 +503,15 @@ fn analyze(repo: &repo::Repo, merged: &Merged, user_file: &Path, sidecar_file: &
             });
         }
     }
-    for (i, outer) in merged.state_dirs.iter().enumerate() {
-        for inner in &merged.state_dirs[i + 1..] {
+    // PR-119 finding 10: the nesting question is about the list a
+    // run actually binds — the declared `state-dirs` PLUS the
+    // implicit `.ssh` entry of the unconditional sandbox keypair
+    // (D22, `effective_state_dirs`). The earlier form compared
+    // `merged.state_dirs` against itself and skipped the implicit
+    // entry entirely.
+    let effective_state_dirs = merged.effective_state_dirs();
+    for (i, outer) in effective_state_dirs.iter().enumerate() {
+        for inner in &effective_state_dirs[i + 1..] {
             let a = format!("/{outer}/");
             let b = format!("/{inner}/");
             if a.starts_with(&b) || b.starts_with(&a) {
@@ -440,10 +522,47 @@ fn analyze(repo: &repo::Repo, merged: &Merged, user_file: &Path, sidecar_file: &
             }
         }
     }
-    if let Err(e) = crate::bwrap::check_egress_dir(&merged.mounts, &merged.effective_state_dirs()) {
+    if let Err(e) = crate::bwrap::check_egress_dir(&merged.mounts, &effective_state_dirs) {
         violations.push(Finding {
             rule: "docs/design/config.md D20",
             detail: format!("{e}"),
+        });
+    }
+
+    // The D37 VM-backend refusal, stated without a run (PR-119
+    // finding 7): `masked`/`protected`/`deny-paths` cannot be
+    // enforced over a virtiofs share, and a run on one of the
+    // three direct VM backends is refused (exit 70) when the merged
+    // config declares any — `check` reporting `ok` for a config
+    // the run refuses is the gap the review named. The gate mirrors
+    // lib.rs's exactly (non-empty sets, the registry's `vm` flag),
+    // so the printout and the refusal cannot drift.
+    let hygiene_keys_set = !merged.masked.is_empty() || !merged.protected.is_empty();
+    let deny_paths_set = merged.mounts.iter().any(|m| !m.deny_paths.is_empty());
+    if (hygiene_keys_set || deny_paths_set)
+        && merged
+            .backend
+            .as_deref()
+            .and_then(crate::backends::find)
+            .is_some_and(|row| row.vm)
+    {
+        let backend = merged.backend.clone().unwrap_or_default();
+        let named: Vec<&str> = [
+            (!merged.masked.is_empty()).then_some("`masked`"),
+            (!merged.protected.is_empty()).then_some("`protected`"),
+            deny_paths_set.then_some("`deny-paths`"),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
+        violations.push(Finding {
+            rule: "docs/design/config.md D37",
+            detail: format!(
+                "this configuration declares {} — the `{backend}` backend shares \
+                 its trees over virtiofs and cannot express subtree masking, so a \
+                 run of it is refused (exit 70): switch the backend or drop the keys",
+                named.join(", ")
+            ),
         });
     }
 
@@ -504,47 +623,6 @@ fn analyze(repo: &repo::Repo, merged: &Merged, user_file: &Path, sidecar_file: &
     Outcome { lines, violations }
 }
 
-/// The one `check_dest` question a dest needs answered without the
-/// argv builder's per-run context: which protected path it is
-/// related to, if any. `check_dest` itself is private to bwrap
-/// with a live-run parameter; the protected-dest list is a stable
-/// argv contract, so the pure half is asked here through the
-/// public `normalize` + the same table. `nono_state` is per-run
-/// layout and deliberately not consulted (the layered backend
-/// refuses its own state separately).
-fn dest_protected(dest: &str) -> Option<&'static str> {
-    // The base table (docs/plan.md), mirrored from bwrap's
-    // PROTECTED_DESTS — the bwrap tests pin the original; the
-    // pairing is asserted by `the_base_table_matches_bwrap` below.
-    static CHECK_DESTS: &[&str] = &[
-        "/",
-        "/nix/store",
-        "/nix/var/nix",
-        "/etc/nix/nix.conf",
-        "/bin/sh",
-        "/usr/bin",
-        "/proc",
-        "/dev",
-        "/etc/localtime",
-        "/tmp",
-        "/run",
-        "/mysbx-home",
-    ];
-    let path = crate::bwrap::normalize(dest);
-    for protected in CHECK_DESTS {
-        let protected_path = Path::new(protected);
-        let hits = if *protected == "/" {
-            path == Path::new("/")
-        } else {
-            path.starts_with(protected_path) || protected_path.starts_with(&path)
-        };
-        if hits {
-            return Some(protected);
-        }
-    }
-    None
-}
-
 fn home_of_process() -> String {
     std::env::var_os("HOME")
         .unwrap_or_default()
@@ -560,34 +638,34 @@ fn xdg_of_process() -> Option<String> {
 mod tests {
     use super::*;
 
-    /// The mirrored base table must not drift from bwrap's own:
-    /// the one-way pairing that keeps `dest_protected` honest.
+    /// PR-119 finding 8, the pairing pin in its new form: the dest
+    /// analysis asks bwrap's OWN `check_dest`, so what needs pinning
+    /// is that the question `check` asks is the question the argv
+    /// builder asks — the home-dest asymmetry included. The earlier
+    /// hand-written mirror is gone; this keeps the contract honest
+    /// without a second table to drift.
     #[test]
-    fn the_base_table_matches_bwrap() {
-        // The list is a stable argv contract (the golden tests pin
-        // the argv); this pins the mirror against the module it
-        // mirrors by asking the same question of the same paths.
-        for dest in [
-            "/",
-            "/nix/store",
-            "/proc",
-            "/tmp",
-            "/usr/bin",
-            "/mysbx-home/x",
-        ] {
-            assert_eq!(
-                dest_protected(dest).is_some(),
-                matches!(
-                    dest,
-                    "/" | "/nix/store" | "/proc" | "/tmp" | "/usr/bin" | "/mysbx-home/x"
-                ),
-                "the mirror and the expectation disagree on {dest}"
-            );
-        }
+    fn the_dest_analysis_asks_bwrap_itself() {
+        // The base paths are refused in both directions …
+        assert_eq!(crate::bwrap::check_dest("/proc", false), Some("/proc"));
+        assert_eq!(crate::bwrap::check_dest("/nix", false), Some("/nix/store"));
+        // … while a strict DESCENDANT of the sandbox home stays
+        // allowed — the dotfile-seeding mounts of D14 the standard
+        // config generates by the dozen (`dest =
+        // "/mysbx-home/.config/…"`), which the old mirror flagged.
+        assert_eq!(crate::bwrap::check_dest("/mysbx-home/.config/git", false), None);
+        // The home ITSELF (or an ancestor) stays refused.
+        assert_eq!(
+            crate::bwrap::check_dest("/mysbx-home", false),
+            Some(crate::bwrap::SANDBOX_HOME)
+        );
         // Lookalikes stay allowed, like bwrap's `/usr/bin2`.
-        assert!(dest_protected("/usr/bin2").is_none());
-        assert!(dest_protected("/mysbx").is_none());
+        assert!(crate::bwrap::check_dest("/usr/bin2", false).is_none());
+        assert!(crate::bwrap::check_dest("/mysbx", false).is_none());
         // Lexical `..` collapsing is the tamper-proofing bwrap has.
-        assert_eq!(dest_protected("/nix/../proc"), Some("/proc"));
+        assert_eq!(
+            crate::bwrap::check_dest("/nix/../proc", false),
+            Some("/proc")
+        );
     }
 }

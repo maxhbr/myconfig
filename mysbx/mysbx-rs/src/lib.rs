@@ -2746,7 +2746,30 @@ fn sandbox(flags: Flags, payload: bwrap::Payload, mode: RunMode) -> i32 {
     // populated is removed unconditionally (the dirty-worktree
     // guard could not find work to lose — nothing ran).
     if !matches!(mode, RunMode::Once) {
-        return sandbox_pipeline(flags, payload, mode, None, &mut false);
+        // PR-119 finding 11: a `--result` run's exit-70 refusals are
+        // the run's OUTCOME, not a vanished run — a batch driver
+        // polling `result.json` needs the refusal record (state
+        // `infrastructure-error`, the refusal's hint IDs, no payload
+        // exit) or it cannot tell a refused run from a machine that
+        // never started one. Every early `EXIT_INFRASTRUCTURE`
+        // return of the pipeline is funneled through this wrapper,
+        // which records BEFORE propagating the code. A deeper layer
+        // that already wrote its own record — the spawn-side failure
+        // of `run_with_result` — wins, so the wrapper does not
+        // overwrite the richer record with its refusal sketch. The
+        // repo the pipeline resolved may be unresolvable when even
+        // the resolution failed — that refusal is the one class with
+        // no sidecar to write to, and the driver's "no result file"
+        // is the honest answer for it.
+        result::reset_recorded();
+        let exit = sandbox_pipeline(flags, payload.clone(), mode, None, &mut false);
+        if mode == RunMode::Result
+            && exit == EXIT_INFRASTRUCTURE
+            && !result::recorded()
+        {
+            record_refusal_result(&payload);
+        }
+        return exit;
     }
     if flags.dry_run {
         // A dry run creates nothing (D9): the placeholder paths
@@ -2999,7 +3022,15 @@ fn sandbox_pipeline(
         Ok(l) => l,
         Err(e) => {
             eprintln!("mysbx: {e}");
-            crate::hints::print(crate::hints::CONFIG_BROKEN);
+            // The merge refusal carries its own hint ID (PR-119 finding
+            // 11: `HOME_EXPOSED`, `ENV_OVERRIDE`, `NETWORK_UPGRADE`,
+            // `HOST_SERVICE_CONFLICT` were registered but never
+            // emitted — every merge error collapsed to
+            // `config-broken`, so the registry row and the printed ID
+            // disagreed). `hint_for_merge_error` maps the errors that
+            // have their own row; everything else stays the generic
+            // `config-broken` class.
+            crate::hints::print(hint_for_merge_error(&e));
             return EXIT_INFRASTRUCTURE;
         }
     };
@@ -4797,7 +4828,7 @@ fn sandbox_pipeline(
                 Ok(a) => a,
                 Err(e) => {
                     eprintln!("mysbx: {e}");
-                    crate::hints::print(crate::hints::MOUNT_INVALID);
+                    crate::hints::print(hint_for_bwrap_error(&e));
                     return EXIT_INFRASTRUCTURE;
                 }
             };
@@ -6036,7 +6067,7 @@ fn sandbox_pipeline(
                 Ok(a) => a,
                 Err(e) => {
                     eprintln!("mysbx: {e}");
-                    crate::hints::print(crate::hints::MOUNT_INVALID);
+                    crate::hints::print(hint_for_bwrap_error(&e));
                     return EXIT_INFRASTRUCTURE;
                 }
             };
@@ -6970,6 +7001,46 @@ fn outcome_of(status: std::process::ExitStatus) -> (result::State, Option<i32>, 
     }
 }
 
+/// Record the refusal of a `--result` run that never spawned its
+/// backend (PR-119 finding 11): the pipeline's exit-70 early returns
+/// — the refusals a batch driver most needs to see, because no
+/// payload ran and no other artifact appears — land here through the
+/// `sandbox` wrapper, which detects them by the exit code. The
+/// record is a best-effort `infrastructure-error`: the hints the
+/// refusals printed (collected process-wide), the payload argv, no
+/// payload fate. A repo the pipeline could not resolve has no
+/// sidecar to write to — the caller already checked that it can.
+fn record_refusal_result(payload: &bwrap::Payload) {
+    let Some(repo) = repo::resolve_cwd().ok() else {
+        return; // no sidecar: nowhere to record, the driver's honest gap
+    };
+    let now = std::time::SystemTime::now();
+    let record = result::Record {
+        state: result::State::InfrastructureError,
+        repo: repo.root.to_string_lossy().into_owned(),
+        sidecar: repo.sidecar.to_string_lossy().into_owned(),
+        payload: match payload {
+            bwrap::Payload::Command(args) => args.clone(),
+            bwrap::Payload::Shell => Vec::new(),
+        },
+        started_at: result::epoch_secs(now),
+        finished_at: result::epoch_secs(now),
+        duration_ms: 0,
+        timeout: None,
+        payload_exit: None,
+        payload_signal: None,
+        error: Some("the run was refused before the backend started \
+                     (exit 70 — read the mysbx: diagnostics of this invocation)"
+            .to_owned()),
+        hints: crate::hints::take()
+            .ids()
+            .iter()
+            .map(|s| s.to_string())
+            .collect(),
+    };
+    record_result(&record, &repo, None);
+}
+
 /// Write `r` to `<sidecar>/result.json` — or, for a clone run, to the
 /// per-session `<sidecar>/clones/NAME.json` (workspace.md D5) handed in
 /// as `session_result` — atomically, via the same [`write_atomically`]
@@ -6984,6 +7055,7 @@ fn outcome_of(status: std::process::ExitStatus) -> (result::State, Option<i32>, 
 /// was not recorded, from the `mysbx: ` diagnosis. Silent data loss
 /// it must not be; a wrong exit code it must not cause either.
 fn record_result(r: &result::Record, repo: &repo::Repo, session_result: Option<&std::path::Path>) {
+    result::mark_recorded();
     let path = session_result
         .map(std::path::Path::to_path_buf)
         .unwrap_or_else(|| repo.sidecar.join(result::FILE_NAME));
@@ -7618,6 +7690,11 @@ pub fn resolve_egress(
     } else if network != config::Network::ProxyOnly || !enforces {
         return Ok(None);
     }
+    let socket_name = env_opt("MYSBX_EGRESS_SOCKET_NAME");
+    let port_raw = env_opt("MYSBX_EGRESS_PORT");
+    let relay = env_opt("MYSBX_EGRESS_RELAY");
+    let etc_dir = env_opt("MYSBX_EGRESS_ETC");
+    let broker_bin = env_opt("MYSBX_EGRESS_BROKER");
     let complain = |message: &str| {
         eprintln!("mysbx: {message}");
         eprintln!(
@@ -7625,14 +7702,19 @@ pub fn resolve_egress(
              pins the per-run egress broker and its socket name, or set \
              network = \"shared\"/\"none\" (docs/design/config.md D20)"
         );
-        crate::hints::print(crate::hints::EGRESS_CHANNEL_MISSING);
+        // PR-119 finding 11: a missing BROKER pin is the registry's
+        // own class (`allowlist-needs-broker`, "the broker lane needs
+        // a pinned broker") when the table keys ride the run, and the
+        // generic channel class otherwise — the row was registered but
+        // never emitted before.
+        let allowlist_rides = !allow_domains.is_empty() || !host_services.is_empty();
+        crate::hints::print(if allowlist_rides && broker_bin.is_none() {
+            crate::hints::ALLOWLIST_NEEDS_BROKER
+        } else {
+            crate::hints::EGRESS_CHANNEL_MISSING
+        });
         Err(())
     };
-    let socket_name = env_opt("MYSBX_EGRESS_SOCKET_NAME");
-    let port_raw = env_opt("MYSBX_EGRESS_PORT");
-    let relay = env_opt("MYSBX_EGRESS_RELAY");
-    let etc_dir = env_opt("MYSBX_EGRESS_ETC");
-    let broker_bin = env_opt("MYSBX_EGRESS_BROKER");
 
     // The broker is REQUIRED (docs/design/egress.md E6 step 3): the
     // static `agent-litellm-forward-unix` unit is gone, so a build
@@ -7750,6 +7832,43 @@ pub fn resolve_egress(
 /// The first credential-shaped `[env]` name, if any (D28 rule 6b).
 fn credential_env_key(env: &std::collections::BTreeMap<String, String>) -> Option<&str> {
     env.keys().map(String::as_str).find(|k| credential_shape(k))
+}
+
+/// The hint ID of one merge refusal (PR-119 finding 11): the
+/// registry rows that name a MERGE-specific problem — a home-
+/// exposing mount path, a sidecar's `[env]` override, a sidecar
+/// widening a user-narrowed network, two layers' host-service
+/// conflict — were registered but never emitted, because every
+/// merge error collapsed to `hint.config-broken`. The exact merge
+/// refusals that have their own row get it here; every other merge
+/// error (a canonicalize failure, a deny-path outside its mount,
+/// an unparseable file) stays the generic `config-broken` class it
+/// always was.
+fn hint_for_merge_error(e: &merge::Error) -> &'static str {
+    match e {
+        merge::Error::HomeExposed { .. } => crate::hints::HOME_EXPOSED,
+        merge::Error::EnvOverride { .. } => crate::hints::ENV_OVERRIDE,
+        merge::Error::NetworkUpgrade { .. } => crate::hints::NETWORK_UPGRADE,
+        merge::Error::HostServiceConflict { .. } => crate::hints::HOST_SERVICE_CONFLICT,
+        _ => crate::hints::CONFIG_BROKEN,
+    }
+}
+
+/// The hint ID of one argv-builder refusal (PR-119 finding 11): the
+/// builder's `MultiplexerUnavailable` has its own registry row and
+/// was never emitted — the call sites collapsed EVERY builder
+/// error to `hint.mount-invalid`. The errors that have their own row
+/// get it; everything else (a protected dest, a hidden mount, a
+/// symlinked dest — the mount-layout family) stays the
+/// `mount-invalid` class it always was.
+fn hint_for_bwrap_error(e: &bwrap::Error) -> &'static str {
+    match e {
+        bwrap::Error::MultiplexerUnavailable { .. } => crate::hints::MULTIPLEXER_UNAVAILABLE,
+        bwrap::Error::PolicyFileWritable { .. } => crate::hints::POLICY_FILE_WRITABLE,
+        bwrap::Error::GitDirNotApproved { .. }
+        | bwrap::Error::GitDirProtected { .. } => crate::hints::GIT_TRUST_INVALID,
+        _ => crate::hints::MOUNT_INVALID,
+    }
 }
 
 /// The forwarded env names a `proxy-only` run DROPS (D28 rules 6a/6d):
@@ -8123,7 +8242,6 @@ fn resolve_program(name: &str) -> String {
 /// The pure half of [`resolve_program`], against an explicit `path`, so
 /// the rules are testable without touching the process environment.
 fn resolve_program_in(name: &str, path: Option<&std::ffi::OsStr>) -> String {
-    use std::os::unix::fs::PermissionsExt;
     if name.contains('/') || name.is_empty() {
         return name.to_owned();
     }
@@ -10154,6 +10272,58 @@ mod tests {
     use super::*;
 
     // ---- the D28 credential-name rule (bd myconfig-t24) --------------
+
+    #[test]
+    fn the_registered_hint_ids_are_emitted_not_stale_rows() {
+        // PR-119 finding 11 (bd myconfig-4g4s): the registry rows
+        // HOME_EXPOSED, ENV_OVERRIDE, NETWORK_UPGRADE,
+        // HOST_SERVICE_CONFLICT and MULTIPLEXER_UNAVAILABLE were
+        // registered but no code path ever printed them — dead rows
+        // the usage documents. The two error→hint maps own them now:
+        // every mapped error resolves to its OWN registry row, never
+        // the generic class.
+        let home = merge::Error::HomeExposed {
+            source: std::path::PathBuf::from("/home"),
+            relation: merge::HomeRelation::Contains,
+        };
+        assert_eq!(hint_for_merge_error(&home), hints::HOME_EXPOSED);
+        assert_eq!(
+            hint_for_merge_error(&merge::Error::EnvOverride {
+                key: "K".into(),
+                message: "m".into()
+            }),
+            hints::ENV_OVERRIDE
+        );
+        assert_eq!(
+            hint_for_merge_error(&merge::Error::NetworkUpgrade { message: String::new() }),
+            hints::NETWORK_UPGRADE
+        );
+        assert_eq!(
+            hint_for_merge_error(&merge::Error::HostServiceConflict {
+                name: "svc".into(),
+                earlier_port: 1,
+                later_port: 2,
+            }),
+            hints::HOST_SERVICE_CONFLICT
+        );
+        // The bwrap builder's refusal with its own row:
+        // MULTIPLEXER_UNAVAILABLE, plus the trust-family rows the
+        // builder errors carry.
+        let mux = bwrap::Error::MultiplexerUnavailable {
+            multiplexer: config::Multiplexer::Tmux,
+        };
+        assert_eq!(hint_for_bwrap_error(&mux), hints::MULTIPLEXER_UNAVAILABLE);
+        let trust = bwrap::Error::GitDirNotApproved {
+            gitdir: std::path::PathBuf::from("/elsewhere/.git"),
+        };
+        assert_eq!(hint_for_bwrap_error(&trust), hints::GIT_TRUST_INVALID);
+        // Everything else stays the mount-layout class it always was.
+        let mount = bwrap::Error::ProtectedDest {
+            dest: "/synth/etc".into(),
+            protected: "/synth/etc",
+        };
+        assert_eq!(hint_for_bwrap_error(&mount), hints::MOUNT_INVALID);
+    }
 
     #[test]
     fn credential_shape_matches_underscore_parts_and_the_apikey_suffix() {

@@ -1240,6 +1240,24 @@ layer fixture byte for byte, so a layer-merge regression shows up
 as a `check` diff — the repo's refactor-verification workflow uses
 it as its snapshot query.
 
+**PR-119 amendments (bd myconfig-z5we).** The dest analysis is no
+longer a hand-written mirror of the builder's protected table — it
+asks the argv builder itself (`bwrap::check_dest`), so `check` and
+the run can never disagree about what a protected dest is (finding
+8; the old mirror refused every `/mysbx-home/...` dotfile mount a
+run accepts). The `state-dirs` nesting check runs over the
+EFFECTIVE state dirs — the merged table plus the implicit `.ssh`
+entry a run always has (finding 10). The D28 credential-name check
+fires exactly when the merged network is `proxy-only` — the one
+profile whose forwarded env the broker carries — and covers the
+`[nix]` credential names (`access-tokens`, `netrc-file`), not just
+`[env]` (finding 9). The printout also names the D37 writable-grant
+state — the effective `masked`, `protected` and `deny-paths`
+tables — and the D37 VM-backend refusal (seeded masked/protected
+defaults on `krun`/`microvm-qemu`/`microvm-ch`) is a `check`
+violation, mirroring the run-side gate (finding 7): a config a run
+would refuse must not pass `check`.
+
 ### D35: Stable hint IDs on every exit-70 refusal; `doctor --fix` (bd myconfig-nj1s)
 
 **Hint IDs.** Every exit-70 refusal prints a stable, add-only hint
@@ -1266,6 +1284,26 @@ ABI floor → stated as a kernel property, no fix on this host.
 Fixes are always explicit verbs, never implicit writes (config.md
 D13's doctrine): doctor stays read-only, the verb is the
 operator's to type.
+
+**PR-119 amendments (bd myconfig-z5we).** A fix verb is carried BY
+the check that reports the failure (`Check::fix`), set where the
+check is built — not matched later on the check's name prose
+(finding 11): one check name ("runtime root", "Landlock") covers
+several distinct failures whose repairs differ, and the old
+name-substring table printed the same verb for all of them. The
+every-hint-ID-emitted census is closed the same way: the errors
+that have their own registry row (the merge errors' `HomeExposed`,
+`EnvOverride`, `NetworkUpgrade`, `HostServiceConflict`; the argv
+builder's `MultiplexerUnavailable`, the git-trust pair) are mapped
+to it by an error→hint function at their print sites — no registered
+row may stay unemitted. And a `--result` run that is REFUSED before
+the backend starts (no backend configured, a failed merge, a
+refused argv build) still writes its `result.json`: state
+`infrastructure-error`, the refusal's hint IDs, an `error` saying
+the backend never started — a batch driver polling the file must
+be able to tell a refused run from a machine that never started
+one. The spawn-side failure keeps its own, richer record; the
+refusal record is a fallback, never an overwrite.
 
 **The sysctl readiness gate** rides the same workstream (the idea
 file's piece 4) and is a WARNING, never a refusal — NixOS hosts set

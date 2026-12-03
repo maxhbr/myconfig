@@ -673,7 +673,7 @@ fn merge_host_services(
     later: &[HostServiceRow],
 ) -> Result<Vec<HostServiceRow>, Error> {
     let mut rows: Vec<HostServiceRow> = Vec::new();
-    let mut push = |row: &HostServiceRow, rows: &mut Vec<HostServiceRow>| {
+    let push = |row: &HostServiceRow, rows: &mut Vec<HostServiceRow>| {
         if let Some(existing) = rows.iter().find(|r| r.name == row.name) {
             if existing.port != row.port {
                 return Err(Error::HostServiceConflict {

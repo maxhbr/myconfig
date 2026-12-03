@@ -7355,6 +7355,64 @@ fn the_result_file_is_replaced_not_appended() {
 }
 
 #[test]
+fn a_refused_result_run_still_writes_the_refusal_record() {
+    // PR-119 finding 11: the early refusals of the pipeline — here no
+    // backend configured — exit 70 BEFORE any backend exists, and
+    // `run_with_result` is never reached, so before the fix a
+    // `--result` run of them wrote NO file: a driver polling
+    // `result.json` could not tell a refused run from a machine that
+    // never started one. The record names the refusal (state
+    // `infrastructure-error`, the refusal's hint IDs, an `error`
+    // saying the backend never started) and points at the file on
+    // stderr like every other result.
+    let (inv, _, sidecar) = fixture("result-refused-nobackend", &[]);
+    let (code, stdout, stderr) =
+        run_binary_with(&inv, &["run", "--result", "--", "ls"]);
+    assert_eq!(code, mysbx::EXIT_INFRASTRUCTURE, "stderr: {stderr}");
+    let result = read_result(&sidecar);
+    assert!(
+        result.contains("\"state\": \"infrastructure-error\""),
+        "the refusal must be recorded: {result}"
+    );
+    assert!(
+        result.contains("refused before the backend started"),
+        "{result}"
+    );
+    assert!(result.contains("\"exitCode\": 70"), "{result}");
+    // stdout stays the payload's (D9); the pointer is stderr's.
+    assert!(
+        stderr.contains(&format!(
+            "result: {}",
+            sidecar.join(mysbx::result::FILE_NAME).display()
+        )),
+        "stderr must point at the result file: {stderr}"
+    );
+}
+
+#[test]
+fn the_spawn_side_record_wins_over_the_wrapper_refusal_record() {
+    // The dead-backend spawn failure writes its own, richer record
+    // (the real error) inside `run_with_result`; the finding-11
+    // wrapper must not overwrite it with its refusal sketch. The
+    // distinguishing mark: the spawn-side error says "cannot exec
+    // the backend", the wrapper's says "refused before".
+    let (inv, _, sidecar) = fixture_with_backend("result-refused-spawn", &[]);
+    let mut cmd = spawn_with_args(
+        &inv,
+        &["run", "--result", "--", "/nonexistent/mysbx-bwrap", "payload"],
+    );
+    cmd.env("MYSBX_BWRAP", "/nonexistent/mysbx-bwrap");
+    let out = cmd.output().expect("failed to spawn mysbx");
+    assert_eq!(out.status.code(), Some(mysbx::EXIT_INFRASTRUCTURE));
+    let result = read_result(&sidecar);
+    assert!(result.contains("cannot exec the backend"), "{result}");
+    assert!(
+        !result.contains("refused before the backend started"),
+        "the spawn-side record must survive: {result}"
+    );
+}
+
+#[test]
 fn a_payload_run_through_a_result_stub_completes_and_records() {
     // The full waited path with a runnable backend: the tests use a
     // STUB for `MYSBX_BWRAP` — a shell script that ignores its bwrap

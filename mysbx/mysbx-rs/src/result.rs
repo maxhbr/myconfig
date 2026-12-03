@@ -147,6 +147,35 @@ impl Record {
     }
 }
 
+/// Whether THIS process already wrote a `result.json` (PR-119
+/// finding 11): the `sandbox` wrapper funnels every exit-70 early
+/// refusal of the pipeline through a best-effort recording, and it
+/// must not overwrite the record a deeper layer already wrote — the
+/// spawn-side failure path records its own, richer one. Set by the
+/// `record_result` writer, so there is exactly one place to keep in
+/// sync. Process-global like the hints it collects.
+static RECORDED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Whether a record was written since the last [`reset_recorded`] —
+/// the wrapper's gate.
+pub fn recorded() -> bool {
+    RECORDED.load(std::sync::atomic::Ordering::SeqCst)
+}
+
+/// Start of a run: no record yet. The `sandbox` entry point calls
+/// this before the pipeline, so a previous test's or a nested
+/// invocation's record cannot suppress this run's refusal record.
+pub fn reset_recorded() {
+    RECORDED.store(false, std::sync::atomic::Ordering::SeqCst)
+}
+
+/// The writer's half of [`recorded`] — called by the lib's
+/// `record_result`, the single funnel every record write passes
+/// through.
+pub fn mark_recorded() {
+    RECORDED.store(true, std::sync::atomic::Ordering::SeqCst)
+}
+
 /// Render `r` as the `result.json` text: pretty-printed with two
 /// spaces, a fixed key order, one trailing newline. The order is
 /// fixed so byte comparisons (tests, driver caches) are stable, and
