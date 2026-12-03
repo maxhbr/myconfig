@@ -3169,6 +3169,7 @@ fn sandbox_pipeline(
                     path: canon.to_string_lossy().into_owned(),
                     dest: None,
                     mode,
+                    deny_paths: Vec::new(),
                 });
             }
         }
@@ -3338,6 +3339,52 @@ fn sandbox_pipeline(
         );
         eprintln!(
             "  start one with: mysbx --session <name>, or remove/comment the `must-use-session` key"
+        );
+        return EXIT_INFRASTRUCTURE;
+    }
+
+    // 4-ter. the writable-grant hygiene backend gate (config.md D37,
+    // bd myconfig-f852): `masked`/`protected`/`deny-paths` are
+    // BIND-MOUNT keys, and the three direct VM backends share their
+    // trees over virtiofs, where no per-subpath bind can be expressed
+    // — the D34 per-backend honesty rule applies: the keys are
+    // REFUSED, never silently dropped. The refusal sits here — before
+    // the session clone and the `--dry-run` early return — so a dry
+    // run audits it too. The "refuse only when a masked path exists"
+    // degraded variant was REJECTED in the record: it races the very
+    // appearance of the file that materialization exists to handle;
+    // a config that is sometimes enforced is worse than one that is
+    // honestly refused. A run whose layers declared NOTHING has no
+    // masking policy at all and proceeds (the default-template
+    // exemption of the record).
+    let hygiene_keys_set = !merged.masked.is_empty() || !merged.protected.is_empty();
+    let deny_paths_set = merged.mounts.iter().any(|m| !m.deny_paths.is_empty());
+    if (hygiene_keys_set || deny_paths_set) && backends::find(backend).is_some_and(|row| row.vm) {
+        eprintln!(
+            "mysbx: this configuration declares {} — the `{backend}` backend \
+             shares its trees over virtiofs and cannot express subtree masking, \
+             so the narrowing would be silently unenforced (docs/design/config.md D37)",
+            [
+                if merged.masked.is_empty() {
+                    ""
+                } else {
+                    "`masked`"
+                },
+                if merged.protected.is_empty() {
+                    ""
+                } else {
+                    "`protected`"
+                },
+                if deny_paths_set { "`deny-paths`" } else { "" },
+            ]
+            .into_iter()
+            .filter(|s| !s.is_empty())
+            .collect::<Vec<_>>()
+            .join(", ")
+        );
+        eprintln!(
+            "  switch the backend to `bubblewrap`, `nono`, `podman-gvisor` or `podman-krun`, \
+             or drop the keys for this repository"
         );
         return EXIT_INFRASTRUCTURE;
     }
@@ -5889,6 +5936,13 @@ fn sandbox_pipeline(
             payload: &payload,
             dry_run,
             result: mode == RunMode::Result,
+            deny_scan: if flags.verbose {
+                deny_scan_walk(&merged, &repo.root)
+            } else {
+                // The walk is host-side I/O: skipped when the report
+                // will not be printed (a plain run, a plain --dry-run).
+                Vec::new()
+            },
         }) {
             println!("{line}");
         }
@@ -7561,6 +7615,124 @@ fn forwarded_env_vars(merged: &merge::Merged) -> Vec<String> {
         }
     }
     names
+}
+
+/// The dotenv/credential-shaped file-name shapes the deny-scan walk
+/// reports (config.md D37): curated from omac's deny-scan list. A name
+/// matches when its basename equals one of the exact names or starts
+/// with `.env` (the `.env`, `.envrc`, `.env.local` family).
+pub const DENY_SCAN_NAMES: &[&str] = &[
+    ".envrc",
+    ".netrc",
+    ".npmrc",
+    ".pgpass",
+    ".pypirc",
+    "credentials.toml",
+    "id_rsa",
+    "id_ed25519",
+];
+
+/// Whether one file name is deny-scan-shaped (config.md D37): a
+/// basename matching [`DENY_SCAN_NAMES`] exactly, any `.env*`, or a
+/// `.pem`/`.key`/`.p12`/`.pfx` extension. Path-based only — the walk
+/// never reads content (the record's non-goal).
+fn deny_scan_shaped(file_name: &str) -> bool {
+    if DENY_SCAN_NAMES.contains(&file_name) {
+        return true;
+    }
+    if file_name.starts_with(".env") {
+        return true;
+    }
+    let lower = file_name.to_ascii_lowercase();
+    [".pem", ".key", ".p12", ".pfx"]
+        .iter()
+        .any(|ext| lower.ends_with(ext))
+}
+
+/// The deny-scan walk (config.md D37): ONE host-side walk of the run's
+/// ro mount sources and the workspace root at launch, collecting the
+/// dotenv/credential-shaped files the configuration did not already
+/// mask. Report-only — the findings reach the `--verbose` report as
+/// `warning:` lines, never a refusal and never a mask. Runs on EVERY
+/// backend (the walk is host-side, before the backend starts). A
+/// symlink in the walked trees is not followed for the walk itself —
+/// the sources are canonicalized already, and following one could
+/// leave the granted tree entirely; the mask binds stay the
+/// enforcement, the walk is only the report.
+pub fn deny_scan_walk(merged: &merge::Merged, repo_root: &std::path::Path) -> Vec<String> {
+    let masked: std::collections::BTreeSet<&str> =
+        merged.masked.iter().map(String::as_str).collect();
+    let mut findings: Vec<String> = Vec::new();
+    let mut sources: Vec<std::path::PathBuf> = merged
+        .mounts
+        .iter()
+        .filter(|m| m.mode == crate::config::Mode::Ro)
+        .map(|m| std::path::PathBuf::from(&m.path))
+        .collect();
+    sources.push(repo_root.to_path_buf());
+    let push_finding =
+        |src: &std::path::Path, entry_rel: &std::path::Path, findings: &mut Vec<String>| {
+            let rel = entry_rel.to_string_lossy().into_owned();
+            // Already-masked paths in the WORKSPACE are the policy doing its
+            // job — the walk reports the gaps, not the coverage. (A mount
+            // source has no masked paths by construction: `masked` names
+            // workspace paths only.)
+            if src == repo_root && masked.contains(rel.trim_end_matches('/')) {
+                return;
+            }
+            findings.push(format!(
+                "{} holds a dotenv/credential-shaped file the configuration does not mask: {}",
+                src.display(),
+                rel
+            ));
+        };
+    for src in &sources {
+        let walker = walkdir_shallow(src, 2);
+        for entry_rel in walker {
+            let name = entry_rel
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            if deny_scan_shaped(&name) {
+                push_finding(src, &entry_rel, &mut findings);
+            }
+        }
+    }
+    findings
+}
+
+/// A dependency-free SHALLOW directory walk: the direct entries of
+/// `root` and of every subdirectory up to `depth` levels, relative
+/// paths, no symlink following, unreadable directories silently
+/// skipped (the deny-scan is a report, not an audit). The crate has
+/// no dependencies by design (D11), so no `walkdir`.
+fn walkdir_shallow(root: &std::path::Path, depth: usize) -> Vec<std::path::PathBuf> {
+    let mut out = Vec::new();
+    let mut queue: Vec<(std::path::PathBuf, usize)> = vec![(root.to_path_buf(), 0)];
+    while let Some((dir, level)) = queue.pop() {
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let rel = path
+                .strip_prefix(root)
+                .map(|p| p.to_path_buf())
+                .unwrap_or_else(|_| path.clone());
+            let Ok(md) = std::fs::symlink_metadata(&path) else {
+                continue;
+            };
+            if md.is_dir() {
+                out.push(rel.clone());
+                if level + 1 < depth {
+                    queue.push((path, level + 1));
+                }
+            } else if md.is_file() {
+                out.push(rel);
+            }
+        }
+    }
+    out
 }
 
 /// The forwarded host environment (docs/plan.md, "Environment"): exactly
@@ -9342,6 +9514,18 @@ const SIDECAR_TEMPLATE_ROOT: &str = r#"# mysbx sidecar config
 #
 # must-use-session = true
 #
+# Writable-grant hygiene (D37): workspace-relative paths, narrowed
+# inside the sandbox by launch-time binds — masked = /dev/null or an
+# empty ro dir, materialized WHETHER OR NOT the path exists (a file
+# cannot appear mid-session); protected = ro-bound when present,
+# empty-materialized when absent. Both layers declare; the lists
+# concatenate, so a sidecar may only ADD (narrow), never remove.
+# Only the bind-mount backends enforce them — krun and the microvm
+# backends refuse the run.
+#
+# masked = [".env", ".cargo/credentials.toml"]
+# protected = [".git/config", ".git/hooks", ".mcp.json"]
+#
 # The network allowlist (D21): backend-agnostic, enforced by `nono` and
 # refused by a backend that cannot enforce it.
 #
@@ -9351,12 +9535,16 @@ const SIDECAR_TEMPLATE_ROOT: &str = r#"# mysbx sidecar config
 #
 # Additional host paths (D8): `path` absolute, `~/…` or relative to
 # this file; `dest` absolute and in-sandbox (default: the same path);
-# `mode` ro (default) or rw.
+# `mode` ro (default) or rw. `deny-paths` (D37) vetoes HOST subpaths
+# inside this row's mount — bound to /dev/null after the mount, so a
+# granted tree with one credential file inside it can keep the file
+# out. Entries must sit inside the row's `path`.
 #
 # [[mounts]]
 # path = "/home/user/.config/git"
 # dest = "/mysbx-home/.config/git"
 # mode = "ro"
+# deny-paths = ["/home/user/.config/git/credentials"]
 #
 # State directories (D15) persist across runs: each entry is backed by
 # <repo>.mysbx/state/<entry> and bound rw at /mysbx-home/<entry>.
@@ -11731,5 +11919,135 @@ mod final_message_tests {
         // assertion guards the two pins against being merged again.
         assert!(GUI_FINAL_MESSAGE_SCRIPT.contains("status=$?"));
         assert!(!GUI_FINAL_MESSAGE_SCRIPT.contains("set status"));
+    }
+
+    // ---- the deny-scan walk (config.md D37, bd myconfig-f852) --------
+
+    #[test]
+    fn deny_scan_shape_covers_the_curated_names_and_extensions() {
+        for name in [
+            ".envrc",
+            ".env",
+            ".env.local",
+            ".env.production",
+            ".netrc",
+            ".npmrc",
+            ".pgpass",
+            ".pypirc",
+            "credentials.toml",
+            "id_rsa",
+            "id_ed25519",
+            "server.pem",
+            "server.KEY",
+            "bundle.p12",
+            "bundle.pfx",
+        ] {
+            assert!(deny_scan_shaped(name), "{name} must be deny-scan-shaped");
+        }
+        for name in [
+            "README.md",
+            "environment.ts",
+            "id_rsa.txt",
+            "pempty",
+            "Cargo.toml",
+        ] {
+            assert!(
+                !deny_scan_shaped(name),
+                "{name} must NOT be deny-scan-shaped"
+            );
+        }
+    }
+
+    #[test]
+    fn deny_scan_walk_reports_unmasked_credential_shaped_files() {
+        // The walk is REPORT-ONLY (config.md D37): one host-side
+        // shallow walk of the ro mount sources and the workspace
+        // root, collecting dotenv/credential-shaped files. A MASKED
+        // workspace path is the policy doing its job — not a finding.
+        // An rw mount is NOT walked (its grant is already writable,
+        // the report says so) — only ro sources are.
+        let base =
+            std::env::temp_dir().join(format!("mysbx-denyscan-test-{}-walk", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(base.join("repo/.git")).unwrap();
+        std::fs::write(base.join("repo/.env"), "X=1\n").unwrap();
+        std::fs::write(base.join("repo/.envrc"), "use nix\n").unwrap();
+        std::fs::write(base.join("repo/README.md"), "hi\n").unwrap();
+        std::fs::create_dir_all(base.join("repo/data")).unwrap();
+        std::fs::write(
+            base.join("repo/data/server.pem")
+                .with_file_name("server.pem"),
+            "x",
+        )
+        .unwrap();
+        let ro_source = base.join("granted-ro");
+        std::fs::create_dir_all(ro_source.join("sub")).unwrap();
+        std::fs::write(ro_source.join("sub/id_rsa"), "ssh-ed25519 x").unwrap();
+        let rw_source = base.join("granted-rw");
+        std::fs::create_dir_all(&rw_source).unwrap();
+        std::fs::write(rw_source.join(".npmrc"), "// registry\n").unwrap();
+
+        let merged = merge::Merged {
+            backend: Some("bubblewrap".into()),
+            network: crate::config::Network::Shared,
+            nested_virt: false,
+            mounts: vec![
+                crate::config::Mount {
+                    file: false,
+                    path: ro_source.to_string_lossy().into_owned(),
+                    dest: None,
+                    mode: crate::config::Mode::Ro,
+                    deny_paths: Vec::new(),
+                },
+                crate::config::Mount {
+                    file: false,
+                    path: rw_source.to_string_lossy().into_owned(),
+                    dest: None,
+                    mode: crate::config::Mode::Rw,
+                    deny_paths: Vec::new(),
+                },
+            ],
+            env: Default::default(),
+            nix: Default::default(),
+            git_dirs: Vec::new(),
+            state_dirs: Vec::new(),
+            forward_env: Vec::new(),
+            allow_domains: Vec::new(),
+            connect_ports: Vec::new(),
+            listen_ports: Vec::new(),
+            host_services: Vec::new(),
+            memory: None,
+            scratch_size: None,
+            cpus: None,
+            pids_limit: None,
+            store: None,
+            profile: None,
+            default_agent: None,
+            must_use_session: false,
+            masked: vec![".envrc".to_string()],
+            protected: Vec::new(),
+            multiplexer: crate::config::Multiplexer::None,
+            display: crate::config::Display::Off,
+        };
+        let findings = deny_scan_walk(&merged, &base.join("repo"));
+        let joined = findings.join("\n");
+        // The unmasked .env in the workspace IS a finding; the masked
+        // .envrc is NOT (the mask covers it).
+        assert!(joined.contains(".env"), "{joined}");
+        assert!(joined.contains("server.pem"), "{joined}");
+        assert!(
+            joined.contains("id_rsa"),
+            "the ro source is walked: {joined}"
+        );
+        assert!(
+            !joined.contains(".envrc"),
+            "a masked path is no finding: {joined}"
+        );
+        assert!(
+            !joined.contains(".npmrc"),
+            "an rw source is not walked: {joined}"
+        );
+        assert!(!joined.contains("README.md"), "{joined}");
+        std::fs::remove_dir_all(&base).unwrap();
     }
 }

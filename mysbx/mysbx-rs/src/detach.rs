@@ -2774,6 +2774,7 @@ mod tests {
             dest: None,
             mode: crate::config::Mode::Ro,
             file: false,
+            deny_paths: Vec::new(),
         }
     }
 

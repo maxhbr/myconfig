@@ -1088,6 +1088,105 @@ fn a_must_use_session_sidecar_refuses_a_live_run_and_admits_a_session_run() {
 }
 
 #[test]
+fn hygiene_keys_on_a_vm_backend_are_refused_before_anything_runs() {
+    // config.md D37 (bd myconfig-f852): `masked`/`protected`/`deny-
+    // paths` are bind-mount keys; the direct VM backends share
+    // their trees over virtiofs and cannot express them, so the
+    // pipeline REFUSES (exit 70) before the session clone and
+    // before the `--dry-run` return — a dry run audits the
+    // refusal. `krun` stands in for all three VM backends (they
+    // share the spec and the builder gate).
+    let Some((inv, repo, sidecar)) = krun_fixture("hygiene-krun-masked", &[]) else {
+        return; // no placeable krun fixture root here
+    };
+    std::fs::write(
+        sidecar.join("config.toml"),
+        "backend = \"krun\"\nmasked = [\".env\"]\n",
+    )
+    .unwrap();
+    let mut cmd = spawn_with_args(&inv, &["--dry-run"]);
+    cmd.env("MYSBX_KRUN_LAUNCHER", "/does/not/matter/dry-run");
+    let (code, stdout, stderr) = run_command(cmd);
+    assert_eq!(code, mysbx::EXIT_INFRASTRUCTURE, "stdout: {stdout}");
+    assert!(
+        stderr.contains("`masked`"),
+        "the refusal names the key: {stderr}"
+    );
+    assert!(stderr.contains("D37"), "{stderr}");
+    // The refusal sits before the clone: no session tree may exist.
+    let worktrees = repo.parent().unwrap().join("repo__worktrees");
+    assert!(!worktrees.exists(), "a refused run creates no clone");
+
+    // `protected` alone refuses identically…
+    let Some((inv, _, sidecar)) = krun_fixture("hygiene-krun-protected", &[]) else {
+        return;
+    };
+    std::fs::write(
+        sidecar.join("config.toml"),
+        "backend = \"krun\"\nprotected = [\".mcp.json\"]\n",
+    )
+    .unwrap();
+    let mut cmd = spawn_with_args(&inv, &["--dry-run"]);
+    cmd.env("MYSBX_KRUN_LAUNCHER", "/does/not/matter/dry-run");
+    let (code, _, stderr) = run_command(cmd);
+    assert_eq!(code, mysbx::EXIT_INFRASTRUCTURE, "stderr: {stderr}");
+    assert!(stderr.contains("`protected`"), "{stderr}");
+
+    // …and so does a `deny-paths` row. The mount source and the
+    // denied path must EXIST (the merge canonicalizes both), so the
+    // fixture grants a real directory under the repo's parent.
+    let Some((inv, _, sidecar)) = krun_fixture("hygiene-krun-deny", &[]) else {
+        return;
+    };
+    let granted = sidecar.parent().unwrap().join("granted");
+    std::fs::create_dir_all(&granted).unwrap();
+    std::fs::write(granted.join("token"), "secret\n").unwrap();
+    std::fs::write(
+        sidecar.join("config.toml"),
+        format!(
+            "backend = \"krun\"\n[[mounts]]\npath = \"{}\"\nmode = \"ro\"\ndeny-paths = [\"{}/token\"]\n",
+            granted.display(),
+            granted.display()
+        ),
+    )
+    .unwrap();
+    let mut cmd = spawn_with_args(&inv, &["--dry-run"]);
+    cmd.env("MYSBX_KRUN_LAUNCHER", "/does/not/matter/dry-run");
+    let (code, _, stderr) = run_command(cmd);
+    assert_eq!(code, mysbx::EXIT_INFRASTRUCTURE, "stderr: {stderr}");
+    assert!(stderr.contains("`deny-paths`"), "{stderr}");
+
+    // The exemption of the record: a krun config that declares
+    // NOTHING proceeds — the gate fires on the keys, not on the
+    // backend (the doctor-tier hosts keep running VM backends
+    // with an empty template). A dry run needs the launcher pin
+    // (the argv builder checks it), so the stub path stays.
+    let Some((inv, _, sidecar)) = krun_fixture("hygiene-krun-empty", &[]) else {
+        return;
+    };
+    std::fs::write(sidecar.join("config.toml"), "backend = \"krun\"\n").unwrap();
+    let rootfs = sidecar.join("rootfs-stub");
+    std::fs::create_dir_all(rootfs.join("bin")).unwrap();
+    std::fs::write(rootfs.join("bin/mysbx-init"), "#!/bin/sh\n").unwrap();
+    let mut cmd = spawn_with_args(&inv, &["--dry-run"]);
+    cmd.env("MYSBX_KRUN_LAUNCHER", "/does/not/matter/dry-run")
+        .env("MYSBX_KRUN_ROOTFS", rootfs.to_str().unwrap());
+    let (code, _, stderr) = run_command(cmd);
+    assert_eq!(code, 0, "an empty declaration proceeds: {stderr}");
+
+    // And the same `masked` on bubblewrap is NOT refused by the
+    // gate — the gate is per-backend, the builder enforces there.
+    let (inv, _, sidecar) = fixture("hygiene-bwrap-masked", &["--dry-run"]);
+    std::fs::write(
+        sidecar.join("config.toml"),
+        "backend = \"bubblewrap\"\nmasked = [\".env\"]\n",
+    )
+    .unwrap();
+    let (code, _, stderr) = run_binary(&inv);
+    assert_eq!(code, 0, "bubblewrap enforces the mask: {stderr}");
+}
+
+#[test]
 fn a_must_use_session_demand_admits_a_dry_run_of_a_session_run() {
     // The positive half: with the demand set, `--session NAME
     // --dry-run` passes the gate and reaches the argv print — the

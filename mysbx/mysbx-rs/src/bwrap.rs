@@ -1018,6 +1018,38 @@ pub fn bwrap_argv(
                 )
             }
         };
+    // 4a-bis. the writable-grant hygiene binds (docs/design/config.md
+    // D37, bd myconfig-f852): the merged `masked`/`protected` sets,
+    // emitted AFTER the workspace bind so argv order wins over the rw
+    // bind they narrow. A masked entry binds `/dev/null` (a file
+    // spelling) or an empty tmpfs (a directory spelling) over
+    // `<workspace>/<entry>` WHETHER OR NOT IT EXISTS — clampdown's
+    // materialization-at-launch, the TOCTOU fix: the payload can
+    // neither read a pre-existing secret nor create one where the
+    // mask sits. A protected entry binds the EXISTING path read-only;
+    // an absent one is empty-materialized exactly like a mask, so a
+    // file cannot appear mid-session there either. Mask wins over
+    // protect: a path in both sets is masked. The dest sits below
+    // the workspace bind, never on a protected base path — checked
+    // once here so the guards below see argv the builder stands
+    // behind.
+    for entry in workspace_grant_binds(cfg, &workspace_dest, &workspace_src) {
+        if let Some(protected) = check_dest(&entry.dest, params.inner.is_some()) {
+            return Err(Error::ProtectedDest {
+                dest: entry.dest.clone(),
+                protected,
+            });
+        }
+        match entry.source {
+            GrantSource::Null => argv.extend(["--ro-bind".into(), "/dev/null".into(), entry.dest]),
+            GrantSource::EmptyDir => {
+                argv.extend(["--tmpfs".into(), entry.dest]);
+            }
+            GrantSource::ExistingReadOnly { src } => {
+                bind(&mut argv, true, &src, Some(&entry.dest));
+            }
+        }
+    }
     // 4b. the `state-dirs` binds (docs/design/config.md D15): one rw
     // bind per declared entry — the host source synthesized from the
     // sidecar (`<sidecar>/state/<entry>`, created by the CLI before
@@ -1284,6 +1316,46 @@ pub fn bwrap_argv(
         // failure.
         let ro = m.mode == Mode::Ro || matches!(params.workspace, Workspace::Clone { .. });
         bind(&mut argv, ro, &m.path, m.dest.as_deref());
+        // 5b. the row's `deny-paths` vetoes (config.md D37): a
+        // `/dev/null` ro-bind per entry, emitted AFTER the mount so
+        // argv order wins — the payload meets the granted tree with
+        // the one credential file inside it carved out. The merge
+        // already canonicalized each entry against this row's source
+        // and refused anything outside it. The in-sandbox DEST is
+        // the denied path itself when the row binds at its source
+        // (the common case, D8), and the same RELATIVE position under
+        // the row's `dest` when the row redirects — the veto carves
+        // out of the granted view, wherever that view lands.
+        // An entry that names a DIRECTORY is bound as an empty tmpfs
+        // instead — `/dev/null` over a directory path breaks lookup
+        // of the directory itself.
+        let mount_dest = m.dest.as_deref().unwrap_or(&m.path);
+        for denied in &m.deny_paths {
+            let rest = denied.strip_prefix(&m.path).unwrap_or(denied.as_str());
+            let in_sandbox = if rest.is_empty() {
+                mount_dest.to_string()
+            } else {
+                format!(
+                    "{}/{}",
+                    mount_dest.trim_end_matches('/'),
+                    rest.trim_start_matches('/')
+                )
+            };
+            if let Some(protected) = check_dest(&in_sandbox, params.inner.is_some()) {
+                return Err(Error::ProtectedDest {
+                    dest: in_sandbox,
+                    protected,
+                });
+            }
+            let dir_shaped = std::fs::symlink_metadata(denied)
+                .map(|md| md.is_dir())
+                .unwrap_or(false);
+            if dir_shaped {
+                argv.extend(["--tmpfs".into(), in_sandbox]);
+            } else {
+                argv.extend(["--ro-bind".into(), "/dev/null".into(), in_sandbox]);
+            }
+        }
     }
 
     // 6. environment: host-forwarded first, then `[env]` (later
@@ -2765,6 +2837,104 @@ pub(crate) fn normalize(p: &str) -> PathBuf {
     }
 }
 
+/// What a `masked`/`protected` workspace entry materializes as
+/// (config.md D37): the argv emission picks one of three sources, and
+/// the choice is computed ONCE here so bwrap and podman emit the same
+/// shape for the same merged config.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum GrantSource {
+    /// `/dev/null`, read-only — a FILE entry: unreadable, unwritable,
+    /// and un-creatable content-wise (the bind sits where the file
+    /// would be, whether or not it exists).
+    Null,
+    /// An empty tmpfs — a DIRECTORY entry (`.aws/`, `.kube/`): the
+    /// payload sees an empty, read-only-looking directory it cannot
+    /// plant a file in that reaches the host.
+    EmptyDir,
+    /// The existing host path, bound read-only — a `protected`
+    /// entry that is present at launch.
+    ExistingReadOnly { src: String },
+}
+
+/// One `masked`/`protected` bind of the writable-grant hygiene
+/// section (config.md D37): the in-sandbox `dest` (always below the
+/// workspace bind's dest) and the materialized `source`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GrantBind {
+    pub dest: String,
+    pub source: GrantSource,
+}
+
+/// Compute the writable-grant hygiene binds of a run (config.md D37,
+/// bd myconfig-f852): the merged `masked` entries FIRST (mask wins
+/// over protect — a path in both sets is masked, never protected),
+/// then the `protected` entries not in the masked set. Pure: the
+/// callers (bwrap, podman) decide the argv spelling; the HOST-side
+/// facts (does the protected path exist? is it a directory?) are read
+/// here because both callers need the identical answer.
+///
+/// The `workspace_dest` is the in-sandbox path of the workspace
+/// bind — the repo's own path in a live run (D13), the repo path
+/// with the clone as source in a session run (D3): path identity is
+/// preserved either way, and a mask entry names a path below it.
+/// `workspace_src` is the HOST source of the same bind, where the
+/// existence probes of a `protected` entry look.
+///
+/// A trailing `/` in an entry spells a DIRECTORY (the `.aws/`
+/// convention of the default template): a masked directory
+/// materializes as an empty tmpfs, a masked file as `/dev/null`.
+/// An entry without the slash still materializes as a directory when
+/// the host path exists and IS one — the operator should not have
+/// to know the spelling rules to mask `~/.aws`.
+pub fn workspace_grant_binds(
+    cfg: &crate::merge::Merged,
+    workspace_dest: &str,
+    workspace_src: &str,
+) -> Vec<GrantBind> {
+    let mut out: Vec<GrantBind> = Vec::new();
+    let mut seen: Vec<String> = Vec::new();
+    let is_dir_entry = |entry: &str| -> bool { entry.ends_with('/') }; // explicit spelling
+    let host_path = |entry: &str| -> std::path::PathBuf {
+        let trimmed = entry.trim_end_matches('/');
+        std::path::Path::new(workspace_src).join(trimmed)
+    };
+    for entry in cfg.masked.iter().chain(cfg.protected.iter()) {
+        if seen.contains(entry) {
+            continue; // mask already covered it, or a duplicate
+        }
+        seen.push(entry.clone());
+        let dest = format!(
+            "{}/{}",
+            workspace_dest.trim_end_matches('/'),
+            entry.trim_end_matches('/')
+        );
+        let masked_here = cfg.masked.contains(entry);
+        let host = host_path(entry);
+        let host_is_dir = std::fs::symlink_metadata(&host)
+            .map(|md| md.is_dir())
+            .unwrap_or(false);
+        let dir_shaped = is_dir_entry(entry) || host_is_dir;
+        let source = if masked_here {
+            if dir_shaped {
+                GrantSource::EmptyDir
+            } else {
+                GrantSource::Null
+            }
+        } else if host.exists() {
+            // protected and present: ro-bind the real thing
+            GrantSource::ExistingReadOnly {
+                src: host.to_string_lossy().into_owned(),
+            }
+        } else if dir_shaped {
+            GrantSource::EmptyDir
+        } else {
+            GrantSource::Null
+        };
+        out.push(GrantBind { dest, source });
+    }
+    out
+}
+
 /// One bind of a host path into the sandbox, ro or rw, with the sandbox
 /// destination defaulting to the source path.
 fn bind(argv: &mut Vec<String>, ro: bool, src: &str, dest: Option<&str>) {
@@ -2818,6 +2988,8 @@ mod tests {
             profile: None,
             default_agent: None,
             must_use_session: false,
+            masked: Vec::new(),
+            protected: Vec::new(),
             multiplexer: Multiplexer::None,
             display: Display::Off,
         }
@@ -2912,12 +3084,14 @@ mod tests {
                 path: "/synth/ro-src".into(),
                 dest: None,
                 mode: Mode::Ro,
+                deny_paths: Vec::new(),
             },
             Mount {
                 file: false,
                 path: "/synth/nested".into(),
                 dest: Some("/inside/dest".into()),
                 mode: Mode::Rw,
+                deny_paths: Vec::new(),
             },
         ];
         let argv = bwrap_argv(&cfg, &repo, &Payload::Shell, &HostEnv::new(), &p).unwrap();
@@ -3347,6 +3521,7 @@ mod tests {
             path: "/synth/host-tmp".into(),
             dest: Some("/tmp".into()),
             mode: Mode::Rw,
+            deny_paths: Vec::new(),
         }];
         let err = bwrap_argv(&cfg, &repo, &Payload::Shell, &HostEnv::new(), &p)
             .expect_err("must be refused");
@@ -3373,6 +3548,7 @@ mod tests {
             path: "/synth/everything".into(),
             dest: Some("/".into()),
             mode: Mode::Rw,
+            deny_paths: Vec::new(),
         }];
         let err = bwrap_argv(&cfg, &repo, &Payload::Shell, &HostEnv::new(), &p)
             .expect_err("must be refused");
@@ -3393,6 +3569,7 @@ mod tests {
             path: "/synth/proc-faker".into(),
             dest: Some("/proc/sys".into()),
             mode: Mode::Ro,
+            deny_paths: Vec::new(),
         }];
         let err = bwrap_argv(&cfg, &repo, &Payload::Shell, &HostEnv::new(), &p)
             .expect_err("must be refused");
@@ -3414,6 +3591,7 @@ mod tests {
             path: "/synth/data".into(),
             dest: Some("/nix".into()),
             mode: Mode::Rw,
+            deny_paths: Vec::new(),
         }];
         let err = bwrap_argv(&cfg, &repo, &Payload::Shell, &HostEnv::new(), &p)
             .expect_err("must be refused");
@@ -3434,6 +3612,7 @@ mod tests {
             path: "/synth/data".into(),
             dest: Some("/etc".into()),
             mode: Mode::Ro,
+            deny_paths: Vec::new(),
         }];
         let err = bwrap_argv(&cfg, &repo, &Payload::Shell, &HostEnv::new(), &p)
             .expect_err("must be refused");
@@ -3454,6 +3633,7 @@ mod tests {
             path: "/synth/everything".into(),
             dest: Some("/x/..".into()),
             mode: Mode::Rw,
+            deny_paths: Vec::new(),
         }];
         let err = bwrap_argv(&cfg, &repo, &Payload::Shell, &HostEnv::new(), &p)
             .expect_err("must be refused");
@@ -3474,6 +3654,7 @@ mod tests {
             path: "/synth/proc-faker".into(),
             dest: Some("/nix/../proc".into()),
             mode: Mode::Rw,
+            deny_paths: Vec::new(),
         }];
         let err = bwrap_argv(&cfg, &repo, &Payload::Shell, &HostEnv::new(), &p)
             .expect_err("must be refused");
@@ -3507,6 +3688,7 @@ mod tests {
                 path: "/synth/data".into(),
                 dest: Some(dest.into()),
                 mode: Mode::Ro,
+                deny_paths: Vec::new(),
             }];
             let err = bwrap_argv(&cfg, &repo, &Payload::Shell, &HostEnv::new(), &p);
             assert!(
@@ -3527,6 +3709,7 @@ mod tests {
             path: "/synth/data".into(),
             dest: Some("/tmp/../synth/dest".into()),
             mode: Mode::Ro,
+            deny_paths: Vec::new(),
         }];
         let argv = bwrap_argv(&cfg, &repo, &Payload::Shell, &HostEnv::new(), &p).unwrap();
         let pairs: Vec<_> = argv
@@ -3549,18 +3732,21 @@ mod tests {
                 path: "/synth/a".into(),
                 dest: Some("/usr/bin2".into()),
                 mode: Mode::Ro,
+                deny_paths: Vec::new(),
             },
             Mount {
                 file: false,
                 path: "/synth/b".into(),
                 dest: Some("/tmpx".into()),
                 mode: Mode::Ro,
+                deny_paths: Vec::new(),
             },
             Mount {
                 file: false,
                 path: "/synth/c".into(),
                 dest: Some("/nix/storex".into()),
                 mode: Mode::Ro,
+                deny_paths: Vec::new(),
             },
         ];
         let argv = bwrap_argv(&cfg, &repo, &Payload::Shell, &HostEnv::new(), &p).unwrap();
@@ -3595,6 +3781,7 @@ mod tests {
             path: "/synth/data".into(),
             dest: Some("/synth/repo/.data".into()),
             mode: Mode::Ro,
+            deny_paths: Vec::new(),
         }];
         let err = bwrap_argv(&cfg, &repo, &Payload::Shell, &HostEnv::new(), &p)
             .expect_err("must be refused");
@@ -3729,6 +3916,7 @@ mod tests {
                 path: "/synth/data".into(),
                 dest: Some(dest.to_string()),
                 mode: Mode::Ro,
+                deny_paths: Vec::new(),
             }];
             let err = bwrap_argv(&cfg, &repo, &Payload::Shell, &HostEnv::new(), &p)
                 .expect_err("must be refused");
@@ -3745,6 +3933,7 @@ mod tests {
             path: "/synth/data".into(),
             dest: Some(format!("{MUX_SOCKET_DIR}2")),
             mode: Mode::Ro,
+            deny_paths: Vec::new(),
         }];
         bwrap_argv(&cfg, &repo, &Payload::Shell, &HostEnv::new(), &p).unwrap();
     }
@@ -3778,6 +3967,7 @@ mod tests {
             path: "/synth/data".into(),
             dest: Some(MUX_SOCKET_DIR.to_string()),
             mode: Mode::Ro,
+            deny_paths: Vec::new(),
         }];
         bwrap_argv(&cfg, &repo, &Payload::Shell, &HostEnv::new(), &p).unwrap();
         // Same for a state dir of that name (declared alone: the
@@ -3888,6 +4078,7 @@ mod tests {
                 path: "/synth/data".into(),
                 dest: Some(dest.to_string()),
                 mode: Mode::Ro,
+                deny_paths: Vec::new(),
             }];
             let err = bwrap_argv(&cfg, &repo, &Payload::Shell, &HostEnv::new(), &p)
                 .expect_err("must be refused");
@@ -3927,10 +4118,184 @@ mod tests {
             path: "/synth/data".into(),
             dest: Some(WAYPIPE_DISPLAY_PATH.to_string()),
             mode: Mode::Ro,
+            deny_paths: Vec::new(),
         }];
         bwrap_argv(&cfg, &repo, &Payload::Shell, &HostEnv::new(), &p).unwrap();
         let (repo, mut cfg, p) = shell_repo_defaults();
         cfg.state_dirs = vec!["wayland-0".to_string()];
         bwrap_argv(&cfg, &repo, &Payload::Shell, &HostEnv::new(), &p).unwrap();
+    }
+
+    /// A real temporary directory for the HOST-side existence probes
+    /// of `workspace_grant_binds` (the function reads `symlink_metadata`
+    /// and `exists`, unlike the pure argv builders).
+    fn grant_tmpdir(name: &str) -> PathBuf {
+        let dir =
+            std::env::temp_dir().join(format!("mysbx-grant-test-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn grant_merged(masked: &[&str], protected: &[&str]) -> Merged {
+        Merged {
+            backend: Some("bubblewrap".into()),
+            network: crate::config::Network::Shared,
+            nested_virt: false,
+            mounts: Vec::new(),
+            env: BTreeMap::new(),
+            nix: BTreeMap::new(),
+            git_dirs: Vec::new(),
+            state_dirs: Vec::new(),
+            forward_env: Vec::new(),
+            allow_domains: Vec::new(),
+            connect_ports: Vec::new(),
+            listen_ports: Vec::new(),
+            host_services: Vec::new(),
+            memory: None,
+            scratch_size: None,
+            cpus: None,
+            pids_limit: None,
+            store: None,
+            profile: None,
+            default_agent: None,
+            must_use_session: false,
+            masked: masked.iter().map(|s| s.to_string()).collect(),
+            protected: protected.iter().map(|s| s.to_string()).collect(),
+            multiplexer: Multiplexer::None,
+            display: Display::Off,
+        }
+    }
+
+    #[test]
+    fn masked_entries_materialize_whether_or_not_they_exist() {
+        // The TOCTOU fix (config.md D37): an absent masked FILE binds
+        // /dev/null — the payload can neither read a pre-existing
+        // secret nor CREATE one where the mask sits. The path under
+        // probe here does not exist at all.
+        let base = grant_tmpdir("materialize");
+        let cfg = grant_merged(&[".env"], &[]);
+        let binds = workspace_grant_binds(&cfg, "/ws", &base.to_string_lossy());
+        assert_eq!(binds.len(), 1);
+        assert_eq!(binds[0].dest, "/ws/.env");
+        assert!(matches!(binds[0].source, GrantSource::Null));
+
+        // An existing FILE is masked just the same: the host content
+        // never enters the sandbox.
+        std::fs::write(base.join(".env"), "TOKEN=x\n").unwrap();
+        let binds = workspace_grant_binds(&cfg, "/ws", &base.to_string_lossy());
+        assert!(matches!(binds[0].source, GrantSource::Null));
+    }
+
+    #[test]
+    fn masked_directory_spellings_materialize_empty() {
+        // A trailing `/` spells a DIRECTORY (the `.aws/` convention):
+        // the mask is an empty tmpfs, not a /dev/null over a directory
+        // path. An entry WITHOUT the slash still materializes as a dir
+        // when the host path IS one.
+        let base = grant_tmpdir("dir-shape");
+        let cfg = grant_merged(&[".aws/"], &[]);
+        let binds = workspace_grant_binds(&cfg, "/ws", &base.to_string_lossy());
+        assert!(matches!(binds[0].source, GrantSource::EmptyDir));
+
+        std::fs::create_dir_all(base.join(".kube")).unwrap();
+        let cfg = grant_merged(&[".kube"], &[]);
+        let binds = workspace_grant_binds(&cfg, "/ws", &base.to_string_lossy());
+        assert!(matches!(binds[0].source, GrantSource::EmptyDir));
+    }
+
+    #[test]
+    fn protected_entries_follow_the_host_when_present() {
+        // A protected entry that EXISTS is ro-bound — the ro
+        // protection the operator asked for. An ABSENT one is
+        // empty-materialized like a mask, so nothing can appear
+        // mid-session at the protected path either.
+        let base = grant_tmpdir("protected");
+        let cfg = grant_merged(&[], &[".git/config"]);
+        let binds = workspace_grant_binds(&cfg, "/ws", &base.to_string_lossy());
+        assert!(matches!(binds[0].source, GrantSource::Null));
+
+        std::fs::create_dir_all(base.join(".git")).unwrap();
+        std::fs::write(base.join(".git/config"), "[core]\n").unwrap();
+        let binds = workspace_grant_binds(&cfg, "/ws", &base.to_string_lossy());
+        match &binds[0].source {
+            GrantSource::ExistingReadOnly { src } => {
+                assert!(src.ends_with(".git/config"), "{src}");
+            }
+            other => panic!("wrong source: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn mask_wins_over_protect_and_duplicates_collapse() {
+        // A path in BOTH sets is masked, never protected — the
+        // intersection rule of config.md D37. A duplicate entry binds
+        // once.
+        let base = grant_tmpdir("mask-wins");
+        std::fs::create_dir_all(base.join(".git")).unwrap();
+        std::fs::write(base.join(".git/config"), "[core]\n").unwrap();
+        let cfg = grant_merged(&[".git/config"], &[".git/config", ".mcp.json"]);
+        let binds = workspace_grant_binds(&cfg, "/ws", &base.to_string_lossy());
+        assert_eq!(binds.len(), 2);
+        assert!(
+            matches!(binds[0].source, GrantSource::Null),
+            "mask must win"
+        );
+        assert_eq!(binds[1].dest, "/ws/.mcp.json");
+    }
+
+    #[test]
+    fn grant_binds_sit_after_the_workspace_bind_in_the_argv() {
+        // Section 4a-bis: the hygiene binds come AFTER the workspace
+        // (rw) bind, so argv order wins over the grant they narrow —
+        // a later --ro-bind /dev/null is what makes the mask hold.
+        let (repo, mut cfg, p) = shell_repo_defaults();
+        cfg.masked = vec![".env".into()];
+        cfg.protected = vec![".mcp.json".into()];
+        let argv = bwrap_argv(&cfg, &repo, &Payload::Shell, &HostEnv::new(), &p).unwrap();
+        let repo_bind = pos(&argv, "/synth/repo");
+        let mask = pos(&argv, "/synth/repo/.env");
+        let protect = pos(&argv, "/synth/repo/.mcp.json");
+        assert!(repo_bind < mask, "the mask must follow the workspace bind");
+        assert!(repo_bind < protect, "the protection must follow it too");
+        // The mask is a /dev/null ro-bind, not a bind of host content.
+        assert_eq!(argv[mask - 1], "/dev/null");
+        assert_eq!(argv[mask - 2], "--ro-bind");
+    }
+
+    #[test]
+    fn deny_paths_bind_dev_null_after_their_mount() {
+        // Section 5b: each row veto is a /dev/null ro-bind emitted
+        // AFTER the row's own bind — argv order wins. A row that
+        // REDIRECTS (dest) carves the veto out of the redirected
+        // view: the denied path's position relative to the row's
+        // source lands below the row's dest.
+        let (repo, mut cfg, p) = shell_repo_defaults();
+        cfg.mounts = vec![
+            Mount {
+                file: false,
+                path: "/synth/data/configs".into(),
+                dest: None,
+                mode: Mode::Ro,
+                deny_paths: vec!["/synth/data/configs/credentials".into()],
+            },
+            Mount {
+                file: false,
+                path: "/synth/data/tools".into(),
+                dest: Some("/inside/tools".into()),
+                mode: Mode::Rw,
+                deny_paths: vec!["/synth/data/tools/token".into()],
+            },
+        ];
+        let argv = bwrap_argv(&cfg, &repo, &Payload::Shell, &HostEnv::new(), &p).unwrap();
+        // The plain row: the veto sits at the denied path itself.
+        let mount_at = pos(&argv, "/synth/data/configs");
+        let veto_at = pos(&argv, "/synth/data/configs/credentials");
+        assert!(mount_at < veto_at, "the veto must follow the mount");
+        assert_eq!(argv[veto_at - 1], "/dev/null");
+        assert_eq!(argv[veto_at - 2], "--ro-bind");
+        // The redirected row: the veto lands BELOW the dest.
+        let tools_veto = pos(&argv, "/inside/tools/token");
+        assert!(argv[tools_veto - 2] == "--ro-bind" || argv[tools_veto - 2] == "--bind");
     }
 }

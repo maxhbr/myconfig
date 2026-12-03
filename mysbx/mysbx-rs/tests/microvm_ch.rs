@@ -53,6 +53,8 @@ fn base() -> Merged {
         profile: None,
         default_agent: None,
         must_use_session: false,
+        masked: Vec::new(),
+        protected: Vec::new(),
         multiplexer: Multiplexer::None,
         display: mysbx::config::Display::Off,
     }
@@ -328,12 +330,14 @@ fn same_argv_as_qemu_with_mounts_and_state_dirs() {
         path: "/home/synth/data".into(),
         dest: None,
         mode: Mode::Ro,
+        deny_paths: Vec::new(),
     });
     cfg.mounts.push(Mount {
         file: false,
         path: "/synth/data".into(),
         dest: Some("/srv/data".into()),
         mode: Mode::Rw,
+        deny_paths: Vec::new(),
     });
     cfg.state_dirs.push(".cache".into());
     assert_parity(&cfg, &params());
