@@ -21983,3 +21983,361 @@ fn host_services_on_a_non_broker_backend_are_refused() {
         "the refusal names the backend and the key: {stderr}"
     );
 }
+
+// ---- `mysbx check`, hint IDs and `doctor --fix` (bd myconfig-nj1s, cli.md D35/D35) ----
+
+#[test]
+fn check_prints_the_merged_effective_config_of_both_layers() {
+    // D34: the printout is the merged layers after the D29 fold and
+    // the merge — every effective scalar with the resolved paths —
+    // and this IS the layer-merge snapshot fixture (the idea file's
+    // contract): the asserted lines are the exact `key: value`
+    // grammar a refactor-diff greps, so a merge regression shows up
+    // as a failing line here, not as a silently different run.
+    let (inv, repo, sidecar) = fixture("check-merged", &["check"]);
+    std::fs::create_dir_all(inv.xdg.join("mysbx")).unwrap();
+    std::fs::write(
+        inv.xdg.join("mysbx").join("config.toml"),
+        "backend = \"nono\"\nnetwork = \"none\"\nforward-env = [\"MY_TOOL_RC\"]\n",
+    )
+    .unwrap();
+    std::fs::write(
+        sidecar.join("config.toml"),
+        "backend = \"bubblewrap\"\nstate-dirs = [\".cache/opencode\"]\n",
+    )
+    .unwrap();
+    let (code, stdout, stderr) = run_binary(&inv);
+    assert_eq!(code, 0, "check: {stderr}");
+    // the resolved repo and both layers
+    assert!(
+        stdout.contains(&format!("repo: {}", repo.display())),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains(&format!("sidecar: {}", sidecar.display())),
+        "{stdout}"
+    );
+    assert!(stdout.contains("user layer: "), "{stdout}");
+    assert!(stdout.contains("sidecar layer: "), "{stdout}");
+    // the merge resolved the backend: the sidecar wins over the user
+    // layer (config.md D6)
+    assert!(stdout.contains("backend: bubblewrap"), "{stdout}");
+    // the network narrowing: `none` is stricter than the default
+    assert!(stdout.contains("network: none"), "{stdout}");
+    // the concatenated lists, one grammar for both layers
+    assert!(stdout.contains("state-dirs: .cache/opencode"), "{stdout}");
+    assert!(stdout.contains("forward-env: MY_TOOL_RC"), "{stdout}");
+    // the verdict grammar: no violation, the `ok` line
+    assert!(
+        stdout.contains("ok — the statically decidable invariants hold"),
+        "{stdout}"
+    );
+    assert!(!stdout.contains("violation:"), "{stdout}");
+}
+
+#[test]
+fn check_reports_a_not_inited_sidecar_without_failing() {
+    // D34's status precedent: the absent sidecar file loads as the
+    // empty layer, the printout still answers from the user layer,
+    // and the run-refusal it implies is named — a reported fact,
+    // never a failure of the verb itself.
+    let (inv, _repo, sidecar) = fixture_uninited("check-uninited", &["check"]);
+    std::fs::create_dir_all(inv.xdg.join("mysbx")).unwrap();
+    std::fs::write(
+        inv.xdg.join("mysbx").join("config.toml"),
+        "backend = \"bubblewrap\"\n",
+    )
+    .unwrap();
+    assert!(!sidecar.join("config.toml").exists());
+    let (code, stdout, stderr) = run_binary(&inv);
+    assert_eq!(code, 0, "check: {stderr}");
+    assert!(
+        stdout.contains("not inited; a run would be refused"),
+        "the printout names the init state and the refusal: {stdout}"
+    );
+    assert!(stdout.contains("backend: bubblewrap"), "{stdout}");
+}
+
+#[test]
+fn check_exits_one_naming_the_rule_on_a_static_violation() {
+    // D34: a violated statically decidable invariant is exit 1 with a
+    // `violation:` line naming the design rule — the D21 pairing
+    // (an allowlist next to a denied network) is the one under test.
+    let (inv, _repo, sidecar) = fixture("check-violation", &["check"]);
+    std::fs::write(
+        sidecar.join("config.toml"),
+        "backend = \"bubblewrap\"\nnetwork = \"none\"\nallow-domains = [\"github.com\"]\n",
+    )
+    .unwrap();
+    let (code, stdout, stderr) = run_binary(&inv);
+    assert_eq!(code, 1, "check: {stderr}");
+    assert!(
+        stdout.contains("violation: [docs/design/config.md D21]"),
+        "the finding names the rule: {stdout}"
+    );
+    assert!(
+        stdout.contains("allow-domains") && stdout.contains("none"),
+        "the finding names the offending entry: {stdout}"
+    );
+}
+
+#[test]
+fn check_finds_credential_shaped_env_under_a_brokered_profile() {
+    // D28 through D34: the credential-shape predicate of the run
+    // pipeline (`credential_shape`, reused — the printout and the
+    // refusal cannot drift) is one of `check`'s invariants under a
+    // brokered network profile.
+    let (inv, _repo, sidecar) = fixture("check-credential", &["check"]);
+    std::fs::write(
+        sidecar.join("config.toml"),
+        "backend = \"bubblewrap\"\nnetwork = \"proxy-only\"\n\
+         [env]\nMY_API_TOKEN = \"leak\"\n",
+    )
+    .unwrap();
+    let (code, stdout, stderr) = run_binary(&inv);
+    assert_eq!(code, 1, "check: {stderr}");
+    assert!(
+        stdout.contains("violation: [docs/design/config.md D28]"),
+        "the finding names D28: {stdout}"
+    );
+    assert!(
+        stdout.contains("MY_API_TOKEN"),
+        "the finding names the offending key: {stdout}"
+    );
+}
+
+#[test]
+fn check_refuses_verbose_and_the_run_scoped_flags() {
+    // The host-side verb rules (D34, the `status` precedent):
+    // `--verbose` has no run to report on, and `--backend` is
+    // run-scoped.
+    let (inv, _repo, _sidecar) = fixture("check-flags", &["check"]);
+    let (code, _stdout, stderr) = run_binary_with(&inv, &["--verbose", "check"]);
+    assert_eq!(code, 2, "{stderr}");
+    assert!(stderr.contains("--verbose"), "{stderr}");
+    let (code, _stdout, stderr) = run_binary_with(&inv, &["--backend", "nono", "check"]);
+    assert_eq!(code, 2, "{stderr}");
+    assert!(stderr.contains("--backend"), "{stderr}");
+}
+
+#[test]
+fn check_on_a_config_broken_sidecar_is_the_seventy_with_a_hint() {
+    // The 70 of a load/merge failure carries the hint ID (D35): the
+    // same classes a run refuses, now greppable.
+    let (inv, _repo, sidecar) = fixture("check-broken", &["check"]);
+    std::fs::write(sidecar.join("config.toml"), "backend = 17\n").unwrap();
+    let (code, _stdout, stderr) = run_binary(&inv);
+    assert_eq!(code, mysbx::EXIT_INFRASTRUCTURE, "{stderr}");
+    assert!(
+        stderr.contains("hint: hint.config-broken"),
+        "the refusal carries its hint ID: {stderr}"
+    );
+}
+
+#[test]
+fn the_hint_registry_is_documented_in_usage_txt() {
+    // D35's template-coverage test (the usage.txt pairing pattern of
+    // cli.md D5): every registry row appears in usage.txt's hint
+    // table — an ID added to src/hints.rs without its docs row fails
+    // here, and a docs row without its registry entry cannot happen
+    // (the test iterates the registry, the source of truth).
+    let usage = include_str!("../src/usage.txt");
+    for hint in mysbx::hints::HINTS {
+        assert!(
+            usage.contains(hint.id),
+            "usage.txt does not document `{}`",
+            hint.id
+        );
+        assert!(
+            !hint.description.is_empty(),
+            "`{}` has no description",
+            hint.id
+        );
+    }
+}
+
+#[test]
+fn a_refused_run_carries_its_hint_id_on_stderr() {
+    // D35: the exit-70 refusal of a missing sidecar prints the
+    // stable `hint.init-required` line after its diagnosis — the
+    // add-only token a support loop greps.
+    let (inv, _repo, _sidecar) = fixture_uninited("hint-init", &["--dry-run"]);
+    let (code, _stdout, stderr) = run_binary(&inv);
+    assert_eq!(code, mysbx::EXIT_INFRASTRUCTURE, "{stderr}");
+    assert!(
+        stderr.contains("hint: hint.init-required"),
+        "the missing-sidecar refusal carries its hint ID: {stderr}"
+    );
+}
+
+#[test]
+fn a_result_run_records_the_hints_array_of_its_refusals() {
+    // D35's `--result` half: the result file gains a `hints` array
+    // populated from the same registry the stderr lines print. The
+    // backend-cannot-start class is the one under test — the spawn
+    // failure happens INSIDE the waited run, so the file exists and
+    // now names the ID. (The earlier refusals — a missing sidecar,
+    // a broken config — write NO file by design: result.rs's
+    // contract, "there was nothing to run and nothing to record".)
+    let (inv, repo, sidecar) =
+        fixture_with_backend("hint-result", &["run", "--result", "--", "true"]);
+    let mut cmd = spawn_with_args(&inv, &["run", "--result", "--", "true"]);
+    // A backend pin that cannot spawn: the run reaches run_with_result
+    // and fails at the exec — the recorded class.
+    cmd.env("MYSBX_BWRAP", "/synth/store/no-such-bin/bwrap");
+    let (code, _stdout, stderr) = run_command(cmd);
+    assert_eq!(code, mysbx::EXIT_INFRASTRUCTURE, "{stderr}");
+    assert!(
+        stderr.contains("hint: hint.backend-cannot-start"),
+        "the refusal carries its hint ID on stderr: {stderr}"
+    );
+    let file = std::fs::read_to_string(sidecar.join("result.json"))
+        .unwrap_or_else(|e| panic!("no result.json for {repo:?}: {e}"));
+    assert!(
+        file.contains("\"state\": \"infrastructure-error\""),
+        "the refusal is recorded: {file}"
+    );
+    assert!(
+        file.contains("\"hints\": [\"hint.backend-cannot-start\"]"),
+        "the hints array names the refusal's ID: {file}"
+    );
+}
+
+#[test]
+fn doctor_fix_prints_the_known_verbs_and_writes_nothing() {
+    // D35: `--fix` names the exact next verb for the top refusal
+    // classes — the missing sidecar is `mysbx init` — and doctor
+    // stays read-only: the sidecar config is still absent after the
+    // run (D13's doctrine: fixes are explicit verbs, never implicit
+    // writes).
+    let (inv, repo, sidecar) = fixture_uninited("doctor-fix", &["doctor", "--fix"]);
+    std::fs::create_dir_all(inv.xdg.join("mysbx")).unwrap();
+    std::fs::write(
+        inv.xdg.join("mysbx").join("config.toml"),
+        "backend = \"bubblewrap\"\n",
+    )
+    .unwrap();
+    let (code, stdout, stderr) = run_binary(&inv);
+    // The exit follows the host's backend facts (a missing bwrap is
+    // a FAIL, a present one is not) — the test must not hard-code a
+    // host fact, only the FIX BLOCK is under test. The not-inited
+    // sidecar itself is a WARN, never a FAIL.
+    assert!(code == 0 || code == 1, "doctor: {stderr}");
+    assert!(
+        stdout.contains("WARN configuration:") || stdout.contains("sidecar is not inited"),
+        "the not-inited sidecar is a WARN line: {stdout}"
+    );
+    assert!(
+        stdout.contains("fixes (mysbx doctor --fix"),
+        "the fix block prints under --fix: {stdout}"
+    );
+    assert!(
+        stdout.contains("mysbx init"),
+        "the missing sidecar's fix is the init verb: {stdout}"
+    );
+    assert!(
+        !sidecar.join("config.toml").exists(),
+        "doctor --fix writes nothing (D13): {repo:?}"
+    );
+    // without --fix the block stays away — the default output is
+    // byte-stable
+    let (inv2, _repo2, _sidecar2) = fixture_uninited("doctor-plain", &["doctor"]);
+    std::fs::create_dir_all(inv2.xdg.join("mysbx")).unwrap();
+    std::fs::write(
+        inv2.xdg.join("mysbx").join("config.toml"),
+        "backend = \"bubblewrap\"\n",
+    )
+    .unwrap();
+    let (_code2, stdout2, _stderr2) = run_binary(&inv2);
+    assert!(!stdout2.contains("fixes ("), "no fix block: {stdout2}");
+}
+
+#[test]
+fn doctor_reports_the_sysctl_readiness_gate_on_the_host_kernel_backends() {
+    // The sysctl gate (D35, the idea file's piece 4): the five
+    // sysctls appear with current/safe on the host-kernel backends,
+    // as WARN lines when out of range, OK lines when within — and
+    // the doctor of `bubblewrap` names them whether or not the host
+    // is in range (the gate reports, it never judges silently).
+    let (inv, _repo, _sidecar) = fixture_with_backend("doctor-sysctl", &["doctor", "bubblewrap"]);
+    let (code, stdout, stderr) = run_binary(&inv);
+    // a FAIL would be a backend that cannot start; the sysctl rows
+    // are never FAILs — accept the two honest outcomes
+    assert!(code == 0 || code == 1, "doctor: {stderr}");
+    for what in [
+        "kptr_restrict",
+        "dmesg_restrict",
+        "perf_event_paranoid",
+        "unprivileged_bpf_disabled",
+        "yama.ptrace_scope",
+    ] {
+        assert!(
+            stdout.contains(&format!("sysctl {what}")),
+            "the {what} row is reported: {stdout}"
+        );
+    }
+    // the why is part of every out-of-range row
+    assert!(stdout.contains("(safe: "), "{stdout}");
+}
+
+#[test]
+fn a_real_run_warns_the_sysctl_gate_and_a_dry_run_stays_silent() {
+    // The startup half of the gate (D35): a REAL run on a host-kernel
+    // backend prints one `mysbx: ` warning per out-of-range sysctl —
+    // while a dry run stays byte-clean (D9's argv-only contract;
+    // doctor --fix says the same facts on demand). The expected
+    // warning set is computed from /proc/sys with the same
+    // thresholds, so the test holds on a hardened host (no
+    // warnings) and on a permissive one (all five).
+    if !is_bwrap_available() {
+        eprintln!("skipping: bwrap not available in this environment");
+        return;
+    }
+    // (path, safe threshold) — mirrors doctor's sysctl_checks table
+    const ROWS: &[(&str, i64)] = &[
+        ("/proc/sys/kernel/kptr_restrict", 1),
+        ("/proc/sys/kernel/dmesg_restrict", 1),
+        ("/proc/sys/kernel/perf_event_paranoid", 2),
+        ("/proc/sys/kernel/unprivileged_bpf_disabled", 1),
+        ("/proc/sys/kernel/yama/ptrace_scope", 1),
+    ];
+    let expected: Vec<String> = ROWS
+        .iter()
+        .filter_map(|(path, safe)| {
+            let value: i64 = std::fs::read_to_string(path).ok()?.trim().parse().ok()?;
+            (value < *safe).then(|| {
+                // the same display name the doctor table uses — the
+                // parent dir of yama's ptrace_scope is folded in
+                let base = path.rsplit('/').next().unwrap();
+                if base == "ptrace_scope" {
+                    "yama.ptrace_scope".to_string()
+                } else {
+                    base.to_string()
+                }
+            })
+        })
+        .collect();
+
+    // a real run: the shell's env as an observable payload — the
+    // warning precedes the payload's output on stderr
+    let (inv, _, _) = fixture_with_backend("sysctl-warn", &["run", "--", "/usr/bin/env"]);
+    let mut cmd = spawn(&inv);
+    cmd.env("MYSBX_TOOLS_PATH", "/usr/bin");
+    let out = cmd.output().expect("failed to spawn mysbx");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    for what in &expected {
+        assert!(
+            stderr.contains(what),
+            "the {what} warning reaches a real run's stderr: {stderr}"
+        );
+    }
+
+    // the dry run: byte-clean stderr whatever the host's posture
+    let (inv2, _, _) =
+        fixture_with_backend("sysctl-dry", &["run", "--dry-run", "--", "/usr/bin/env"]);
+    let (_code2, _stdout2, stderr2) = run_binary(&inv2);
+    assert!(
+        !stderr2.contains(" — safe is "),
+        "a dry run never warns (D9): {stderr2}"
+    );
+}

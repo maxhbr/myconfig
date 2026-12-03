@@ -143,6 +143,7 @@ pub fn refuse(configured: &str, invoked: Option<&str>) -> i32 {
         "  start the run with `mysbx-{configured}`, or remove/comment the `profile` key \
          in the sidecar config"
     );
+    crate::hints::print(crate::hints::PROFILE_GATE);
     EXIT_INFRASTRUCTURE
 }
 

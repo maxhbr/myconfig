@@ -1189,6 +1189,101 @@ every brokered backend (bubblewrap, nono, podman-gvisor, krun,
 microvm-qemu, microvm-ch); `podman-krun` has no broker lane by
 design and neither half applies there.
 
+||||||| 06ce20ea66
+
+### D34: `mysbx check` — the merged-config printout and the static invariants (bd myconfig-nj1s)
+
+`mysbx check` is the pure verb of the transparency workstream
+(docs/ideas/merged-config-transparency.md): it prints the merged
+effective configuration — both TOML layers after the D29
+parent-chain fold and the merge, every path resolved per config.md
+D8 — in a stable `key: value` grammar, plus the statically
+decidable boundary invariants, and exits by what it found:
+
+- `0` — the invariants hold (or are undecidable, which the output
+  names in its `scope:` line)
+- `1` — a static invariant is violated: a `violation:` line per
+  finding, each naming the design rule it breaks (a *finding*, not
+  an infrastructure error — the config loaded fine, it is merely
+  wrong; doctor's FAIL convention, exit 1)
+- `2` — a wrong command line
+- `70` — the repo or the layers could not be resolved/loaded/merged
+  at all (the run-refusal classes, the same failures a run prints,
+  now with hint IDs)
+
+**Host-side like `status` (D19):** the repo comes from the cwd, no
+sandbox starts, nothing is written. `--verbose` is refused (no run
+to report on), `--dry-run` is accepted as a plain print, and the
+run-scoped flags are refused by the shared arm — `check` sits in
+its verb list. Once-mode refuses the verb like `status`
+(the sidecar it would check is the temp root's, not the host's).
+
+**The invariant set is the statically decidable half** of what a
+run's argv builder enforces: the D20/D21/D34 network-profile
+pairing legality, D28 credential-shaped `[env]`/`[nix]` names under
+the brokered profiles, the D8 dest analysis that needs no live
+run (protected dests, `state-dirs` nesting, egress-dir coverage),
+and the D7 policy-file exposure of a writable configured mount.
+The per-run guards (hidden mounts over the session clone,
+symlinkable dests over the repo bind, the waypipe socket, the
+backend's own gates) are deliberately NOT attempted: `check` states
+that scope instead of guessing. The open question of the idea file
+— whether `check` also verifies the Nix-generated user layer
+against the Nix options — is answered NO: the generated file is
+read as a TOML layer like every other, and the Nix options are host
+state `check` must not depend on (the verb stays pure and
+host-independent).
+
+**The printout is a test fixture** (the idea file's contract): the
+integration suite asserts the effective-config lines of a known
+layer fixture byte for byte, so a layer-merge regression shows up
+as a `check` diff — the repo's refactor-verification workflow uses
+it as its snapshot query.
+
+### D35: Stable hint IDs on every exit-70 refusal; `doctor --fix` (bd myconfig-nj1s)
+
+**Hint IDs.** Every exit-70 refusal prints a stable, add-only hint
+ID after its diagnosis — `mysbx: hint: hint.<kebab-words>` — a
+greppable token docs, issues and `doctor --fix` cross-reference.
+The registry (`src/hints.rs`, one row per refusal class, one ID
+per *problem* not per call site) is the source of truth and is
+add-only: an ID is a published interface, never renamed, never
+re-purposed, never removed. The registry grammar (`hint.` +
+lowercase kebab), uniqueness and the usage.txt documentation table
+are pinned by unit tests — the D5 pairing pattern: an ID added
+without its docs row fails the suite. A `--result` run collects
+the IDs of its refusals in the result file's `hints` array
+(first-seen order, deduplicated), so a batch driver reads the
+machine-facing half of the same registry. The refusal prose stays
+exactly what it was; the ID line is pure addition.
+
+**`doctor --fix`.** `mysbx doctor --fix` appends the known repair
+for the top refusal classes as explicit `fix:` lines naming the
+exact next verb: the missing sidecar → `mysbx init`; the missing
+backend binary → the Nix option that provides it; the unset
+`$XDG_RUNTIME_DIR` → a session manager, no mysbx verb; the Landlock
+ABI floor → stated as a kernel property, no fix on this host.
+Fixes are always explicit verbs, never implicit writes (config.md
+D13's doctrine): doctor stays read-only, the verb is the
+operator's to type.
+
+**The sysctl readiness gate** rides the same workstream (the idea
+file's piece 4) and is a WARNING, never a refusal — NixOS hosts set
+most of these, and the Landlock floor stays the fail-closed refusal
+it already is. `doctor` reports `kernel.kptr_restrict`,
+`kernel.dmesg_restrict`, `kernel.perf_event_paranoid`,
+`kernel.unprivileged_bpf_disabled` and `kernel.yama.ptrace_scope`
+with current/safe/why on the host-kernel backends (`bubblewrap`,
+`nono` — the registry's `always_on` pair), and a REAL run on
+those backends warns once per out-of-range sysctl before anything
+the payload prints — one `name = value — safe is N: why` line per
+sysctl. The warning sits after the `--dry-run` return: a dry
+run's contract is the argv alone, byte-identical (D9), and the
+host-adaptive test (`a_real_run_warns_the_sysctl_gate…`) holds on
+a hardened host (no warnings) and a permissive one alike.
+Informational on `podman-gvisor` (Sentry's own kernel surface),
+irrelevant on the VM backends (a guest kernel).
+
 ## Non-goals
 
 - No mysbx daemon — the dtach master is per run and ends with it —
