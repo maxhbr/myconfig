@@ -7523,6 +7523,88 @@ fn the_spawn_side_record_wins_over_the_wrapper_refusal_record() {
 }
 
 #[test]
+fn a_refused_result_dry_run_writes_no_record() {
+    // PR-119 round-2 E: D9 says a dry run CREATES NOTHING — the
+    // finding-11 wrapper wrote its refusal record even for
+    // `--dry-run --result`. The record is a run artifact; a dry run
+    // is an audit print.
+    let (inv, _, sidecar) = fixture("result-refused-dry", &[]);
+    let (code, _, _) = run_binary_with(&inv, &["run", "--dry-run", "--result", "--", "ls"]);
+    assert_eq!(code, mysbx::EXIT_INFRASTRUCTURE, "no backend configured");
+    assert!(
+        !sidecar.join(mysbx::result::FILE_NAME).exists(),
+        "a dry run creates no result record"
+    );
+}
+
+#[test]
+fn a_refused_result_session_run_writes_the_sessions_clone_record() {
+    // PR-119 round-2 E: with `--session NAME` the record belongs to
+    // the SESSION (`clones/NAME.json`, workspace.md D5), not the
+    // live `result.json` — the wrapper overwrote the live file a
+    // driver was polling for another run.
+    let Some((inv, _, sidecar)) = git_session_fixture(
+        "result-refused-session",
+        &["--session", "fix-1", "run", "--result", "--", "ls"],
+    ) else {
+        return; // no git on PATH: skip, like the other session tests
+    };
+    // bwrap is absent here, so the refusal is the backend-exec
+    // failure — the wrapper's record carries whatever the actual
+    // refusal was. What this test pins is the TARGET: the record
+    // lands in the session's `clones/fix-1.json`, and the LIVE
+    // `result.json` a driver of other runs polls stays untouched.
+    let (code, _, stderr) = run_binary(&inv);
+    assert_eq!(code, mysbx::EXIT_INFRASTRUCTURE, "{stderr}");
+    let session_record = sidecar.join("clones").join("fix-1.json");
+    assert!(
+        session_record.exists(),
+        "the session's clone record must exist: {stderr}"
+    );
+    let record = std::fs::read_to_string(&session_record).unwrap();
+    assert!(
+        record.contains("\"state\": \"infrastructure-error\""),
+        "{record}"
+    );
+    assert!(
+        !sidecar.join(mysbx::result::FILE_NAME).exists(),
+        "the live result.json must not be touched by a session run"
+    );
+}
+
+#[test]
+fn a_refused_result_run_honors_the_sidecar_override() {
+    // PR-119 round-2 E: the wrapper ignored `--sidecar ALT`, writing
+    // the record into the DEFAULT sidecar's result.json instead of
+    // the run's actual sidecar.
+    let (inv, repo, _default_sidecar) = fixture("result-refused-sidecar-alt", &[]);
+    let alt_root = repo.parent().unwrap().join("alt-sidecar");
+    std::fs::create_dir_all(&alt_root).unwrap();
+    let mut cmd = spawn_with_args(
+        &inv,
+        &[
+            "run",
+            "--result",
+            "--sidecar",
+            &alt_root.to_string_lossy(),
+            "--",
+            "ls",
+        ],
+    );
+    let out = cmd.output().expect("failed to spawn mysbx");
+    assert_eq!(out.status.code(), Some(mysbx::EXIT_INFRASTRUCTURE));
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        alt_root.join(mysbx::result::FILE_NAME).exists(),
+        "the record must go to the OVERRIDDEN sidecar: {stderr}"
+    );
+    assert!(
+        stderr.contains(&alt_root.display().to_string()),
+        "the pointer names the overridden sidecar: {stderr}"
+    );
+}
+
+#[test]
 fn a_payload_run_through_a_result_stub_completes_and_records() {
     // The full waited path with a runnable backend: the tests use a
     // STUB for `MYSBX_BWRAP` — a shell script that ignores its bwrap
