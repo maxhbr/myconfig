@@ -1171,7 +1171,8 @@ the durable `log.jsonl` — the never-pruned history — is followed
 from its END, the tail's own rule; history is `diagnose egress`'s
 job. New runs join as their brokers start,
 swept ones drop, and a pid filter (`--run`) narrows the per-run
-sources and the durable lines. Read-only, and that is the
+sources (by directory — the launcher's pid, see the amendment
+below) and the durable lines. Read-only, and that is the
 contract: it creates nothing, starts no process beyond itself —
 no daemon, no listener, no poll of the broker (E1's per-run rule
 holds; the broker's own flush-per-line, E4, is what makes tailing
@@ -1189,8 +1190,20 @@ every brokered backend (bubblewrap, nono, podman-gvisor, krun,
 microvm-qemu, microvm-ch); `podman-krun` has no broker lane by
 design and neither half applies there.
 
-||||||| 06ce20ea66
-
+**PR-119 amendments (bd myconfig-z5we).** The `--run` filter
+names the LAUNCHER's pid — the run directory's name, `diagnose`'s
+key — while a decision line's `pid` field is the BROKER's pid (a
+different process, E4). The per-run sources are therefore filtered
+by their directory alone and the per-line filter belongs to
+`log.jsonl` only (its lines interleave every run's); the old code
+ran the line filter on the per-run sources too and `--run` printed
+nothing for the very run it named (finding 12). And a swept run's
+consolidation into `log.jsonl` (E7) re-feeds lines the watcher
+already printed from the live file: the watcher remembers the last
+few thousand printed lines by their exact bytes — the sweep's own
+dedupe key — and prints each line once, never twice; each poll
+reads only the bytes beyond its per-source offset (a seek), never
+the never-pruned history again (finding 13).
 ### D34: `mysbx check` — the merged-config printout and the static invariants (bd myconfig-nj1s)
 
 `mysbx check` is the pure verb of the transparency workstream

@@ -13326,6 +13326,59 @@ fn watch_egress_tails_new_lines_of_the_live_and_durable_sources() {
 }
 
 #[test]
+fn watch_egress_run_filter_prints_a_live_runs_lines_whose_pids_are_the_brokers() {
+    // PR-119 finding 12: the run directory is named by the
+    // LAUNCHER's pid, the decision lines carry the BROKER's pid —
+    // two different processes, two different numbers. The old
+    // per-line filter compared the line's pid against the
+    // `--run` pid on the per-run sources too, so `--run <launcher
+    // pid>` printed NOTHING for the very run it asked for. The
+    // per-run filter is the directory; the line filter belongs to
+    // `log.jsonl` alone (its lines interleave every run's).
+    let (inv, _repo, sidecar) = fixture("watch-run-filter", &[]);
+    let egress = sidecar.join("egress");
+    // The run directory: the launcher's pid 9001.
+    let run = egress.join("9001");
+    std::fs::create_dir_all(&run).unwrap();
+    // The lines: the BROKER's pid 31337 — the pid E4's line format
+    // carries, never the launcher's.
+    std::fs::write(
+        run.join("decisions.jsonl"),
+        concat!(
+            r#"{"ts":20,"pid":31337,"event":"listen","why":"chan -> 127.0.0.1:4000"}"#,
+            "\n",
+        ),
+    )
+    .unwrap();
+    let fresh = concat!(
+        r#"{"ts":21,"pid":31337,"event":"deny","why":"pid 9 uid 0 -> other.example:443: host not in the allowed domains"}"#,
+        "\n",
+    );
+    let (code, out) = watch_until(
+        &inv,
+        &["watch", "egress", "--run", "9001"],
+        &run.join("decisions.jsonl"),
+        fresh,
+        "other.example:443",
+    );
+    assert_eq!(code, -1, "the watcher ends killed, not by itself: {out}");
+    assert!(
+        out.contains("## watching") && out.contains("9001"),
+        "the filtered source is announced: {out}"
+    );
+    assert!(
+        out.contains("20 31337 listen"),
+        "the existing line prints despite its broker pid: {out}"
+    );
+    assert!(
+        out.contains("21 31337 deny"),
+        "the fresh line prints despite its broker pid: {out}"
+    );
+    // A run directory the filter excludes joins nothing.
+    assert!(!out.contains("4242"), "unfiltered runs stay away: {out}");
+}
+
+#[test]
 fn watch_egress_needs_a_known_sub_verb_and_refuses_the_run_scoped_flags() {
     // The group mirrors `diagnose`'s (D29's shape on the fourth noun):
     // an unknown or missing sub-verb is a usage error naming
@@ -13359,6 +13412,101 @@ fn watch_egress_needs_a_known_sub_verb_and_refuses_the_run_scoped_flags() {
     assert!(
         stderr.contains("--config is not valid with `watch`"),
         "{stderr}"
+    );
+}
+
+#[test]
+fn watch_egress_prints_a_swept_runs_lines_once_not_twice() {
+    // PR-119 finding 13: when a run finishes, the sweep appends its
+    // per-run lines to the durable `log.jsonl` (E7) — a watcher that
+    // already printed them from the live file would print every
+    // line a second time as the consolidation lands. The line bytes
+    // are the sweep's own dedupe key, so the same key recognizes
+    // the reappearance here: once, never twice.
+    use std::io::Read as _;
+    use std::io::Write as _;
+    use std::sync::mpsc;
+    let (inv, _repo, sidecar) = fixture("watch-dedupe", &[]);
+    let egress = sidecar.join("egress");
+    let run = egress.join("7007");
+    std::fs::create_dir_all(&run).unwrap();
+    let line = concat!(
+        r#"{"ts":30,"pid":7007,"event":"listen","why":"chan -> 127.0.0.1:4000"}"#,
+        "\n",
+    );
+    std::fs::write(run.join("decisions.jsonl"), line).unwrap();
+    // `log.jsonl` must exist BEFORE the watcher starts: a source
+    // that appears later joins from its START, and the sweep's
+    // append would be pre-history — the dedupe would not be what
+    // the assertion measures.
+    std::fs::write(egress.join("log.jsonl"), "").unwrap();
+    let mut cmd = spawn_with_args(&inv, &["watch", "egress"]);
+    cmd.stdout(std::process::Stdio::piped());
+    cmd.stderr(std::process::Stdio::piped());
+    let mut child = cmd.spawn().expect("spawn mysbx watch egress");
+    let mut stdout_pipe = child.stdout.take().expect("piped stdout");
+    // A drainer thread: a blocking read on an empty pipe would hang
+    // the test (the watcher may legitimately print NOTHING in phase
+    // 3 — that is the assertion), so the thread owns the blocking
+    // reads and the test snapshots a channel.
+    let (tx, rx) = mpsc::channel::<String>();
+    std::thread::spawn(move || {
+        let mut buf = [0u8; 4096];
+        loop {
+            match stdout_pipe.read(&mut buf) {
+                Ok(0) | Err(_) => break,
+                Ok(n) => {
+                    if tx.send(String::from_utf8_lossy(&buf[..n]).into_owned()).is_err() {
+                        break;
+                    }
+                }
+            }
+        }
+    });
+    let mut out = String::new();
+    let mut drain = |out: &mut String| {
+        while let Ok(chunk) = rx.try_recv() {
+            out.push_str(&chunk);
+        }
+    };
+    // Phase 1: the watcher joins and prints the live line. Its
+    // appearance is what makes the later reappend a duplicate,
+    // not a first print.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while {
+        drain(&mut out);
+        !out.contains("30 7007 listen")
+    } {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the live line never printed: {out}"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    // Phase 2: play the sweep — the same line bytes appended to
+    // `log.jsonl` (byte-identical, that is what consolidation
+    // does; the durable source was announced from its END already)
+    // and the per-run directory removed. One extra poll cycle
+    // first, so the watcher's durable offset is taken.
+    std::thread::sleep(std::time::Duration::from_millis(400));
+    let mut durable = std::fs::OpenOptions::new()
+        .append(true)
+        .open(egress.join("log.jsonl"))
+        .expect("open the durable log");
+    durable.write_all(line.as_bytes()).expect("append");
+    std::fs::remove_dir_all(&run).expect("sweep the run directory");
+    // Phase 3: two poll cycles — enough for a buggy watcher to
+    // print the consolidated line again. A correct one prints
+    // nothing, and the read stays with the drainer thread.
+    std::thread::sleep(std::time::Duration::from_millis(800));
+    drain(&mut out);
+    let _ = child.kill();
+    let status = child.wait().expect("wait");
+    assert_eq!(status.code().unwrap_or(-1), -1, "killed, not exited");
+    assert_eq!(
+        out.matches("30 7007 listen").count(),
+        1,
+        "the consolidated reappearance must not print the line twice: {out}"
     );
 }
 

@@ -34,9 +34,17 @@
 //! `diagnose egress`'s job). A source that disappears (its run's
 //! directory swept) is dropped from the follow set; a source that
 //! appears later (a new broker starting) joins it, so a long-lived
-//! watch sees run after run.
+//! watch sees run after run. A line the sweep consolidated into
+//! `log.jsonl` after the watcher printed it from the live source
+//! prints ONCE, never twice (PR-119 finding 13), and each poll reads
+//! only the bytes beyond its offset, never the never-pruned history
+//! again. The `--run` filter names the LAUNCHER's pid — the run
+//! directory's name, `diagnose`'s key; the per-run sources are
+//! filtered by directory, the durable log per line (its lines
+//! carry the BROKER's pid, a different process's, PR-119 finding
+//! 12).
 
-use std::io::Write;
+use std::io::{Read as _, Seek as _, SeekFrom, Write};
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -44,6 +52,17 @@ use std::time::Duration;
 /// line (E4), so a quarter-second poll shows decisions as they
 /// happen without a busy loop.
 const POLL: Duration = Duration::from_millis(250);
+
+/// How many printed lines the watcher remembers for the
+/// consolidation dedupe (PR-119 finding 13, bd myconfig-z5we): a
+/// swept per-run source's lines reappear in `log.jsonl` moments
+/// later (the sweep's E7 consolidation), and a watcher that
+/// printed them from the live file must not print them again. The
+/// sweep dedupes the same way — by exact line bytes — so the same
+/// key works. Bounded because the memory is the watcher's own: a
+/// run's log is a handful of lines, and a `deny` storm is capped by
+/// the broker's per-connection rate, not by this set.
+const DEDUPE_CAPACITY: usize = 4096;
 
 /// The usage the verb prints on a bad command line.
 pub const USAGE: &str = "usage: mysbx watch egress [--run <pid>] [--verbose] [--dry-run]";
@@ -102,10 +121,14 @@ pub fn run(args: &[String], verbose_flag: bool) -> i32 {
     follow(&log_root, only, verbose)
 }
 
-/// One followed file: its path, how many bytes were already printed,
-/// and whether it was announced on stdout.
+/// One followed file: its path, the open handle the loop seeks (the
+/// PR-119 finding 13 rule: read only the bytes BEYOND the offset,
+/// never the whole never-pruned history every 250 ms), how many
+/// bytes were already printed, and whether it was announced on
+/// stdout.
 struct Tailed {
     path: PathBuf,
+    file: Option<std::fs::File>,
     offset: usize,
     announced: bool,
     /// Whether this source's EXISTING lines print when it joins: a
@@ -119,14 +142,41 @@ struct Tailed {
     from_start: bool,
 }
 
+/// The watcher's dedupe memory (PR-119 finding 13): the exact line
+/// bytes of the last [`DEDUPE_CAPACITY`] printed lines, so a line
+/// the sweep consolidated into `log.jsonl` — after the watcher
+/// printed it from the live per-run file — prints once, never
+/// twice. Same membership key the sweep's own consolidation uses.
+fn dedupe_remember(seen: &mut std::collections::HashSet<String>, line: &str) {
+    if seen.len() >= DEDUPE_CAPACITY {
+        // Over capacity: drop the memory, not the oldest entry —
+        // a hash set has no order to evict by. A watcher that
+        // followed 4096 distinct lines has left the realistic
+        // window where a sweep re-feeds a just-printed line; the
+        // worst case after the reset is one duplicate, not a loop.
+        seen.clear();
+    }
+    seen.insert(line.to_owned());
+}
+
 /// Follow the egress root's decision sources, printing every NEW
 /// line that parses. The set is re-listed every poll so a broker
 /// that starts later joins the watch; a pid filter narrows the
-/// per-run sources but not the durable log (its lines carry their
-/// own pids, so the filter applies per line there).
+/// per-run sources by their DIRECTORY (the launcher's pid — the
+/// directory's name, `diagnose`'s key) and the durable log PER
+/// LINE (its lines interleave every run's). The line-level filter
+/// must NOT run on the per-run sources (PR-119 finding 12): a
+/// decision line's `pid` field is the BROKER's pid (E4), never the
+/// directory-naming launcher pid, so a per-run line filter
+/// compared the two against each other and rejected every line of
+/// the very run `--run` asked for.
 fn follow(root: &std::path::Path, only: Option<u32>, verbose: bool) -> i32 {
     let mut sources: Vec<Tailed> = Vec::new();
     let durable = root.join("log.jsonl");
+    // The printed-lines memory of the consolidation dedupe (finding
+    // 13): keyed by exact line bytes, the same key the sweep's own
+    // merge uses, so a consolidated line is recognized here too.
+    let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
     loop {
         // Re-discover the run directories every poll: a new broker
         // binds a new `<pid>/decisions.jsonl`, and a swept one is
@@ -152,6 +202,7 @@ fn follow(root: &std::path::Path, only: Option<u32>, verbose: bool) -> i32 {
                 None => {
                     sources.push(Tailed {
                         path: path.clone(),
+                        file: None,
                         offset: 0,
                         announced: false,
                         from_start: path != durable,
@@ -159,13 +210,30 @@ fn follow(root: &std::path::Path, only: Option<u32>, verbose: bool) -> i32 {
                     sources.last_mut().expect("just pushed")
                 }
             };
-            let text = match std::fs::read_to_string(&tailed.path) {
-                Ok(text) => text,
-                // Not there yet, or swept mid-poll: nothing new.
+            // Read only the bytes beyond the offset (finding 13): a
+            // `log.jsonl` of months never shrinks the watcher's cost —
+            // every poll seeks and reads what the brokers wrote since
+            // the last one. The handle is opened lazily and kept: the
+            // same inode serves until the sweep (or a truncation)
+            // replaces the file, which the shrink guard below reacts
+            // to by re-seek and the discovery loop by re-open.
+            let file = match &mut tailed.file {
+                Some(f) => f,
+                None => match std::fs::File::open(&tailed.path) {
+                    Ok(f) => {
+                        tailed.file = Some(f);
+                        tailed.file.as_mut().expect("just set")
+                    }
+                    // Not there yet, or swept mid-poll: nothing new.
+                    Err(_) => continue,
+                },
+            };
+            let end = match file.seek(SeekFrom::End(0)) {
+                Ok(end) => end as usize,
                 Err(_) => continue,
             };
             if !tailed.announced {
-                tailed.offset = if tailed.from_start { 0 } else { text.len() };
+                tailed.offset = if tailed.from_start { 0 } else { end };
                 tailed.announced = true;
                 println!("## watching {}", tailed.path.display());
                 let _ = std::io::stdout().flush();
@@ -175,32 +243,59 @@ fn follow(root: &std::path::Path, only: Option<u32>, verbose: bool) -> i32 {
                 // A from-start source falls through: its existing
                 // lines print below.
             }
-            if text.len() < tailed.offset {
+            if end < tailed.offset {
                 // The file shrank (truncated, replaced): re-tail
                 // from the end rather than printing a partial line.
-                tailed.offset = text.len();
+                tailed.offset = end;
                 continue;
             }
-            // Advance only past the last COMPLETE line: a write
-            // still in flight (E4 flushes per line, but the read can
-            // land mid-`write_all`) leaves a partial tail that stays
-            // for the next poll instead of being consumed half — a
-            // consumed half-line would never print complete.
-            let Some(last_nl) = text[tailed.offset..].rfind('\n') else {
+            if end == tailed.offset {
+                continue; // nothing new this poll
+            }
+            if file.seek(SeekFrom::Start(tailed.offset as u64)).is_err() {
+                continue;
+            }
+            // Read only the new region, and advance only past the
+            // last COMPLETE line: a write still in flight (E4
+            // flushes per line, but the read can land mid-`write_all`)
+            // leaves a partial tail that stays for the next poll
+            // instead of being consumed half — a consumed half-line
+            // would never print complete.
+            let mut fresh = String::new();
+            if file
+                .take((end - tailed.offset) as u64)
+                .read_to_string(&mut fresh)
+                .is_err()
+            {
+                continue; // not valid UTF-8 (yet): try again next poll
+            }
+            let Some(last_nl) = fresh.rfind('\n') else {
                 continue;
             };
             let consumed = tailed.offset + last_nl + 1;
-            let fresh = &text[tailed.offset..consumed];
             tailed.offset = consumed;
-            for line in fresh.split('\n') {
+            let is_durable = tailed.path == durable;
+            for line in fresh[..last_nl].split('\n') {
                 if line.is_empty() {
                     continue;
                 }
-                // The pid filter for durable lines: the per-run
-                // files were filtered at discovery, the durable
-                // log's lines carry their own pids.
+                // The consolidation dedupe (finding 13): a swept
+                // per-run source's lines reappear here from
+                // `log.jsonl`. The line bytes are the sweep's own
+                // dedupe key, so the same key recognizes them.
+                if seen.contains(line) {
+                    continue;
+                }
+                // The pid filter: the per-run sources were filtered
+                // at discovery (their directory IS the launcher's
+                // pid); the durable log interleaves every run's
+                // lines, so its filter is per line — on the line's
+                // OWN pid field (the broker's, E4), the same key
+                // `diagnose`'s history grouping uses (finding 12:
+                // never on the per-run sources, where the two pid
+                // spellings differ).
                 if let Some(decision) = crate::diagnose::parse_line(line) {
-                    if only.is_some_and(|want| decision.pid != Some(want)) {
+                    if is_durable && only.is_some_and(|want| decision.pid != Some(want)) {
                         continue;
                     }
                     println!(
@@ -219,6 +314,7 @@ fn follow(root: &std::path::Path, only: Option<u32>, verbose: bool) -> i32 {
                     if verbose {
                         println!("  raw: {line}");
                     }
+                    dedupe_remember(&mut seen, line);
                 }
             }
             let _ = std::io::stdout().flush();
