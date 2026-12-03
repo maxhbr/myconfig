@@ -19,6 +19,8 @@ overview; design decisions and any other long text belong in `docs/`:
 - [`docs/related-work.md`](./docs/related-work.md) - pointers to other
   sandboxing tools for AI coding agents (OpenShell, oh-my-agentic-coder,
   microsandbox, harness-native sandboxes, …)
+- [`docs/ideas/`](./docs/ideas) - candidate workstreams distilled from the
+  related-work study (not agreed, not scheduled)
 - `docs/design/` - design decisions
   - [`docs/design/cli.md`](./docs/design/cli.md) - the command line surface
   - [`docs/design/config.md`](./docs/design/config.md) - configuration and the

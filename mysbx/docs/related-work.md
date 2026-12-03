@@ -16,6 +16,10 @@ Legend for the status column (judged from the last push to the default
 branch at snapshot time): **active** ≤ 1 month, **dormant** ≤ 6 months,
 **stale** > 6 months, **archived** = repository archived.
 
+A 2026-12-03 distillation of what is worth learning from these projects
+lives in [`ideas/`](./ideas/) — one self-contained file per candidate
+workstream, with backend matrices and open questions.
+
 ## Local sandboxing CLIs (direct peers of mysbx)
 
 | Tool | Mechanism | Status | Notes |
