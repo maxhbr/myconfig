@@ -16,6 +16,9 @@ overview; design decisions and any other long text belong in `docs/`:
 - [`docs/feature-comparison.md`](./docs/feature-comparison.md) - how mysbx
   compares to the sandboxing tiers already implemented in myconfig (CLI,
   sandboxing features, implementation state)
+- [`docs/related-work.md`](./docs/related-work.md) - pointers to other
+  sandboxing tools for AI coding agents (OpenShell, oh-my-agentic-coder,
+  microsandbox, harness-native sandboxes, …)
 - `docs/design/` - design decisions
   - [`docs/design/cli.md`](./docs/design/cli.md) - the command line surface
   - [`docs/design/config.md`](./docs/design/config.md) - configuration and the
