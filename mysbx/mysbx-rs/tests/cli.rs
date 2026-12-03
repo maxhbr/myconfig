@@ -7573,6 +7573,46 @@ fn a_refused_result_session_run_writes_the_sessions_clone_record() {
 }
 
 #[test]
+fn a_session_refused_before_its_first_clone_still_writes_its_record() {
+    // The `--rw` refusal of a clone run fires before the session
+    // clone exists, so `<sidecar>/clones/` is absent: the record must
+    // still land in `clones/NAME.json`.
+    let Some((inv, _, sidecar)) = git_session_fixture(
+        "result-refused-session-preclone",
+        &[
+            "--session",
+            "fix-1",
+            "--rw",
+            "/synth",
+            "run",
+            "--result",
+            "--",
+            "ls",
+        ],
+    ) else {
+        return; // no git on PATH: skip, like the other session tests
+    };
+    assert!(!sidecar.join("clones").exists());
+    let (code, _, stderr) = run_binary(&inv);
+    assert_eq!(code, mysbx::EXIT_INFRASTRUCTURE, "{stderr}");
+    assert!(
+        stderr.contains("--rw is refused in a clone run"),
+        "{stderr}"
+    );
+    let session_record = sidecar.join("clones").join("fix-1.json");
+    let record = std::fs::read_to_string(&session_record)
+        .unwrap_or_else(|e| panic!("{}: {e}\n{stderr}", session_record.display()));
+    assert!(
+        record.contains("\"state\": \"infrastructure-error\""),
+        "{record}"
+    );
+    assert!(
+        !sidecar.join("clones").join("fix-1").exists(),
+        "the refusal must not create the clone"
+    );
+}
+
+#[test]
 fn a_refused_result_run_honors_the_sidecar_override() {
     // PR-119 round-2 E: the wrapper ignored `--sidecar ALT`, writing
     // the record into the DEFAULT sidecar's result.json instead of

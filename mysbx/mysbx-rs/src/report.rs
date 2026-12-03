@@ -439,9 +439,9 @@ pub fn lines(r: &Report<'_>) -> Vec<String> {
             // emitted (first), with the masked subpath carved out by
             // the mask's later bind — the line says so, so the report
             // cannot read as if the whole directory were opaque.
-            let carved: Vec<String> = protected_only
+            let shown: Vec<String> = protected_only
                 .iter()
-                .filter_map(|e| {
+                .map(|e| {
                     let dir = std::path::Path::new(e.trim_end_matches('/'));
                     let below: Vec<&str> = r
                         .merged
@@ -450,17 +450,11 @@ pub fn lines(r: &Report<'_>) -> Vec<String> {
                         .filter(|m| std::path::Path::new(m.trim_end_matches('/')).starts_with(dir))
                         .map(|m| m.trim_end_matches('/'))
                         .collect();
-                    (!below.is_empty()).then(|| format!("{e} (masked below: {})", below.join(", ")))
-                })
-                .collect();
-            let shown: Vec<String> = protected_only
-                .iter()
-                .map(|e| {
-                    carved
-                        .iter()
-                        .find(|c| c.starts_with(e))
-                        .cloned()
-                        .unwrap_or_else(|| e.to_string())
+                    if below.is_empty() {
+                        e.to_string()
+                    } else {
+                        format!("{e} (masked below: {})", below.join(", "))
+                    }
                 })
                 .collect();
             p(format!(
@@ -2457,34 +2451,40 @@ mod tests {
             npmrc: None,
             node_major: None,
         };
-        let joined = lines(&Report {
-            repo: &repo,
-            sidecar_exists: true,
-            user_config: Path::new("/synth/xdg/mysbx/config.toml"),
-            user_config_exists: true,
-            sidecar_config: Path::new("/synth/repo.mysbx/config.toml"),
-            sidecar_config_exists: false,
-            parent_configs: &[],
-            merged: &merged,
-            backend_from_cli: false,
-            user_mount_count: 1,
-            cli_mount_count: 0,
-            host_env: &host,
-            dropped_env: &[],
-            placeholder_env: &[],
-            reserved_env: &[],
-            params: &params,
-            bwrap_bin: "bwrap",
-            backend: "bubblewrap",
-            image: None,
-            payload: &Payload::Shell,
-            dry_run: true,
-            result: false,
-            deny_scan: vec![
+        let render = |merged: &Merged, deny_scan: Vec<String>| {
+            lines(&Report {
+                repo: &repo,
+                sidecar_exists: true,
+                user_config: Path::new("/synth/xdg/mysbx/config.toml"),
+                user_config_exists: true,
+                sidecar_config: Path::new("/synth/repo.mysbx/config.toml"),
+                sidecar_config_exists: false,
+                parent_configs: &[],
+                merged,
+                backend_from_cli: false,
+                user_mount_count: 1,
+                cli_mount_count: 0,
+                host_env: &host,
+                dropped_env: &[],
+                placeholder_env: &[],
+                reserved_env: &[],
+                params: &params,
+                bwrap_bin: "bwrap",
+                backend: "bubblewrap",
+                image: None,
+                payload: &Payload::Shell,
+                dry_run: true,
+                result: false,
+                deny_scan,
+            })
+            .join("\n")
+        };
+        let joined = render(
+            &merged,
+            vec![
                 "/synth/repo holds a dotenv/credential-shaped file the configuration does not mask: .env.production".to_owned(),
             ],
-        })
-        .join("\n");
+        );
         assert!(
             joined.contains("masked:         .env, .git/config"),
             "{joined}"
@@ -2499,6 +2499,17 @@ mod tests {
         );
         assert!(
             joined.contains("warning:        /synth/repo holds"),
+            "{joined}"
+        );
+        // The masked-below note is per entry and path-based: `.dev`
+        // is not an ancestor of `.devcontainer/secret`.
+        merged.masked = vec![".devcontainer/secret".to_owned()];
+        merged.protected = vec![".dev".to_owned(), ".devcontainer".to_owned()];
+        let joined = render(&merged, Vec::new());
+        assert!(
+            joined.contains(
+                "protected:      .dev, .devcontainer (masked below: .devcontainer/secret) ("
+            ),
             "{joined}"
         );
     }

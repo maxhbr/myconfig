@@ -7139,6 +7139,17 @@ fn record_result(r: &result::Record, repo: &repo::Repo, session_result: Option<&
     let path = session_result
         .map(std::path::Path::to_path_buf)
         .unwrap_or_else(|| repo.sidecar.join(result::FILE_NAME));
+    // A session refused before its first clone has no `clones/` yet;
+    // create it (symlink-refusing, like `session::execute`) inside an
+    // existing sidecar so the refusal is still recorded.
+    if let Some(dir) = session_result.and_then(std::path::Path::parent) {
+        if repo.sidecar.is_dir() {
+            if let Err(e) = ensure_plain_dir(dir) {
+                eprintln!("mysbx: cannot write {}: {e}", path.display());
+                return;
+            }
+        }
+    }
     if let Err(e) = write_atomically(&path, &result::render(r)) {
         eprintln!("mysbx: cannot write {}: {e}", path.display());
     } else {

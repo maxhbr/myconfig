@@ -246,7 +246,10 @@ fn follow(root: &std::path::Path, only: Option<u32>, verbose: bool) -> i32 {
             // handle is stale and the offset belongs to another
             // inode: re-open and re-tail. This is also the
             // truncate/rename detector the old shrink guard was.
-            let disk_id = std::fs::symlink_metadata(&tailed.path)
+            // `metadata` follows symlinks like the `File::open` that
+            // recorded `tailed.id`, so a symlinked log compares the
+            // same inode on both sides.
+            let disk_id = std::fs::metadata(&tailed.path)
                 .ok()
                 .map(|md| (md.dev(), md.ino()));
             let stale = tailed.file.is_some() && disk_id != tailed.id;

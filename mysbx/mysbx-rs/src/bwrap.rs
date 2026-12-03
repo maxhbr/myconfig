@@ -4354,10 +4354,15 @@ mod tests {
 
     /// A real temporary directory for the HOST-side existence probes
     /// of `workspace_grant_binds` (the function reads `symlink_metadata`
-    /// and `exists`, unlike the pure argv builders).
+    /// and `exists`, unlike the pure argv builders). It lives below the
+    /// crate's `target/`, not `std::env::temp_dir()`: the argv tests
+    /// use it as the workspace, and a workspace below `/tmp` is a
+    /// protected dest.
     fn grant_tmpdir(name: &str) -> PathBuf {
-        let dir =
-            std::env::temp_dir().join(format!("mysbx-grant-test-{}-{name}", std::process::id()));
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("target")
+            .join("mysbx-grant-test")
+            .join(format!("{}-{name}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
