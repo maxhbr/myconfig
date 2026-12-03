@@ -11,12 +11,13 @@ Usage:
   mysbx attach [--session <name>]
   mysbx doctor [BACKEND...]
   mysbx diagnose egress [--run <pid>] [--json] [--verbose]
+  mysbx watch egress [--run <pid>] [--verbose]
   mysbx tui
   mysbx ssh-pubkey
   mysbx [COMMAND]
 
 The same binary, second name:
-  mysbx-once [run -- CMD | gui | tui | doctor | diagnose egress | version | help | the bare form] \
+  mysbx-once [run -- CMD | gui | tui | doctor | diagnose egress | watch egress | version | help | the bare form] \
              [--dry-run] [--verbose] [--backend <name>] [--multiplexer <mux>] [--agent <kind>] [--ro <path>]... [--rw <path>]...
                 one sandbox run for any checkout, with NO persistent
                 setup: the sidecar and the __worktrees sibling live in a
@@ -240,6 +241,28 @@ Commands:
                 forwarder is stopped. Exit 0 with a "nothing recorded"
                 line when there is no log — it reports, it does not
                 judge (the `status` precedent)
+  watch egress [--run <pid>] [--verbose] [--dry-run]
+                tail-and-pretty-print the egress broker's decisions
+                LIVE (docs/design/cli.md D33): the same sources
+                `diagnose egress` reads — the per-run
+                `<repo>.mysbx/egress/<pid>/decisions.jsonl` files and
+                the durable `<repo>.mysbx/egress/log.jsonl` — followed
+                until interrupted, one line per decision as the broker
+                appends it (the broker flushes per line, egress.md E4).
+                A source is announced when it joins the watch: a live
+                run's `decisions.jsonl` prints its existing lines too
+                (the `listen` context), the durable `log.jsonl` is
+                followed from its END — the tail's own rule; history
+                is `diagnose egress`'s job, this verb shows what
+                happens from now on. New runs join as their brokers
+                start, swept ones drop. Read-only: creates nothing,
+                starts no process beyond itself — no daemon, no
+                listener (E1's per-run rule holds). An interrupt
+                ends it the way it ends `tail -f` — the signal's
+                own exit. `--run <pid>` narrows it to one run;
+                --verbose prints the raw JSONL line beside the
+                pretty one; --dry-run is a plain no-op print
+                (nothing to preview)
   tui           the session picker (docs/design/tui.md): the
                 full-screen form before an interactive launch — one
                 row per decision a one-run override flag already

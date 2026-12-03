@@ -1434,6 +1434,27 @@ struct ConnectTarget {
     port: u16,
 }
 
+/// The denial ANSWER the payload receives instead of a silent
+/// close (bd myconfig-whpt, docs/design/egress.md E4's deny
+/// vocabulary): a `403` with one plain-text body line naming the
+/// refused target and pointing at the policy's edit surfaces and
+/// the read-back verb — the same sentence the log's `deny` `why`
+/// and `mysbx diagnose egress` carry ([`mysbx::diagnose::
+/// teaching_hint`]). The body is data for the party that needs
+/// teaching — the payload — and grants nothing: the connection is
+/// closed after the answer either way, and the response never
+/// depends on what the payload sent beyond the target it asked for.
+fn write_deny_response(client: &mut UnixStream, host: &str, port: u16) {
+    let body = format!("{}\n", mysbx::diagnose::teaching_hint(host, port));
+    let answer = format!(
+        "HTTP/1.1 403 Forbidden\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+        body.len(),
+        body
+    );
+    let _ = client.write_all(answer.as_bytes());
+    let _ = client.shutdown(Shutdown::Both);
+}
+
 /// The model lane: the phase-B behavior, byte-for-byte in what the
 /// PEER sees. The preface bytes were CONSUMED while classifying
 /// (review finding 4), so they are replayed to the upstream FIRST —
@@ -1493,15 +1514,15 @@ fn host_service_lane(
             "deny",
             &format!(
                 "{peer} -> {}:{}: the host-service row `{}` forwards to port {}, \
-                 its name selects ONE endpoint (docs/design/egress-host-services.md E15)",
+                 its name selects ONE endpoint (docs/design/egress-host-services.md E15); {}",
                 target.host,
                 target.port,
                 row.name,
-                row.target.port()
+                row.target.port(),
+                mysbx::diagnose::teaching_hint(&target.host, target.port)
             ),
         );
-        let _ = client.write_all(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n");
-        let _ = client.shutdown(Shutdown::Both);
+        write_deny_response(&mut client, &target.host, target.port);
         return;
     }
     log.record(
@@ -1563,21 +1584,26 @@ fn connect_lane(
         log.record(
             "deny",
             &format!(
-                "{peer} -> {}:{}: the broker serves no CONNECT lane",
-                target.host, target.port
+                "{peer} -> {}:{}: the broker serves no CONNECT lane; {}",
+                target.host,
+                target.port,
+                mysbx::diagnose::teaching_hint(&target.host, target.port)
             ),
         );
-        let _ = client.write_all(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n");
-        let _ = client.shutdown(Shutdown::Both);
+        write_deny_response(&mut client, &target.host, target.port);
         return;
     }
     if let Err(why) = policy.admit(&target.host, target.port) {
         log.record(
             "deny",
-            &format!("{peer} -> {}:{}: {why}", target.host, target.port),
+            &format!(
+                "{peer} -> {}:{}: {why}; {}",
+                target.host,
+                target.port,
+                mysbx::diagnose::teaching_hint(&target.host, target.port)
+            ),
         );
-        let _ = client.write_all(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n");
-        let _ = client.shutdown(Shutdown::Both);
+        write_deny_response(&mut client, &target.host, target.port);
         return;
     }
     log.record(
@@ -1608,9 +1634,14 @@ fn connect_lane(
         if matches!(policy, Policy::Public) {
             log.record(
                 "deny",
-                &format!("{peer} -> {}:{} ({addr}): {why}", target.host, target.port),
+                &format!(
+                    "{peer} -> {}:{} ({addr}): {why}; {}",
+                    target.host,
+                    target.port,
+                    mysbx::diagnose::teaching_hint(&target.host, target.port)
+                ),
             );
-            let _ = client.write_all(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n");
+            write_deny_response(&mut client, &target.host, target.port);
         } else {
             log.record(
                 "unreachable",

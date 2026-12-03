@@ -51,12 +51,14 @@ nested command trees — three exceptions: the `session` noun group
 `session fetch`, `session merge`, `session push`, `session diff`), a closed
 set defined by [workspace.md](./workspace.md) D7, the `worktree` noun
 group (`worktree list`, `worktree diff`, `worktree hunk`), a closed set
-defined by [worktree.md](./worktree.md) W1, and `diagnose` (D29).
+defined by [worktree.md](./worktree.md) W1, `diagnose` (D29), and
+`watch` (D33).
 Rationale: the surface is small and
 stays memorable, and the noun groups are the places where a noun
 carries its own meaning (“destroy the
 session”, not “destroy the repo”; “diff the worktree”, not “diff the
-repo”; “diagnose egress”, not “diagnose the proxy-only channel”).
+repo”; “diagnose egress”, not “diagnose the proxy-only channel”;
+“watch egress”, not “watch the broker”).
 
 **Superseded, in part.** This decision originally stopped at “nesting
 would only pay off with many more commands” and kept the handoff verbs
@@ -1130,6 +1132,62 @@ for session-scoped flags). Resolution sits in step 3ab
 would start, and the resolved agent reaches the entry scripts as
 `MYSBX_AGENT_KIND`/`MYSBX_AGENT_COMMAND`/`MYSBX_AGENT_ARGC`/
 `MYSBX_AGENT_ARG1..N` through every backend's env segment.
+
+### D33: `mysbx watch egress` + the denial-response contract (bd myconfig-whpt)
+
+Two halves of one workflow, shipped together: the broker's DENY path
+answers instead of closing silently, and a fourth read-only noun
+group shows the decisions live.
+
+**The teaching denial.** A refused `CONNECT` gets a `403` whose
+one-line plain-text body names the refused target and points at
+the fix: the sidecar `config.toml`'s `allow-domains`/
+`connect-ports` and `[[host-services]]` keys (`mysbx edit`), and
+`mysbx diagnose egress` for the past decisions. The response goes
+to the PAYLOAD — the party that needs teaching — and grants
+nothing: the connection closes after it, and nothing the payload
+reads changes policy (the broker stays per-run, user-owned,
+Landlock-fenced, E1/E10). The same sentence rides the log's `deny`
+`why` ([egress.md](./egress.md) E4's `why` vocabulary), and
+`mysbx diagnose egress` renders it as the run's `guidance:` line
+— one vocabulary, extracted verbatim, never re-worded, so the
+live answer and the report cannot drift. The response is data,
+never a dialog (the non-interactive doctrine): no approval prompt
+lives in the channel, and the operator's edit is a separate act
+between runs.
+
+**`mysbx watch egress [--run <pid>] [--verbose] [--dry-run]`** —
+the fourth noun group beside `diagnose` (the D3 exception list
+grows by one), the `tail -f` of the broker's decision sources: the
+live per-run `<pid>/decisions.jsonl` files plus the durable
+`egress/log.jsonl` (E7), followed until interrupted, one line per
+decision (`<ts> <pid> <event>  <why>`, the reader's line model —
+diagnose's `parse_line`, so a truncated line is skipped, never
+fatal). Each source is announced (`## watching <path>`): a live
+run's own `decisions.jsonl` prints its EXISTING lines too (the
+`listen` context, which every later decision of that run reads
+against — a watcher that joins a moment late still sees it), while
+the durable `log.jsonl` — the never-pruned history — is followed
+from its END, the tail's own rule; history is `diagnose egress`'s
+job. New runs join as their brokers start,
+swept ones drop, and a pid filter (`--run`) narrows the per-run
+sources and the durable lines. Read-only, and that is the
+contract: it creates nothing, starts no process beyond itself —
+no daemon, no listener, no poll of the broker (E1's per-run rule
+holds; the broker's own flush-per-line, E4, is what makes tailing
+work) — so it works on the same host state `diagnose` does.
+An interrupt ends it the way it ends `tail -f` — the signal's own
+exit. `--verbose` prints the raw JSONL line
+beside the pretty one; `--dry-run` is a plain no-op print (the
+`status`/D29 precedent); `--verbose` is accepted in both
+positions like on `diagnose` (D10's flag-position rule for the
+group). In `mysbx-once` it is ALLOWED (D22): it reads the HOST
+sidecar, the `doctor`/`diagnose` precedent.
+
+**Backend scope:** both halves ride the broker, so they hold on
+every brokered backend (bubblewrap, nono, podman-gvisor, krun,
+microvm-qemu, microvm-ch); `podman-krun` has no broker lane by
+design and neither half applies there.
 
 ## Non-goals
 

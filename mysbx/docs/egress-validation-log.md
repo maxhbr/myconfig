@@ -1056,3 +1056,82 @@ named.
   event is expected and logged (the broker never silently drops);
   it doubles as evidence the decision log separates admission
   from transport failure.
+
+## 2026-12-03, host 'f13' (mysbx sandbox) — teaching denials + `watch egress` (bd myconfig-whpt)
+
+Provenance: the broker was built from this branch
+(`cargo build`, `target/debug/mysbx-egress-broker` + `mysbx`) and
+driven directly over its Unix socket with a Python CONNECT client,
+a loopback TCP fixture as the upstream, and a scratch sidecar — the
+smallest honest reproduction of a brokered run's deny path (the
+landlock-fenced broker, its per-run socket, the sidecar
+`egress/<pid>/decisions.jsonl`). The argv under test:
+`--allow-domain github.com --allow-connect-port 443` (the E9 table
+lane); the refused target `example.com:443` is outside the table.
+
+### §1 a denied CONNECT is answered, not silently closed — PASS
+
+The payload's CONNECT to `example.com:443` received:
+
+```
+HTTP/1.1 403 Forbidden
+Content-Type: text/plain
+Content-Length: 271
+Connection: close
+
+mysbx: egress denied: example.com:443 is not in the broker's CONNECT lane. The operator allows a target with the `allow-domains`/`connect-ports` or `[[host-services]]` keys of the sidecar config.toml (`mysbx edit`), and `mysbx diagnose egress` reads past decisions back.
+```
+
+The answer names the refused target, the two sidecar keys a fix
+lives in, and the read-back verb — one line, `Connection: close`,
+no tunnel. The connection ended after the answer; no dial was
+attempted.
+
+### §2 the decision log carries the same hint — PASS
+
+`<sidecar>/egress/<pid>/decisions.jsonl` (verbatim):
+
+```
+{"ts":1796312492,"pid":16621,"event":"listen","why":"/tmp/whpt-live/run/litellm.sock -> 127.0.0.1:58255, confined by Landlock to the ports named by the CONNECT table: 443"}
+{"ts":1796312493,"pid":16621,"event":"deny","why":"pid 16669 uid 0 -> example.com:443: host example.com is not in the allowed domains (github.com); mysbx: egress denied: example.com:443 is not in the broker's CONNECT lane. The operator allows a target with the `allow-domains`/`connect-ports` or `[[host-services]]` keys of the sidecar config.toml (`mysbx edit`), and `mysbx diagnose egress` reads past decisions back."}
+```
+
+The `deny` `why` is the rule that refused, then the SAME teaching
+hint the payload read live (E4's `why` vocabulary, one sentence
+shared by the answer and the record).
+
+### §3 `mysbx diagnose egress` re-renders the guidance — PASS
+
+Against the same sidecar:
+
+```
+run 99999  (/tmp/whpt-live/repo.mysbx/egress/99999/decisions.jsonl)
+  channel:      /tmp/whpt-live/run/litellm.sock -> 127.0.0.1:58255, confined by Landlock to the ports named by the CONNECT table: 443
+  decisions:    2 (0 admissions, 1 denials, 0 unreachable, 0 io, 0 fatal)
+  guidance:     mysbx: egress denied: example.com:443 is not in the broker's CONNECT lane. The operator allows a target with the `allow-domains`/`connect-ports` or `[[host-services]]` keys of the sidecar config.toml (`mysbx edit`), and `mysbx diagnose egress` reads past decisions back.
+```
+
+The `guidance:` line is the recorded hint extracted verbatim (the
+marker to the end of the `why`), so the report cannot drift from
+the live answer. Exit 0.
+
+### §4 `mysbx watch egress` tails the live source — PASS
+
+A watcher started before the broker's second run announced both
+sources (`## watching <sidecar>/egress/<pid>/decisions.jsonl`, `##
+watching <sidecar>/egress/log.jsonl`) and printed the live
+decisions as they were appended, `deny` line included with its
+teaching `why` verbatim; the durable `log.jsonl`'s pre-existing
+history stayed history (the from-END rule). The watcher created
+nothing in the sidecar — the egress root held only what the runs
+wrote.
+
+### Notes
+
+- The teaching response grants nothing: the payload cannot widen
+  the lane by reading its own denial (the answer is data; the
+  operator's edit is a separate act between runs).
+- Backends: the broker is shared, so the transcript holds for every
+  brokered backend (bubblewrap, nono, podman-gvisor, krun,
+  microvm-qemu, microvm-ch); `podman-krun` has no broker lane by
+  design.

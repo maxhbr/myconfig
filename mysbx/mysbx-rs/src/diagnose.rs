@@ -35,6 +35,25 @@ use std::path::{Path, PathBuf};
 /// How many trailing decision lines `--verbose` shows per run.
 const TRAILING_LINES: usize = 10;
 
+/// The teaching line of a denial (bd myconfig-whpt, docs/design/
+/// egress.md E4's `why` vocabulary): the ONE sentence the payload
+/// and the operator both see, naming the refused target and where
+/// the policy lives. The broker's deny path answers the payload's
+/// CONNECT with this line as the HTTP body, and the log's `deny`
+/// `why` carries it, so `mysbx diagnose egress` renders the same
+/// guidance for a past denial — one vocabulary, two readers. It
+/// names the operator's two edit surfaces (the sidecar `config.toml`
+/// keys) and the read-back verb; it is DATA, never a dialog (the
+/// non-interactive doctrine), and nothing about it grants anything.
+pub fn teaching_hint(host: &str, port: u16) -> String {
+    format!(
+        "mysbx: egress denied: {host}:{port} is not in the broker's CONNECT lane. \
+         The operator allows a target with the `allow-domains`/`connect-ports` or \
+         `[[host-services]]` keys of the sidecar config.toml (`mysbx edit`), and \
+         `mysbx diagnose egress` reads past decisions back."
+    )
+}
+
 /// One parsed decision line.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Decision {
@@ -192,6 +211,21 @@ fn print_run(log: &RunLog, verbose: bool) {
              (litellm.service) or the forwarder may be down"
         );
     }
+    // A denial carries its teaching line (bd myconfig-whpt, egress.md
+    // E4's `why` vocabulary): the broker's deny ANSWER and the log's
+    // `deny` reason say the same thing, and so does the report — the
+    // operator reading a past denial sees the same guidance the
+    // payload saw live. Rendered per run (the guidance is the same
+    // sentence for every denied target of the run, so one line
+    // suffices — the verbose trailing lines name each target).
+    if log.count("deny") > 0 {
+        for decision in log.decisions.iter().filter(|d| d.event == "deny") {
+            if let Some(hint) = deny_guidance(&decision.why) {
+                println!("  guidance:     {hint}");
+                break;
+            }
+        }
+    }
     if !verbose {
         return;
     }
@@ -207,6 +241,16 @@ fn print_run(log: &RunLog, verbose: bool) {
             why = decision.why,
         );
     }
+}
+
+/// The teaching line a broker `deny` records in its `why`, or
+/// `None` when the line carries no marker: the deny `why` ends with
+/// the shared hint (`…; mysbx: egress denied: <target> is not in
+/// the broker's CONNECT lane. …`, bd myconfig-whpt), so the marker
+/// to the end of the string IS the hint — extracted, never
+/// re-worded, so the report and the live answer cannot drift.
+fn deny_guidance(why: &str) -> Option<&str> {
+    why.find("mysbx: egress denied:").map(|at| &why[at..])
 }
 
 /// One run as a single JSON object: what `--json` prints.
@@ -384,6 +428,36 @@ fn unquote(value: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_teaching_hint_names_target_keys_and_verb() {
+        // bd myconfig-whpt: the hint is the ONE sentence the payload
+        // (in the deny answer's body) and the operator (in the report's
+        // guidance line) both see — name the target, the two sidecar
+        // keys, and the read-back verb, in one line.
+        let hint = teaching_hint("example.com", 443);
+        assert!(hint.contains("example.com:443"), "{hint}");
+        assert!(hint.contains("allow-domains"), "{hint}");
+        assert!(hint.contains("[[host-services]]"), "{hint}");
+        assert!(hint.contains("mysbx diagnose egress"), "{hint}");
+        assert_eq!(hint.lines().count(), 1, "one line: {hint}");
+    }
+
+    #[test]
+    fn a_deny_guidance_line_is_extracted_verbatim_and_only_with_the_marker() {
+        // The report re-renders the hint the broker recorded — the
+        // marker to the end of the `why`, extracted, never re-worded,
+        // so the report and the live answer cannot drift. A deny
+        // from an older broker (no marker) renders no guidance rather
+        // than a fabricated one.
+        let hint = teaching_hint("example.com", 443);
+        let why = format!(
+            "pid 9 uid 0 -> example.com:443: host example.com is not in the allowed domains; {hint}"
+        );
+        assert_eq!(deny_guidance(&why), Some(hint.as_str()));
+        assert_eq!(deny_guidance("pid 9 uid 0 -> x:1: old broker deny"), None);
+        assert_eq!(deny_guidance(""), None);
+    }
 
     #[test]
     fn a_listen_line_parses() {

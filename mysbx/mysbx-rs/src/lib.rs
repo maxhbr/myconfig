@@ -50,6 +50,7 @@ pub mod status;
 use std::path::Path;
 pub mod toml;
 pub mod tui;
+pub mod watch;
 pub mod worktreeverbs;
 
 /// The usage text.
@@ -439,6 +440,47 @@ pub fn run(args: Vec<String>) -> i32 {
                 None => {
                     eprintln!("mysbx diagnose: a sub-verb is required: egress");
                     eprintln!("{usage}", usage = diagnose::USAGE);
+                    2
+                }
+            }
+        }
+        // `mysbx watch egress` (docs/design/cli.md D33, bd
+        // myconfig-whpt) — the fourth nested-verb group beside
+        // `diagnose`, the same read-only position in the verb list:
+        // it tail-follows the broker's decision sources instead of
+        // summarizing them, so a brokered run can be watched live.
+        // Like `diagnose` it only READS — no sandbox, no sidecar
+        // writes, no pins — so `--verbose` widens the report
+        // instead of being refused (the raw JSONL line beside the
+        // pretty one) and `--dry-run` is a plain no-op print (the
+        // `status`/`diagnose` precedent). Run-scoped `--sidecar` and
+        // `--config` are refused before it like on `diagnose`, so
+        // the verb reads the sidecar the repo derives.
+        Some("watch") if flags.sidecar.is_some() => {
+            eprintln!("mysbx: --sidecar is not valid with `watch`");
+            eprintln!("try `mysbx --help`");
+            2
+        }
+        Some("watch") if flags.config.is_some() => {
+            eprintln!("mysbx: --config is not valid with `watch`");
+            eprintln!("try `mysbx --help`");
+            2
+        }
+        Some("watch") => {
+            match rest.get(1).map(String::as_str) {
+                Some("egress") => watch::run(&rest[2..], flags.verbose),
+                // The group is open like `diagnose`'s (D29): a later
+                // watch target joins here without growing the
+                // top-level verb list, so an unknown member names
+                // the one that exists.
+                Some(other) => {
+                    eprintln!("mysbx watch: unknown sub-verb: {other}");
+                    eprintln!("try `mysbx watch egress`");
+                    2
+                }
+                None => {
+                    eprintln!("mysbx watch: a sub-verb is required: egress");
+                    eprintln!("{usage}", usage = watch::USAGE);
                     2
                 }
             }
