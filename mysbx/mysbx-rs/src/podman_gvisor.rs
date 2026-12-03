@@ -964,16 +964,19 @@ pub fn podman_run_argv(
         };
 
     // 5a-bis. the writable-grant hygiene binds (config.md D37): the
-    // same materialized masks/protects the bwrap backend emits,
-    // computed by the SAME helper (`workspace_grant_layout`) so the
-    // two argv builders cannot drift — a `--mount type=bind` of
+    // same masks/protects the bwrap backend emits, computed by the
+    // SAME helper (`workspace_grant_layout`) so the two argv
+    // builders cannot drift — a `--mount type=bind` of
     // `/dev/null` for a file entry, an empty read-only tmpfs for a
     // directory one, the existing path ro-bound for a present
     // `protected` entry. Emitted AFTER the workspace bind, like
-    // bwrap's. The absent-parent prerequisites are NOT needed here
-    // (PR-119 findings 3/4: podman creates a bind's parent chain in
-    // the container filesystem view itself — the same
-    // namespace-local materialization bwrap gets from `--dir`), and
+    // bwrap's, protects before masks — argv order wins, mask beats
+    // protect in both directions (PR-119 round-2 C). The same
+    // helper skips absent entries (PR-119 round-2 A/B: under the
+    // rw workspace bind the mountpoint creation lands on the host
+    // checkout — "podman creates the parent chain
+    // namespace-locally" was the wrong assumption round 1 made
+    // here; the container's view of the bind IS the host tree), and
     // the tmpfs is `ro` at creation (`--mount type=tmpfs,ro`), the
     // fix for bwrap's finding-4 writable-tmpfs gap spelled in this
     // backend's own idiom.
@@ -2080,6 +2083,24 @@ pub enum Error {
     /// builders cannot drift in what they say about the same
     /// configuration.
     GrantHygiene { message: String },
+}
+
+impl Error {
+    /// The hint ID of one podman argv-builder refusal (PR-119
+    /// round-2 F): the variants that have their own registry row get
+    /// it; everything else stays the `mount-invalid` class the call
+    /// sites always printed. The bwrap twin is
+    /// `crate::hint_for_bwrap_error` — the two enums differ, the
+    /// registry rows they map to do not.
+    pub fn hint(&self) -> &'static str {
+        match self {
+            Error::MultiplexerUnavailable { .. } => crate::hints::MULTIPLEXER_UNAVAILABLE,
+            Error::PolicyFileWritable { .. } => crate::hints::POLICY_FILE_WRITABLE,
+            Error::GitDirNotApproved { .. } => crate::hints::GIT_TRUST_INVALID,
+            Error::EgressChannelMissing => crate::hints::EGRESS_CHANNEL_MISSING,
+            _ => crate::hints::MOUNT_INVALID,
+        }
+    }
 }
 
 impl fmt::Display for Error {

@@ -44,16 +44,6 @@
 --bind
 /synth/repo
 /synth/repo
---ro-bind
-/dev/null
-/synth/repo/.env
---tmpfs
-/synth/repo/.aws
---remount-ro
-/synth/repo/.aws
---ro-bind
-/dev/null
-/synth/repo/.mcp.json
 --bind
 /synth/repo.mysbx/state/.ssh
 /mysbx-home/.ssh

@@ -1019,41 +1019,35 @@ pub fn bwrap_argv(
             }
         };
     // 4a-bis. the writable-grant hygiene binds (docs/design/config.md
-    // D37, bd myconfig-f852): the merged `masked`/`protected` sets,
-    // emitted AFTER the workspace bind so argv order wins over the rw
-    // bind they narrow. A masked entry binds `/dev/null` (a file
+    // D37, bd myconfig-f852): the `protected` entries first, the
+    // `masked` ones LAST, emitted AFTER the workspace bind so argv
+    // order wins over the rw bind they narrow — and so a mask ABOVE
+    // a protect (a masked `.devcontainer/.env` inside a protected
+    // `.devcontainer`) lands ON TOP of the protect's ro-bind:
+    // later mounts win, mask beats protect in both directions
+    // (PR-119 round-2 C). A masked entry binds `/dev/null` (a file
     // spelling) or an empty tmpfs (a directory spelling) over
-    // `<workspace>/<entry>` WHETHER OR NOT IT EXISTS — clampdown's
-    // materialization-at-launch, the TOCTOU fix: the payload can
-    // neither read a pre-existing secret nor create one where the
-    // mask sits. A protected entry binds the EXISTING path read-only;
-    // an absent one is empty-materialized exactly like a mask, so a
-    // file cannot appear mid-session there either. Mask wins over
-    // protect: a path in both sets is masked. The dest sits below
-    // the workspace bind, never on a protected base path — checked
-    // once here so the guards below see argv the builder stands
-    // behind.
-    //
-    // PR-119 findings 1-4 changed three details of the emission:
-    // the `--dir` prerequisites come FIRST (finding 3/4: bwrap
-    // refuses to mkdir the parents of a dest that sits inside an
-    // already-mounted tree, and creating them ON THE HOST would
-    // write the operator's repo — a namespace `--dir` creates them
-    // inside the workspace bind, and an absent parent of an EXISTING
-    // protected file is impossible, so only materialized entries
-    // need them); a masked DIRECTORY tmpfs is followed by
-    // `--remount-ro` (finding 4: a plain `--tmpfs` is writable
-    // in-memory — the mask must be unreadable AND un-creatable, and
-    // a writable mask dir lets the payload plant decoys); and the
+    // `<workspace>/<entry>`; a protected entry binds its path
+    // read-only. Both apply ONLY to entries that exist at launch
+    // (PR-119 round-2 A/B): under a read-write workspace bind,
+    // bwrap's mountpoint and parent-chain creation lands on the
+    // HOST checkout — the reviewer measured `.env`, `.aws/` and
+    // `--dir`-created directories left behind — so an absent entry
+    // is skipped and D37 states existence-at-launch as the
+    // contract (a created `.env` is repo content the deny-scan
+    // report names, and a worktree's `.git` FILE makes its
+    // below-`.git` entries skip instead of aborting the run). A
+    // masked DIRECTORY tmpfs is followed by `--remount-ro`
+    // (finding 4: a plain `--tmpfs` is writable in-memory — the
+    // mask must be unreadable AND un-creatable, and a writable
+    // mask dir lets the payload plant decoys); and the
     // protected-present bind keeps resolving the SOURCE on the
     // host, which is why a symlinked entry is refused at layout
     // time (finding 1 — `--ro-bind` would follow it out of the
-    // workspace).
-    let (grant_dirs, grant_binds) = workspace_grant_layout(cfg, &workspace_dest, &workspace_src)?;
-    for dir in &grant_dirs {
-        argv.push("--dir".into());
-        argv.push(dir.dest.clone());
-    }
+    // workspace). The dest sits below the workspace bind, never on
+    // a protected base path — checked once here so the guards
+    // below see argv the builder stands behind.
+    let grant_binds = workspace_grant_layout(cfg, &workspace_dest, &workspace_src)?;
     for entry in grant_binds {
         if let Some(protected) = check_dest(&entry.dest, params.inner.is_some()) {
             return Err(Error::ProtectedDest {
@@ -2919,28 +2913,20 @@ pub struct GrantBind {
     pub source: GrantSource,
 }
 
-/// One `--dir` prerequisite of a hygiene bind (config.md D37, PR-119
-/// findings 3 and 4): the in-sandbox parent directories bwrap must
-/// have before the mask/protect dest itself can be created inside
-/// the workspace. `--dir` creates them INSIDE THE MOUNT NAMESPACE
-/// (bwrap makes the parent chain of a dest on demand, but only when
-/// the dest is not inside an already-mounted tree — the repo bind
-/// is, so its parent chain must exist as real in-sandbox
-/// directories). The workspace bind is read-write and the SANDBOX
-/// side of these dirs is backed by it, but a `--dir` does NOT
-/// create anything on the host: it is namespace-local.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct GrantDir {
-    pub dest: String,
-}
-
 /// Compute the writable-grant hygiene binds of a run (config.md D37,
-/// bd myconfig-f852): the merged `masked` entries FIRST (mask wins
-/// over protect — a path in both sets is masked, never protected),
-/// then the `protected` entries not in the masked set. The HOST-side
-/// facts (does the protected path exist? is it a directory?) are read
-/// here because both callers need the identical answer; the callers
-/// (bwrap, podman) decide the argv spelling.
+/// bd myconfig-f852): the `protected` entries not below a mask
+/// FIRST, then the merged `masked` entries LAST — bind mounts are
+/// stacked in argv order and a LATER bind at the same subtree wins,
+/// so masks beat protects in BOTH directions (PR-119 round-2 C: a
+/// protect ABOVE a mask — the default `.devcontainer` protect plus
+/// a `.devcontainer/.env` mask — must not re-expose the masked
+/// file through its ro-bind of the containing directory; the
+/// mask's `/dev/null` bind lands ON TOP of the protect instead).
+/// A protect at or below a mask is dropped outright — the mask
+/// already covers it. The HOST-side facts (does the path exist? is
+/// it a directory?) are read here because both callers need the
+/// identical answer; the callers (bwrap, podman) decide the argv
+/// spelling.
 ///
 /// Three properties PR-119 pinned into this function (findings 1, 2
 /// and 6 of the review):
@@ -2955,12 +2941,6 @@ pub struct GrantDir {
 ///   (`/dev/null` and a tmpfs bind no host path), but the PARENT
 ///   chain a mask dest sits inside must be real too — a symlinked
 ///   parent redirects the MASK onto an arbitrary path.
-/// - **No host path is written.** A `protected` entry whose host
-///   path is absent is empty-MATERIALIZED (a `--dir` plus a ro
-///   `/dev/null`/tmpfs in the namespace), never created on the
-///   host — the workspace bind is rw and its tree is the operator's
-///   repo (PR-119 finding 4: one run must not litter the checkout
-///   with `.env`, `.npmrc`, `.aws/`, …).
 /// - **Mask-wins-over-protect compares PATHS, not strings.** A
 ///   `masked = [".aws/"]` and a sidecar `protected = [".aws"]` (or
 ///   `[".aws/credentials"]`) are the same directory: the trailing
@@ -2982,18 +2962,30 @@ pub struct GrantDir {
 /// the host path exists and IS one — the operator should not have
 /// to know the spelling rules to mask `~/.aws`.
 ///
-/// Returns the binds plus the `--dir` prerequisites their dests need
-/// inside the namespace; a symlinked component under the workspace
-/// source is an [`Error::GrantSymlink`] refusal, because the only
-/// sound treatment of a path that points outside the workspace is
-/// to refuse it, never to bind it (a mask over a redirected path
-/// protects the wrong thing, a protected bind through it exposes
-/// host content).
+/// A symlinked component under the workspace source is an
+/// [`Error::GrantSymlink`] refusal: the only sound treatment of a
+/// path that points outside the workspace is to refuse it, never to
+/// bind it (a mask over a redirected path protects the wrong thing,
+/// a protected bind through it exposes host content).
+///
+/// **Only entries that EXIST at launch are bound (PR-119 round-2
+/// A/B).** An absent entry — masked or protected, and a worktree's
+/// `.git` FILE makes `.git/config` absent the same as a plain
+/// missing file — is SKIPPED, not materialized: under a read-write
+/// workspace bind there is no namespace-local creation, bwrap
+/// mkdirs the dest's parent chain and every bind's mountpoint
+/// inside the bind, which lands on the HOST checkout (`--dir`,
+/// `--ro-bind /dev/null R/.env`, `--tmpfs R/.aws` all leave host
+/// paths behind — the reviewer reproduced each). A skipped entry
+/// narrows nothing: the workspace is read-write, so the payload
+/// can always CREATE a file the config meant to mask — that half
+/// of the promise is the deny-scan report's (a created `.env` is
+/// repo content a run's report names), and D37 states it.
 pub fn workspace_grant_layout(
     cfg: &crate::merge::Merged,
     workspace_dest: &str,
     workspace_src: &str,
-) -> Result<(Vec<GrantDir>, Vec<GrantBind>), Error> {
+) -> Result<Vec<GrantBind>, Error> {
     let src_root = std::path::Path::new(workspace_src);
     // The trailing-`/`-stripped spelling of an entry — the PATH the
     // dest and the host probes use. The slash is a shape hint, not
@@ -3019,142 +3011,153 @@ pub fn workspace_grant_layout(
         }
         None
     };
-    // The `--dir` prerequisites of one dest: every ANCESTOR component
-    // below the workspace root that does not exist on the host side
-    // of the bind — the dest itself is materialized by the
-    // mask/protect bind (a `--dir` for the dest would fight the file
-    // binds: `--ro-bind /dev/null` needs its PARENT to exist, not
-    // the dest). The workspace bind itself is the parent of the
-    // FIRST component, so the chain starts at the root and stops
-    // BEFORE the dest's own final component. `--dir` is
-    // namespace-local: it creates nothing on the host (PR-119
-    // finding 4), it only makes the in-sandbox parent chain
-    // traversable for bwrap's mount-point creation.
-    let dir_prereqs = |rel: &str| -> Vec<GrantDir> {
-        let mut out: Vec<GrantDir> = Vec::new();
-        let components: Vec<std::ffi::OsString> = std::path::Path::new(rel)
-            .components()
-            .map(|c| c.as_os_str().to_owned())
-            .collect();
-        // An empty / root-only rel contributes nothing.
-        if components.is_empty() {
-            return out;
-        }
-        let mut host = src_root.to_path_buf();
-        let dest_base = workspace_dest.trim_end_matches('/');
-        let mut dest_so_far = dest_base.to_string();
-        for comp in &components[..components.len() - 1] {
-            let Some(comp) = comp.to_str() else {
-                return out;
-            };
-            host.push(comp);
-            dest_so_far.push('/');
-            dest_so_far.push_str(comp);
-            if !std::fs::symlink_metadata(&host).is_ok() {
-                out.push(GrantDir {
-                    dest: dest_so_far.clone(),
-                });
-            }
-        }
-        out
-    };
-    let mut out: Vec<GrantBind> = Vec::new();
-    let mut dirs: Vec<GrantDir> = Vec::new();
-    // The MASKED set as paths (finding 6): `".aws/"` and `".aws"`
-    // normalize to the same element, and the containment question
-    // below is a path-prefix one, not a string one.
+    // The MASKED set as paths (PR-119 finding 6): `".aws/"` and
+    // `".aws"` normalize to the same element, and the containment
+    // questions below are path-prefix ones, not string ones.
     let masked_paths: Vec<std::path::PathBuf> = cfg
         .masked
         .iter()
         .map(|e| std::path::PathBuf::from(trimmed(e)))
         .collect();
-    let is_masked = |rel: &str| -> bool {
-        let p = std::path::Path::new(rel);
-        masked_paths.iter().any(|m| p.starts_with(m))
-    };
-    let mut seen: Vec<std::path::PathBuf> = Vec::new();
-    let mut seen_entry_strings: Vec<String> = Vec::new();
-    for entry in cfg.masked.iter().chain(cfg.protected.iter()) {
-        let rel = trimmed(entry);
-        // Path-based dedupe (PR-119 finding 6): `.aws/` and `.aws` are
-        // the same element, and a protected entry AT OR BELOW a mask
-        // collapses into the mask — the bind already covers it with
-        // the stricter source. The masked list comes first, so a
-        // protect that a later mask would swallow is dropped here by
-        // the same prefix test.
-        let rel_path = std::path::PathBuf::from(rel);
-        if seen.iter().any(|s| rel_path.starts_with(s)) {
-            continue;
-        }
-        seen.push(rel_path);
-        seen_entry_strings.push(entry.clone());
-        let dest = format!(
+    let dest_of = |rel: &str| -> String {
+        format!(
             "{}/{}",
             workspace_dest.trim_end_matches('/'),
             rel.trim_start_matches('/')
-        );
-        // A symlink anywhere in the entry's chain below the
-        // workspace root is a refusal (PR-119 finding 1) — for a
-        // MASK as well: a mask through a symlinked parent binds
-        // `/dev/null` at a redirected path and leaves the real
-        // path unmasked.
-        if let Some(link) = symlink_in_chain(rel) {
-            return Err(Error::GrantSymlink {
-                entry: entry.clone(),
-                link: link.to_string_lossy().into_owned(),
-            });
-        }
-        let masked_here = is_masked(rel);
-        let host = src_root.join(rel);
-        // `symlink_metadata`, NOT `metadata`/`exists`: a symlink at
-        // the entry itself was already refused above, and nothing
-        // may follow one — `exists()` would (PR-119 finding 1).
-        let host_meta = std::fs::symlink_metadata(&host).ok();
-        let host_is_dir = host_meta.as_ref().is_some_and(|md| md.is_dir());
-        let dir_shaped = entry.ends_with('/') || host_is_dir;
-        // The parents a materialized dest needs inside the sandbox:
-        // every absent component below the workspace root becomes a
-        // namespace-local `--dir`, so bwrap never mkdirs inside the
-        // rw workspace bind on the host side (PR-119 finding 4 —
-        // the same reason the absent protected entry is NOT created
-        // on the host).
-        if host_meta.is_none() {
-            for d in dir_prereqs(rel) {
-                if !dirs.contains(&d) {
-                    dirs.push(d);
-                }
-            }
-        }
-        let source = if masked_here {
-            if dir_shaped {
-                GrantSource::EmptyDir
-            } else {
-                GrantSource::Null
-            }
-        } else if host_meta.is_some() {
-            // protected and present: ro-bind the real thing
-            GrantSource::ExistingReadOnly {
-                src: host.to_string_lossy().into_owned(),
-            }
-        } else if dir_shaped {
-            GrantSource::EmptyDir
-        } else {
-            GrantSource::Null
-        };
-        out.push(GrantBind { dest, source });
+        )
+    };
+    // One DECLARED entry's host facts, or the reason it is skipped:
+    // absent entries (a missing file, or a parent that is not a
+    // directory — a worktree's `.git` FILE makes `.git/config`
+    // ENOTDIR-absent) are skipped, never materialized (PR-119
+    // round-2 A/B — under a rw workspace bind, bwrap's
+    // mountpoint/parent creation lands on the HOST checkout).
+    enum Fact {
+        Dir,
+        File,
+        Skipped,
     }
-    Ok((dirs, out))
+    let fact_of = |rel: &str| -> Fact {
+        let host = src_root.join(rel);
+        match std::fs::symlink_metadata(&host) {
+            Ok(md) if md.is_dir() => Fact::Dir,
+            // A present entry that is a symlink was refused by the
+            // chain check below before this runs; any other present
+            // non-directory (a plain file) is one.
+            Ok(_) => Fact::File,
+            // Absent for ANY reason — a plain missing path, or an
+            // ENOTDIR from a `.git` FILE in the chain (round-2 B:
+            // the old code then tried to materialize the parent
+            // chain and bwrap aborted with "Can't mkdir parents").
+            Err(_) => Fact::Skipped,
+        }
+    };
+    // The dedupe of ONE list (first declared wins — the layer
+    // order is the precedence): an entry at or below an earlier
+    // entry of the same list is covered by it.
+    let dedupe = |entries: &[String], out: &mut Vec<GrantBind>| {
+        let mut seen: Vec<std::path::PathBuf> = Vec::new();
+        for entry in entries {
+            let rel = trimmed(entry);
+            let rel_path = std::path::PathBuf::from(rel);
+            if seen.iter().any(|s| rel_path.starts_with(s)) {
+                continue;
+            }
+            seen.push(rel_path);
+            // A symlink anywhere in the entry's chain below the
+            // workspace root is a refusal (PR-119 finding 1) — for
+            // a MASK as well: a mask through a symlinked parent
+            // binds `/dev/null` at a redirected path and leaves the
+            // real path unmasked.
+            if let Some(link) = symlink_in_chain(rel) {
+                return Err(Error::GrantSymlink {
+                    entry: entry.clone(),
+                    link: link.to_string_lossy().into_owned(),
+                });
+            }
+            match fact_of(rel) {
+                // Absent entries are skipped (round-2 A/B): no
+                // materialization, no host writes, and a worktree's
+                // `.git` FILE makes its below-`.git` entries skip
+                // instead of aborting.
+                Fact::Skipped => {}
+                Fact::Dir => out.push(GrantBind {
+                    dest: dest_of(rel),
+                    source: GrantSource::EmptyDir,
+                }),
+                Fact::File => out.push(GrantBind {
+                    dest: dest_of(rel),
+                    source: GrantSource::Null,
+                }),
+            }
+        }
+        Ok(())
+    };
+    // The protects FIRST: each one not at or below a masked entry
+    // (that one is masked — dropped here) and not below an earlier
+    // protect of its own list. A present protect binds the real
+    // host path ro; an absent one is skipped like a mask.
+    let mut protects: Vec<GrantBind> = Vec::new();
+    {
+        let mut seen: Vec<std::path::PathBuf> = Vec::new();
+        for entry in &cfg.protected {
+            let rel = trimmed(entry);
+            let rel_path = std::path::PathBuf::from(rel);
+            if masked_paths.iter().any(|m| rel_path.starts_with(m)) {
+                continue; // masked (mask wins), never protected
+            }
+            if seen.iter().any(|s| rel_path.starts_with(s)) {
+                continue; // an earlier protect covers it
+            }
+            seen.push(rel_path);
+            if let Some(link) = symlink_in_chain(rel) {
+                return Err(Error::GrantSymlink {
+                    entry: entry.clone(),
+                    link: link.to_string_lossy().into_owned(),
+                });
+            }
+            let host = src_root.join(rel);
+            match std::fs::symlink_metadata(&host) {
+                // Present and a directory: ro-bind the real thing.
+                Ok(md) if md.is_dir() => protects.push(GrantBind {
+                    dest: dest_of(rel),
+                    source: GrantSource::ExistingReadOnly {
+                        src: host.to_string_lossy().into_owned(),
+                    },
+                }),
+                // Present, not a directory (a symlinked final
+                // component was refused by the chain check above):
+                // a plain file — ro-bind it.
+                Ok(_) => protects.push(GrantBind {
+                    dest: dest_of(rel),
+                    source: GrantSource::ExistingReadOnly {
+                        src: host.to_string_lossy().into_owned(),
+                    },
+                }),
+                // Absent (or a `.git` FILE above it): skipped —
+                // materialization would write the host repo
+                // (round-2 A/B).
+                Err(_) => {}
+            }
+        }
+    }
+    // The masks LAST: a mask at or below an earlier mask collapses
+    // into it; a mask ABOVE a protect still lands ON TOP of it
+    // (round-2 C) because it is emitted after every protect.
+    let mut masks: Vec<GrantBind> = Vec::new();
+    dedupe(&cfg.masked, &mut masks)?;
+    Ok(protects.into_iter().chain(masks).collect())
 }
 
-/// The compatibility surface of [`workspace_grant_layout`] for the
-/// callers that do not need the `--dir` prerequisites: same binds,
-/// same refusals.
+/// The compatibility surface of [`workspace_grant_layout`]: same
+/// binds, same refusals (the two names are historical — the layout
+/// function once returned `--dir` prerequisites beside the binds).
 pub fn workspace_grant_binds(
     cfg: &crate::merge::Merged,
     workspace_dest: &str,
     workspace_src: &str,
 ) -> Result<Vec<GrantBind>, Error> {
-    workspace_grant_layout(cfg, workspace_dest, workspace_src).map(|(_, binds)| binds)
+    workspace_grant_layout(cfg, workspace_dest, workspace_src)
 }
 
 /// One bind of a host path into the sandbox, ro or rw, with the sandbox
@@ -3212,6 +3215,7 @@ mod tests {
             must_use_session: false,
             masked: Vec::new(),
             protected: Vec::new(),
+            hygiene_default: false,
             multiplexer: Multiplexer::None,
             display: Display::Off,
         }
@@ -4384,42 +4388,62 @@ mod tests {
             must_use_session: false,
             masked: masked.iter().map(|s| s.to_string()).collect(),
             protected: protected.iter().map(|s| s.to_string()).collect(),
+            hygiene_default: false,
             multiplexer: Multiplexer::None,
             display: Display::Off,
         }
     }
 
     #[test]
-    fn masked_entries_materialize_whether_or_not_they_exist() {
-        // The TOCTOU fix (config.md D37): an absent masked FILE binds
-        // /dev/null — the payload can neither read a pre-existing
-        // secret nor CREATE one where the mask sits. The path under
-        // probe here does not exist at all.
-        let base = grant_tmpdir("materialize");
-        let cfg = grant_merged(&[".env"], &[]);
+    fn masked_entries_are_bound_when_present_skipped_when_absent() {
+        // PR-119 round-2 A: an absent masked entry is SKIPPED, never
+        // materialized — under the rw workspace bind, bwrap's
+        // mountpoint creation lands on the HOST checkout (the
+        // reviewer measured a leftover `.env`), so existence at
+        // launch is the contract and D37 states it. A PRESENT file
+        // is masked with /dev/null: the host content never enters
+        // the sandbox.
+        let base = grant_tmpdir("mask-present-absent");
+        let cfg = grant_merged(&[".env", ".npmrc"], &[]);
+        // Neither exists: no bind at all.
+        let binds = workspace_grant_binds(&cfg, "/ws", &base.to_string_lossy()).unwrap();
+        assert!(
+            binds.is_empty(),
+            "absent entries must be skipped: {binds:?}"
+        );
+        // …and the host tree still has NONE of them.
+        for p in [".env", ".npmrc"] {
+            assert!(
+                !base.join(p).exists(),
+                "{p} was created on the host — the layout must not materialize"
+            );
+        }
+        // A present FILE is masked: /dev/null over the real content.
+        std::fs::write(base.join(".env"), "TOKEN=x\n").unwrap();
         let binds = workspace_grant_binds(&cfg, "/ws", &base.to_string_lossy()).unwrap();
         assert_eq!(binds.len(), 1);
         assert_eq!(binds[0].dest, "/ws/.env");
         assert!(matches!(binds[0].source, GrantSource::Null));
-
-        // An existing FILE is masked just the same: the host content
-        // never enters the sandbox.
-        std::fs::write(base.join(".env"), "TOKEN=x\n").unwrap();
-        let binds = workspace_grant_binds(&cfg, "/ws", &base.to_string_lossy()).unwrap();
-        assert!(matches!(binds[0].source, GrantSource::Null));
+        // Idempotent: the second pass answers identically — nothing
+        // became "present" through the first.
+        let again = workspace_grant_binds(&cfg, "/ws", &base.to_string_lossy()).unwrap();
+        assert_eq!(again, binds);
     }
 
     #[test]
-    fn masked_directory_spellings_materialize_empty() {
+    fn masked_directory_spellings_get_the_tmpfs() {
         // A trailing `/` spells a DIRECTORY (the `.aws/` convention):
-        // the mask is an empty tmpfs, not a /dev/null over a directory
-        // path. An entry WITHOUT the slash still materializes as a dir
-        // when the host path IS one.
+        // a PRESENT directory mask is an empty ro tmpfs, not a
+        // /dev/null over a directory path. An entry WITHOUT the
+        // slash still spells a dir when the host path IS one. An
+        // ABSENT one is skipped (PR-119 round-2 A).
         let base = grant_tmpdir("dir-shape");
-        let cfg = grant_merged(&[".aws/"], &[]);
+        let cfg = grant_merged(&[".aws/", ".kube/"], &[]);
         let binds = workspace_grant_binds(&cfg, "/ws", &base.to_string_lossy()).unwrap();
-        assert!(matches!(binds[0].source, GrantSource::EmptyDir));
-
+        assert!(
+            binds.is_empty(),
+            "absent directory masks must be skipped: {binds:?}"
+        );
         std::fs::create_dir_all(base.join(".kube")).unwrap();
         let cfg = grant_merged(&[".kube"], &[]);
         let binds = workspace_grant_binds(&cfg, "/ws", &base.to_string_lossy()).unwrap();
@@ -4430,16 +4454,21 @@ mod tests {
     fn protected_entries_follow_the_host_when_present() {
         // A protected entry that EXISTS is ro-bound — the ro
         // protection the operator asked for. An ABSENT one is
-        // empty-materialized like a mask, so nothing can appear
-        // mid-session at the protected path either.
+        // SKIPPED, never materialized (PR-119 round-2 A: the
+        // materialization wrote the host repo through the rw bind).
         let base = grant_tmpdir("protected");
-        let cfg = grant_merged(&[], &[".git/config"]);
+        let cfg = grant_merged(&[], &[".git/config", ".mcp.json"]);
         let binds = workspace_grant_binds(&cfg, "/ws", &base.to_string_lossy()).unwrap();
-        assert!(matches!(binds[0].source, GrantSource::Null));
+        assert!(
+            binds.is_empty(),
+            "absent protected entries must be skipped: {binds:?}"
+        );
+        assert!(!base.join(".git").exists(), "no host .git may appear");
 
         std::fs::create_dir_all(base.join(".git")).unwrap();
         std::fs::write(base.join(".git/config"), "[core]\n").unwrap();
         let binds = workspace_grant_binds(&cfg, "/ws", &base.to_string_lossy()).unwrap();
+        assert_eq!(binds.len(), 1);
         match &binds[0].source {
             GrantSource::ExistingReadOnly { src } => {
                 assert!(src.ends_with(".git/config"), "{src}");
@@ -4456,14 +4485,23 @@ mod tests {
         let base = grant_tmpdir("mask-wins");
         std::fs::create_dir_all(base.join(".git")).unwrap();
         std::fs::write(base.join(".git/config"), "[core]\n").unwrap();
+        std::fs::write(base.join(".mcp.json"), "{}\n").unwrap();
         let cfg = grant_merged(&[".git/config"], &[".git/config", ".mcp.json"]);
         let binds = workspace_grant_binds(&cfg, "/ws", &base.to_string_lossy()).unwrap();
         assert_eq!(binds.len(), 2);
+        // The `.git/config` protect at-or-below the mask is dropped
+        // (masked, never protected) and the MASK is emitted LAST
+        // (round-2 C) — after the surviving `.mcp.json` protect.
+        assert_eq!(binds[0].dest, "/ws/.mcp.json");
+        assert!(matches!(
+            binds[0].source,
+            GrantSource::ExistingReadOnly { .. }
+        ));
+        assert_eq!(binds[1].dest, "/ws/.git/config");
         assert!(
-            matches!(binds[0].source, GrantSource::Null),
+            matches!(binds[1].source, GrantSource::Null),
             "mask must win"
         );
-        assert_eq!(binds[1].dest, "/ws/.mcp.json");
     }
 
     /// PR-119 finding 1: a symlink at (or under) a protected path
@@ -4534,31 +4572,67 @@ mod tests {
         assert!(matches!(binds[0].source, GrantSource::EmptyDir));
     }
 
-    /// PR-119 finding 4: the absent parents of a materialized entry
-    /// become namespace-local `--dir` prerequisites, and NOTHING is
-    /// ever created on the host — one run must not litter the
-    /// operator's checkout with `.env`, `.aws/`, `.git/config`, …
+    /// PR-119 round-2 A: NOTHING is created on the host — absent
+    /// entries are skipped outright, so there are no `--dir`s, no
+    /// stub binds and no host writes to leave behind. This is the
+    /// pure-layer half of the reviewer's harness (their run of the
+    /// dry-run argv under bwrap measured `.env` and `.aws/` left in
+    /// the checkout); the argv-level guarantee — no `--dir`, no
+    /// bind whose dest sits below the workspace — is pinned by
+    /// `no_hygiene_argv_touches_absent_host_paths` below, because
+    /// bwrap itself is unavailable in this environment.
     #[test]
-    fn materialization_creates_no_host_paths() {
+    fn absent_entries_create_no_host_paths_and_no_dirs() {
         let base = grant_tmpdir("no-host-writes");
         let cfg = grant_merged(&[".env", ".aws/"], &[".git/config", ".deep/protected/file"]);
-        let (dirs, binds) = workspace_grant_layout(&cfg, "/ws", &base.to_string_lossy()).unwrap();
-        // The dir prerequisites are the absent PARENT chains below
-        // the workspace root, in-sandbox spellings only.
-        let dests: Vec<&str> = dirs.iter().map(|d| d.dest.as_str()).collect();
-        assert_eq!(dests, vec!["/ws/.git", "/ws/.deep", "/ws/.deep/protected"]);
-        // …and the host tree still has NONE of the entries.
-        for p in [".env", ".aws", ".git", ".deep"] {
+        let binds = workspace_grant_layout(&cfg, "/ws", &base.to_string_lossy()).unwrap();
+        assert!(
+            binds.is_empty(),
+            "absent entries must be skipped, not materialized: {binds:?}"
+        );
+        // The host tree has NONE of the entries — not the leaves and
+        // not the parents a `--dir` chain or a stub would create.
+        for p in [".env", ".aws", ".git", ".deep", ".deep/protected"] {
             assert!(
                 !base.join(p).exists(),
-                "{p} was created on the host — materialization must be namespace-local"
+                "{p} was created on the host — the layout must not materialize"
             );
         }
         // A second pass answers identically (idempotent — nothing
-        // became "present" through the first one).
-        let (dirs2, _) = workspace_grant_layout(&cfg, "/ws", &base.to_string_lossy()).unwrap();
-        assert_eq!(dirs2, dirs);
-        let _ = binds;
+        // became "present" through the first).
+        let again = workspace_grant_layout(&cfg, "/ws", &base.to_string_lossy()).unwrap();
+        assert_eq!(again, binds);
+    }
+
+    /// PR-119 round-2 A at the argv layer: a config whose entries are
+    /// ALL absent on the host produces NO hygiene argv at all — no
+    /// `--dir`, no `--ro-bind /dev/null`, no `--tmpfs` below the
+    /// workspace dest. This is what the reviewer verified by RUNNING
+    /// the argv under bwrap and inspecting the host tree; pinning the
+    /// argv shape pins the same guarantee at the emission layer
+    /// (bwrap is unavailable in this sandbox, so the run itself
+    /// cannot be replayed here).
+    #[test]
+    fn no_hygiene_argv_touches_absent_host_paths() {
+        let (repo, mut cfg, p) = shell_repo_defaults();
+        cfg.masked = vec![".env".into(), ".aws/".into()];
+        cfg.protected = vec![".mcp.json".into(), ".git/config".into()];
+        let argv = bwrap_argv(&cfg, &repo, &Payload::Shell, &HostEnv::new(), &p).unwrap();
+        assert!(
+            !argv.iter().any(|a| a == "--dir"),
+            "no --dir may be emitted: {argv:?}"
+        );
+        for needle in [
+            "/synth/repo/.env",
+            "/synth/repo/.aws",
+            "/synth/repo/.mcp.json",
+            "/synth/repo/.git",
+        ] {
+            assert!(
+                !argv.iter().any(|a| a == needle),
+                "absent {needle} must not appear in the argv"
+            );
+        }
     }
 
     #[test]
@@ -4566,20 +4640,66 @@ mod tests {
         // Section 4a-bis: the hygiene binds come AFTER the workspace
         // (rw) bind, so argv order wins over the grant they narrow —
         // a later --ro-bind /dev/null is what makes the mask hold.
-        // PR-119 finding 4: the mask DIRECTORY tmpfs is remounted
-        // read-only (a plain tmpfs is writable), and the `--dir`
-        // prerequisites precede the binds (bwrap mkdirs the dest's
-        // parents inside the namespace, never on the host).
-        let (repo, mut cfg, p) = shell_repo_defaults();
-        cfg.masked = vec![".env".into(), ".aws/".into()];
-        cfg.protected = vec![".mcp.json".into()];
+        // The entries exist on the host here (a REAL tree, the
+        // reviewer's harness shape): the mask DIRECTORY tmpfs is
+        // remounted read-only (a plain tmpfs is writable).
+        let base = grant_tmpdir("argv-order");
+        std::fs::write(base.join(".env"), "TOKEN=x\n").unwrap();
+        std::fs::create_dir_all(base.join(".aws")).unwrap();
+        std::fs::write(base.join(".mcp.json"), "{}\n").unwrap();
+        // The sidecar sits OUTSIDE the repo (the real layout: a
+        // sibling directory), so the state-tree guard does not fire.
+        let sidecar = base.parent().unwrap().join(format!(
+            "{}-sidecar",
+            base.file_name().unwrap().to_string_lossy()
+        ));
+        let repo = Repo {
+            root: base.clone(),
+            sidecar,
+            git_dirs: Vec::new(),
+            worktrees: None,
+        };
+        let mut cfg = Merged {
+            backend: Some("bubblewrap".into()),
+            network: crate::config::Network::Shared,
+            nested_virt: false,
+            mounts: Vec::new(),
+            env: BTreeMap::new(),
+            nix: BTreeMap::new(),
+            git_dirs: Vec::new(),
+            state_dirs: Vec::new(),
+            forward_env: Vec::new(),
+            allow_domains: Vec::new(),
+            connect_ports: Vec::new(),
+            listen_ports: Vec::new(),
+            host_services: Vec::new(),
+            memory: None,
+            scratch_size: None,
+            cpus: None,
+            pids_limit: None,
+            store: None,
+            profile: None,
+            default_agent: None,
+            must_use_session: false,
+            masked: vec![".env".into(), ".aws/".into()],
+            hygiene_default: false,
+            protected: vec![".mcp.json".into()],
+            multiplexer: Multiplexer::None,
+            display: Display::Off,
+        };
+        let p = params();
         let argv = bwrap_argv(&cfg, &repo, &Payload::Shell, &HostEnv::new(), &p).unwrap();
-        let repo_bind = pos(&argv, "/synth/repo");
-        let mask = pos(&argv, "/synth/repo/.env");
-        let dir_mask = pos(&argv, "/synth/repo/.aws");
-        let protect = pos(&argv, "/synth/repo/.mcp.json");
+        let root = base.to_string_lossy().into_owned();
+        let repo_bind = pos(&argv, &root);
+        let mask = pos(&argv, &format!("{root}/.env"));
+        let dir_mask = pos(&argv, &format!("{root}/.aws"));
+        let protect = pos(&argv, &format!("{root}/.mcp.json"));
         assert!(repo_bind < mask, "the mask must follow the workspace bind");
         assert!(repo_bind < protect, "the protection must follow it too");
+        // PR-119 round-2 C: every PROTECT precedes every MASK — argv
+        // order is the enforcement of mask-wins in both directions.
+        assert!(protect < mask, "protects come first, masks last: {argv:?}");
+        assert!(protect < dir_mask);
         // The mask is a /dev/null ro-bind, not a bind of host content.
         assert_eq!(argv[mask - 1], "/dev/null");
         assert_eq!(argv[mask - 2], "--ro-bind");
@@ -4588,39 +4708,144 @@ mod tests {
         // … followed by a --remount-ro of the SAME dest (PR-119
         // finding 4: the tmpfs starts writable).
         assert_eq!(argv[dir_mask + 1], "--remount-ro");
-        assert_eq!(argv[dir_mask + 2], "/synth/repo/.aws");
-        // The `.mcp.json` protect is a /dev/null bind here: it does
-        // not exist under the synthetic repo, and materialization is
-        // the absent-protected rule.
-        assert_eq!(argv[protect - 1], "/dev/null");
+        assert_eq!(argv[dir_mask + 2], format!("{root}/.aws"));
+        // The protect ro-binds the REAL host file: --ro-bind SRC DEST.
+        // SRC and DEST are the same string here (path identity), so
+        // `pos` finds the SRC first — assert the PAIR, not offsets.
+        let pair = argv
+            .windows(3)
+            .find(|w| w[0] == "--ro-bind" && w[2] == format!("{root}/.mcp.json"))
+            .expect("the protect must be a ro-bind of the real file");
+        assert_eq!(pair[1], format!("{root}/.mcp.json"));
+        let _ = &mut cfg;
     }
 
-    /// PR-119 finding 3: the `.git`-is-a-FILE shape of a linked
-    /// worktree or submodule must not abort the hygiene section —
-    /// the `.git/config` (and `.git/hooks`) protect entries resolve
-    /// against the real gitdir, not against the `.git` file, and the
-    /// synthetic repo here carries `.git` as a directory (the
-    /// plain-repository shape). The argv-level guarantee the test
-    /// pins is the one bwrap needs: no dest below the workspace may
-    //  require a parent that is a FILE on the host.
+    /// PR-119 round-2 B: a linked worktree's `.git` is a FILE — the
+    /// reviewer reproduced the abort ("Can't mkdir parents for
+    /// .../wt/.git/config: Not a directory") with a REAL `git
+    /// worktree add`, because round 1's test never created a `.git`
+    /// file at all. The layout must SKIP the `.git/config` protect
+    /// (its parent chain is not directories — absent, per the
+    /// round-2 A rule) and must not emit any `--dir` for it, so the
+    /// run proceeds instead of aborting. This test creates the REAL
+    /// worktree shape with `git worktree add`.
     #[test]
-    fn a_dotgit_file_worktree_materializes_its_protect_entries() {
-        let (repo, mut cfg, p) = shell_repo_defaults();
-        cfg.protected = vec![".git/config".into()];
-        // The synthetic repo root does not exist on the host at all
-        // (bwrap_argv is pure), so this exercises the pure half: the
-        // layout comes out as a materialized /dev/null bind with a
-        // `--dir` prerequisite for the absent `.git` parent — the
-        // shape bwrap needs whether the REAL `.git` is a file or a
-        // directory, because the `--dir` is namespace-local and the
-        // bind lands inside the workspace bind either way.
-        let argv = bwrap_argv(&cfg, &repo, &Payload::Shell, &HostEnv::new(), &p).unwrap();
-        let dir_at = pos(&argv, "/synth/repo/.git");
-        assert_eq!(argv[dir_at - 1], "--dir");
-        let protect = pos(&argv, "/synth/repo/.git/config");
-        assert_eq!(argv[protect - 1], "/dev/null");
-        assert_eq!(argv[protect - 2], "--ro-bind");
-        assert!(dir_at < protect, "the --dir prerequisite precedes the bind");
+    fn a_real_git_worktree_skips_its_dotgit_file_entries() {
+        let base = grant_tmpdir("worktree");
+        let main = base.join("main");
+        std::fs::create_dir_all(&main).unwrap();
+        let out = std::process::Command::new("git")
+            .arg("init")
+            .arg("-q")
+            .arg(&main)
+            .output()
+            .expect("git init");
+        assert!(out.status.success(), "git init failed: {out:?}");
+        // A commit to make `git worktree add` accept a branch.
+        let git = |args: &[&str]| {
+            let out = std::process::Command::new("git")
+                .args(["-C", &main.to_string_lossy()])
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "git {args:?} failed: {out:?}");
+        };
+        std::fs::write(main.join("README"), "x\n").unwrap();
+        git(&["add", "."]);
+        git(&[
+            "-c",
+            "user.email=t@t",
+            "-c",
+            "user.name=t",
+            "commit",
+            "-m",
+            "x",
+        ]);
+        let wt = base.join("wt");
+        let out = std::process::Command::new("git")
+            .args([
+                "-C",
+                &main.to_string_lossy(),
+                "worktree",
+                "add",
+                "-b",
+                "wt-branch",
+            ])
+            .arg(&wt)
+            .output()
+            .expect("git worktree add");
+        assert!(out.status.success(), "git worktree add failed: {out:?}");
+        assert!(
+            wt.join(".git").is_file(),
+            "the worktree's .git must be a FILE — otherwise this test does not reproduce the reviewer's shape"
+        );
+        // The default protected entry under a worktree's `.git` file:
+        // skipped, not materialized, no `--dir`, no abort.
+        let cfg = grant_merged(&[], &[".git/config", ".git/hooks"]);
+        let binds = workspace_grant_binds(&cfg, "/ws", &wt.to_string_lossy()).unwrap();
+        assert!(
+            binds.is_empty(),
+            "below-`.git`-FILE entries must be skipped, not bound: {binds:?}"
+        );
+        // And the argv builder does not abort on the same repo shape.
+        let repo = Repo {
+            root: wt.clone(),
+            sidecar: base.join("wt.mysbx"),
+            git_dirs: Vec::new(),
+            worktrees: None,
+        };
+        let argv = bwrap_argv(&cfg, &repo, &Payload::Shell, &HostEnv::new(), &params()).unwrap();
+        assert!(
+            !argv.iter().any(|a| a == "--dir"),
+            "no --dir may be emitted for the .git file chain: {argv:?}"
+        );
+        assert!(
+            !argv
+                .iter()
+                .any(|a| a.ends_with(".git/config") || a.ends_with(".git/hooks")),
+            "no bind below the .git FILE: {argv:?}"
+        );
+        // The worktree's tree is unchanged — nothing was created.
+        assert!(wt.join(".git").is_file());
+        assert!(!wt.join(".git").exists() || wt.join(".git").is_file());
+    }
+
+    /// PR-119 round-2 C: a protect ABOVE a mask must not re-expose
+    /// the masked entry through its ro-bind of the containing
+    /// directory — the reviewer printed `SECRET=hunter2` through
+    /// the gap. The masks are emitted AFTER every protect, so the
+    /// mask's /dev/null lands ON TOP of the protect's ro-bind.
+    #[test]
+    fn a_protect_above_a_mask_does_not_unmask_it() {
+        let base = grant_tmpdir("protect-above");
+        // The reviewer's shape: a secret INSIDE a protected dir.
+        std::fs::create_dir_all(base.join(".devcontainer")).unwrap();
+        std::fs::write(base.join(".devcontainer/.env"), "SECRET=hunter2\n").unwrap();
+        let cfg = grant_merged(&[".devcontainer/.env"], &[".devcontainer"]);
+        let binds = workspace_grant_binds(&cfg, "/ws", &base.to_string_lossy()).unwrap();
+        // The protect first (the dir, ro) …
+        assert_eq!(binds[0].dest, "/ws/.devcontainer");
+        assert!(matches!(
+            binds[0].source,
+            GrantSource::ExistingReadOnly { .. }
+        ));
+        // … the mask LAST (the file, /dev/null) — argv order makes
+        // the mask win at the subpath.
+        assert_eq!(binds[1].dest, "/ws/.devcontainer/.env");
+        assert!(matches!(binds[1].source, GrantSource::Null));
+        // The same holds for the .git/hooks shape the review named:
+        // a masked file inside a protected directory.
+        std::fs::create_dir_all(base.join(".git/hooks")).unwrap();
+        std::fs::write(base.join(".git/hooks/pre-commit"), "#!/bin/sh\n").unwrap();
+        let cfg = grant_merged(&[".git/hooks/pre-commit"], &[".git/hooks"]);
+        let binds = workspace_grant_binds(&cfg, "/ws", &base.to_string_lossy()).unwrap();
+        assert_eq!(binds[0].dest, "/ws/.git/hooks");
+        assert!(matches!(
+            binds[0].source,
+            GrantSource::ExistingReadOnly { .. }
+        ));
+        assert_eq!(binds[1].dest, "/ws/.git/hooks/pre-commit");
+        assert!(matches!(binds[1].source, GrantSource::Null));
     }
 
     #[test]

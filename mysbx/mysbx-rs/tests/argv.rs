@@ -82,6 +82,7 @@ fn base(network: bool) -> Merged {
         must_use_session: false,
         masked: Vec::new(),
         protected: Vec::new(),
+        hygiene_default: false,
         multiplexer: Multiplexer::None,
         display: Display::Off,
     }
@@ -506,9 +507,10 @@ fn golden_grant_hygiene() {
     // config.md D37: the masked/protected binds sit right after the
     // workspace bind (4a-bis), the per-row deny-paths vetoes right
     // after their mount (5b) — argv order is the enforcement. The
-    // entries here do not exist on the host, so every one of them
-    // is MATERIALZED: /dev/null for the file spellings, an empty
-    // tmpfs for the directory spelling.
+    // synthetic entries here do not exist on the host, so — PR-119
+    // round-2 A — every one of them is SKIPPED: absent entries are
+    // never materialized (the stubs wrote the host checkout); only
+    // the deny-paths veto of the mount row remains.
     let mut cfg = base(true);
     cfg.masked = vec![".env".into(), ".aws/".into()];
     cfg.protected = vec![".mcp.json".into()];
@@ -1381,6 +1383,7 @@ fn golden_both_layers_contribute_mounts() {
         must_use_session: false,
         masked: Vec::new(),
         protected: Vec::new(),
+        hygiene_default: false,
         multiplexer: Multiplexer::None,
         display: Display::Off,
     };
@@ -1779,6 +1782,7 @@ fn mount_order_is_preserved() {
         must_use_session: false,
         masked: Vec::new(),
         protected: Vec::new(),
+        hygiene_default: false,
         multiplexer: Multiplexer::None,
         display: Display::Off,
     };
@@ -4360,6 +4364,7 @@ fn podman_base(network: bool) -> Merged {
         must_use_session: false,
         masked: Vec::new(),
         protected: Vec::new(),
+        hygiene_default: false,
         multiplexer: Multiplexer::None,
         display: Display::Off,
     }
@@ -4842,7 +4847,9 @@ fn podman_golden_grant_hygiene() {
     // The podman spelling of D37: `--mount type=bind` of /dev/null
     // (or an empty tmpfs for a directory entry) after the workspace
     // bind, and a per-row veto after its mount — computed by the
-    // same helper as bwrap's, so the two argvs cannot drift.
+    // same helper as bwrap's, so the two argvs cannot drift. The
+    // synthetic entries do not exist on the host, so they are
+    // SKIPPED (PR-119 round-2 A): only the deny-paths veto remains.
     let mut cfg = podman_base(true);
     cfg.masked = vec![".env".into(), ".aws/".into()];
     cfg.protected = vec![".mcp.json".into()];
@@ -5087,6 +5094,7 @@ fn podman_mount_order_is_preserved() {
         must_use_session: false,
         masked: Vec::new(),
         protected: Vec::new(),
+        hygiene_default: false,
         multiplexer: Multiplexer::None,
         display: Display::Off,
     };
@@ -6307,6 +6315,7 @@ fn nono_base(network: bool) -> Merged {
         must_use_session: false,
         masked: Vec::new(),
         protected: Vec::new(),
+        hygiene_default: false,
         multiplexer: Multiplexer::None,
         display: Display::Off,
     }

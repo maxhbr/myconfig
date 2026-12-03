@@ -406,8 +406,11 @@ pub fn lines(r: &Report<'_>) -> Vec<String> {
     // PATHS, so a trailing-`/` spelling difference never lets a
     // protect slip past a mask (PR-119 finding 6).
     if !r.merged.masked.is_empty() {
+        // Existence at launch is the contract (PR-119 round-2 A): an
+        // absent entry is skipped, never materialized — under the rw
+        // workspace bind the stub would land on the host checkout.
         p(format!(
-            "masked:         {} (bound to /dev/null or an empty ro dir, materialized at launch — D37)",
+            "masked:         {} (present entries bound to /dev/null or an empty ro dir; absent ones skipped — D37)",
             r.merged.masked.join(", ")
         ));
     }
@@ -432,9 +435,37 @@ pub fn lines(r: &Report<'_>) -> Vec<String> {
             })
             .collect();
         if !protected_only.is_empty() {
+            // PR-119 round-2 C: a protect ABOVE a mask is still
+            // emitted (first), with the masked subpath carved out by
+            // the mask's later bind — the line says so, so the report
+            // cannot read as if the whole directory were opaque.
+            let carved: Vec<String> = protected_only
+                .iter()
+                .filter_map(|e| {
+                    let dir = std::path::Path::new(e.trim_end_matches('/'));
+                    let below: Vec<&str> = r
+                        .merged
+                        .masked
+                        .iter()
+                        .filter(|m| std::path::Path::new(m.trim_end_matches('/')).starts_with(dir))
+                        .map(|m| m.trim_end_matches('/'))
+                        .collect();
+                    (!below.is_empty()).then(|| format!("{e} (masked below: {})", below.join(", ")))
+                })
+                .collect();
+            let shown: Vec<String> = protected_only
+                .iter()
+                .map(|e| {
+                    carved
+                        .iter()
+                        .find(|c| c.starts_with(e))
+                        .cloned()
+                        .unwrap_or_else(|| e.to_string())
+                })
+                .collect();
             p(format!(
-                "protected:      {} (bound ro when present, empty-materialized when absent — D37)",
-                protected_only.join(", ")
+                "protected:      {} (present entries bound ro, absent ones skipped — D37)",
+                shown.join(", ")
             ));
         }
     }
@@ -1054,6 +1085,7 @@ mod tests {
             must_use_session: false,
             masked: Vec::new(),
             protected: Vec::new(),
+            hygiene_default: false,
             multiplexer: Multiplexer::None,
             display: Display::Off,
         };
