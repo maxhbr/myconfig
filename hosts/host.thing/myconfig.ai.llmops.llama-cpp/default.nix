@@ -22,6 +22,7 @@ let
   # amdModels below to re-enable.
   mimoV2_6_flash = import ./MiMo-V2.6-Flash.nix { inherit modelsPullDir; };
   qwen3_6_35B-A3B = import ./Qwen3.6-35B-A3B.nix { inherit modelsPullDir; };
+  qwen4_35B-A3B = import ./Qwen4-35B-A3B.nix { inherit modelsPullDir; };
   qwen3_6_35B-A3B-multiGpu = qwen3_6_35B-A3B.multiGpuModels;
   qwen3_8_27B-multiGpu = qwen3_8_27B.multiGpuModels;
   hy3-multiGpu = hy3.multiGpuModels;
@@ -66,6 +67,7 @@ let
     sidekickModel
   ]
   ++ withGroup "MoE" qwen3_6_35B-A3B.rtxModels
+  ++ withGroup "MoE" qwen4_35B-A3B.rtxModels
   ++ gemma4.rtxModels
   ++ agentsA1.rtxModels
   ++ withGroup "MoE" nex_n25_mini.rtxModels
@@ -96,6 +98,7 @@ let
       }
     ]
     ++ withGroup "MoE" qwen3_6_35B-A3B.amdModels
+    ++ withGroup "MoE" qwen4_35B-A3B.amdModels
     ++ withGroup "MoE" ornith.amdModels
     ++ gemma4.amdModels
     ++ minimaxM2_7.amdModels
@@ -343,6 +346,7 @@ in
               ++ qwen3_6_35B-A3B-multiGpu
               ++ hy3-multiGpu
               ++ qwen3_8_27B.candidateModels
+              ++ qwen4_35B-A3B.amdModels
               ++ qwen38_flash_next.amdModels
               ++ nex_n25_mini.amdModels
               ++ nanbeige4_3_33B.amdModels
