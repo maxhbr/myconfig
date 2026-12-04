@@ -18,9 +18,11 @@ builds:
 The overlay pins ALL upstream llama.cpp backends (base, `-vulkan`,
 `-rocm` — they are plain `.override`s of `pkgs.llama-cpp`, so a single
 `overrideAttrs` on the base repins the whole family; the
-`myconfig.ai.llmops.llama-cpp.backendVersions` assertion enforces the sync)
-to the #32704 merge commit
-(`690b87d88151dbd775bb6eff5581663688785928`). This also moves the rtx INI
+`myconfig.ai.llmops.llama-cpp.backendVersions` assertion enforces the sync).
+Introduced at the #32704 merge commit
+(`690b87d88151dbd775bb6eff5581663688785928`), since moved to tag v1.1.1
+(`1579b02545274244eb159d204218d8dfab37baf0`) on the nixos-unstable
+expression. This also moves the rtx INI
 router binary and every `llama-server_<Device>_<Name>` wrapper to the
 pinned build — that is intended and required for the Inkling entries to be
 router-eligible.
@@ -54,7 +56,8 @@ to the older nixpkgs-1.0.0-based pin this overlay replaces.
 
 A pinned-nixpkgs llama.cpp release built from a commit at or past
 `690b87d88151dbd775bb6eff5581663688785928` (i.e. containing both #32694
-and #32704). Verify with:
+and #32704) — equivalently, any llama-cpp >= v1.1.0, since v1.1.0 is
+built past both merges. Verify with:
 
     nix eval --raw .#nixosConfigurations.test-thing.config.myconfig.ai.llmops.llama-cpp.backendVersions.base.srcTag
 
