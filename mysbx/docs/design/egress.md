@@ -281,11 +281,18 @@ the fix's edit surfaces (`allow-domains`/`connect-ports`,
 itself. The hint is a shared constant (one function, consumed by
 the broker's deny ANSWER body and the diagnose report's
 `guidance:` line), so the payload's live refusal and the operator's
-later report cannot drift. It is data, never a dialog: no approval
+later report cannot drift — and since bd myconfig-urlf the sentence
+OPENS with a single named marker (`diagnose::DENY_MARKER`) that the
+report extracts BY, so rewording it cannot break the pair either.
+`diagnose egress` renders one `guidance:` line PER DENIAL (the hint
+names its own target — a multi-denial run shows every refused
+target, not just the first). It is data, never a dialog: no approval
 prompt exists in the channel (the non-interactive doctrine), and the
 operator accepts a widening by editing the sidecar between runs —
 `mysbx watch egress` (cli.md D33) is the tail of these same lines,
-live.
+live, enumerated through the SAME `diagnose::sources` helper the
+summarizing verb reads (bd myconfig-urlf: the two verbs' source
+equivalence is compiler-enforced, not prose).
 
 ### E5: Fail closed, and what a dry run can audit
 

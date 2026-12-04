@@ -1151,7 +1151,11 @@ Landlock-fenced, E1/E10). The same sentence rides the log's `deny`
 `why` ([egress.md](./egress.md) E4's `why` vocabulary), and
 `mysbx diagnose egress` renders it as the run's `guidance:` line
 — one vocabulary, extracted verbatim, never re-worded, so the
-live answer and the report cannot drift. The response is data,
+live answer and the report cannot drift (since bd
+myconfig-urlf: one line PER DENIAL — the hint names its own
+target — and the marker that pairs the answer body with the
+extraction is a single named constant, `diagnose::DENY_MARKER`).
+The response is data,
 never a dialog (the non-interactive doctrine): no approval prompt
 lives in the channel, and the operator's edit is a separate act
 between runs.
@@ -1217,6 +1221,19 @@ to leak one descriptor and pin its deleted inode), and a poll that
 finds a different identity on disk — a later run REUSING the swept
 pid's directory — re-opens and re-tails the new file instead of
 staying silent on the old inode.
+
+**urlf amendments (bd myconfig-urlf).** The source enumeration
+moved into `diagnose::sources`, shared with the summarizing
+verb's `read_logs` — the "the same sources `diagnose egress`
+reads" claim of this record is now a compiler-checked fact, not
+prose. The teaching marker is one named constant
+(`diagnose::DENY_MARKER`): the broker's deny answer body is BUILT
+from it and the report's guidance extraction SEARCHES for it, so a
+rewording can no longer break the pair. And the report renders one
+`guidance:` line PER DENIAL — the hint names its own target, so a
+multi-denial run no longer hides its second and later targets
+behind `--verbose`.
+
 ### D34: `mysbx check` — the merged-config printout and the static invariants (bd myconfig-nj1s)
 
 `mysbx check` is the pure verb of the transparency workstream

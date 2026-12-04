@@ -11,6 +11,11 @@ use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 
+/// The teaching marker, imported from the lib (bd myconfig-urlf): the
+/// binary under test BUILDS its deny answers from it, so these
+/// assertions search for the same constant — a rewording moves both.
+use mysbx::diagnose::DENY_MARKER;
+
 fn broker() -> Command {
     Command::new(env!("CARGO_BIN_EXE_mysbx-egress-broker"))
 }
@@ -948,7 +953,7 @@ fn a_denied_connect_is_answered_with_the_teaching_line_not_a_silent_close() {
     // The log's `deny` `why` carries the same hint, so the report
     // re-renders exactly what the payload saw.
     assert!(
-        log.contains("mysbx: egress denied: example.com:443"),
+        log.contains(&format!("{DENY_MARKER}example.com:443")),
         "the deny why carries the teaching hint: {log}"
     );
 }
@@ -991,7 +996,7 @@ fn the_teaching_hint_names_the_target_of_the_lane_that_refused() {
         "the row denial names the refused target: {answer}"
     );
     assert!(
-        log.contains(&format!("mysbx: egress denied: my-mcp:{wrong}")),
+        log.contains(&format!("{DENY_MARKER}my-mcp:{wrong}")),
         "the row deny why carries the hint: {log}"
     );
     // (2) No lane at all: the plain phase-B broker's CONNECT refusal
@@ -1019,7 +1024,7 @@ fn the_teaching_hint_names_the_target_of_the_lane_that_refused() {
         "the no-lane denial teaches too: {answer}"
     );
     assert!(
-        log.contains("mysbx: egress denied: github.com:443"),
+        log.contains(&format!("{DENY_MARKER}github.com:443")),
         "the no-lane deny why carries the hint: {log}"
     );
 }

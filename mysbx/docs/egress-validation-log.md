@@ -1135,3 +1135,124 @@ wrote.
   brokered backend (bubblewrap, nono, podman-gvisor, krun,
   microvm-qemu, microvm-ch); `podman-krun` has no broker lane by
   design.
+
+## 2026-12-04, mysbx-nested sandbox (kernel 6.12.120) — the per-denial guidance and the marker, a true brokered-run transcript (bd myconfig-urlf)
+
+Provenance: this entry REPLACES the 2026-12-03 entry's status as the
+teaching-denial evidence for AC6 — the whpt entry drove the broker
+directly with a Python CONNECT client against a debug build, while
+this one is a REAL `mysbx run --result --` brokered bubblewrap run:
+the launcher's own pins, the bwrap 0.13.1 backend, the in-sandbox
+relay, the Landlock-fenced per-run broker (ABI 6 verified on this
+kernel), and payloads that are real proxy-aware clients. The build
+under test is the crate at the myconfig-urlf implementation tip
+(`cargo build`, the three binaries of `src/bin/`); the "upstream" of
+the model lane is a stand-in loopback listener on the pinned port
+(127.0.0.1:4000) — the CONNECT lane dialed REAL public upstreams
+(github.com at 140.82.121.4), the thing the profile's lane exists
+for. The scratch repo's sidecar:
+
+```toml
+backend = "bubblewrap"
+network = "proxy-only"
+allow-domains = ["github.com"]
+connect-ports = [443, 80]
+```
+
+### §1 a denied CONNECT is answered by the broker, live — PASS
+
+The payload (curl, driven by the injected `HTTPS_PROXY`) asked for
+`example.com:443` and received:
+
+```
+* Establishing HTTP proxy tunnel to example.com:443
+> CONNECT example.com:443 HTTP/1.1
+< HTTP/1.1 403 Forbidden
+< Content-Type: text/plain
+< Content-Length: 271
+< Connection: close
+* CONNECT tunnel failed, response 403
+```
+
+`Content-Length: 271` is the teaching line (the §1 body of the
+2026-12-03 entry, byte-for-byte: the same `DENY_MARKER` sentence),
+served by the broker's deny path through the relay — the payload's
+own client read it.
+
+### §2 the lane admits and tunnels the table's target to a real upstream — PASS
+
+`https://github.com/` through the same run answered `HTTP 200` over
+a TLS exchange with the real host; the decision log carries the
+designed pair:
+
+```
+{"ts":1796381411,"pid":5161,"event":"allow","why":"pid 5165 uid 0 CONNECT github.com:443"}
+{"ts":1796381411,"pid":5161,"event":"tunnel","why":"pid 5165 uid 0 CONNECT github.com:443 -> 140.82.121.4:443"}
+```
+
+(The fetch used `curl -k`: this sandbox binds no CA bundle under
+`proxy-only`, so the exchange was real but unverified — a property
+of the environment, not of the lane.)
+
+### §3 TWO denials render TWO guidance lines — PASS (the urlf fix)
+
+A single run denied `example.com:443` and `www.wikipedia.org:443`
+and admitted `github.com:443`. `mysbx diagnose egress`:
+
+```
+run 5161  (/tmp/urlf-live/repo.mysbx/egress/log.jsonl)
+  channel:      /tmp/urlf-live/run/mysbx-egress/5158/litellm.sock -> 127.0.0.1:4000, confined by Landlock to the ports named by the CONNECT table: 80, 443
+  decisions:    5 (1 admissions, 2 denials, 0 unreachable, 0 io, 0 fatal)
+  guidance:     mysbx: egress denied: example.com:443 is not in the broker's CONNECT lane. The operator allows a target with the `allow-domains`/`connect-ports` or `[[host-services]]` keys of the sidecar config.toml (`mysbx edit`), and `mysbx diagnose egress` reads past decisions back.
+  guidance:     mysbx: egress denied: www.wikipedia.org:443 is not in the broker's CONNECT lane. The operator allows a target with the `allow-domains`/`connect-ports` or `[[host-services]]` keys of the sidecar config.toml (`mysbx edit`), and `mysbx diagnose egress` reads past decisions back.
+```
+
+One `guidance:` line PER DENIAL, each naming its own target — the
+report a multi-denial run deserves, where the pre-urlf code printed
+only the first (the second hid behind `--verbose`). Note the run is
+reconstructed from the durable `log.jsonl` (its directory was swept
+by the next run — E7's consolidation, exercised live), so the
+guidance extraction held through the consolidation path as well.
+
+### §4 `mysbx watch egress` tails the live run, and the dedupe holds — PASS
+
+A watcher started before the runs printed the decisions as the
+broker appended them — and when the sweep consolidated the swept
+run's lines into `log.jsonl`, the watcher ANNOUNCED the durable
+source and printed each line once, never twice:
+
+```
+## watching /tmp/urlf-live/repo.mysbx/egress/5158/decisions.jsonl
+1796381410 5161 listen  /tmp/urlf-live/run/mysbx-egress/5158/litellm.sock -> 127.0.0.1:4000, confined by Landlock to the ports named by the CONNECT table: 80, 443
+1796381410 5161 deny  pid 5165 uid 0 -> example.com:443: … mysbx: egress denied: example.com:443 is not in the broker's CONNECT lane. …
+1796381411 5161 deny  pid 5165 uid 0 -> www.wikipedia.org:443: … mysbx: egress denied: www.wikipedia.org:443 is not in the broker's CONNECT lane. …
+1796381411 5161 allow  pid 5165 uid 0 CONNECT github.com:443
+1796381411 5161 tunnel  pid 5165 uid 0 CONNECT github.com:443 -> 140.82.121.4:443
+## watching /tmp/urlf-live/repo.mysbx/egress/5215/decisions.jsonl
+1796381412 5217 listen  …
+1796381412 5217 deny  pid 5220 uid 0 -> example.com:443: …
+## watching /tmp/urlf-live/repo.mysbx/egress/log.jsonl
+```
+
+No line after the last `## watching` line: the consolidation
+re-fed exactly the five lines the watcher had already printed from
+the live source, and the dedupe (PR-119 finding 13, bd
+myconfig-z5we/mb1p) held on a real sweep, not just the test
+fixture's append.
+
+### Notes
+
+- The watch and diagnose halves read the SAME source set through the
+  shared `diagnose::sources` helper introduced by this bead — the
+  transcript above is the two verbs agreeing on one real sidecar.
+- The teaching marker is one named constant (`diagnose::DENY_MARKER`)
+  shared by the broker's answer body and the report's extraction;
+  the unit test `rewording_the_marker_cannot_break_extraction` pins
+  that coupling.
+- Environment limits, recorded honestly: the model-lane upstream was
+  a stand-in listener (no LiteLLM on this sandbox), the TLS exchange
+  was unverified (no CA bundle under `proxy-only`), and the sandbox
+  runs as uid 0 in a nested mysbx VM — none of the three touches the
+  deny path, the lane's admission, or the reader verbs under test.
+- Backends: the broker is shared, so the transcript holds for every
+  brokered backend; `podman-krun` has no broker lane by design.
