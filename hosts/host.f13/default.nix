@@ -149,6 +149,11 @@ in
         {
           home.packages =
             let
+              # Central gui-terminal choice for every gui-* wrapper on this
+              # host (see lib/gui-terminal.nix).
+              guiTerminal = import ../../lib/gui-terminal.nix { inherit lib pkgs; };
+              selectedTerminal = config.myconfig.desktop.guiTerminal;
+
               mkTmuxSession =
                 host: useWg: ports:
                 let
@@ -183,64 +188,33 @@ in
                     sleep 5
                   done
                 '';
-              # wezterm runs --hold via `wezterm start --hold`-style config
-              # lookup: no flag exists on the CLI, so the wrapper exports the
-              # title through the same mechanism as alacritty and relies on
-              # exit_behavior being CloseOnCleanExit (the default).
-              mkTerminalSession =
-                terminal: host: useWg: ports:
+              # Single GUI wrapper per host/variant: `gui-et-<host>[-wg0]`
+              # spawns the terminal chosen centrally via
+              # myconfig.desktop.guiTerminal (lib/gui-terminal.nix).
+              mkGuiTmuxSession =
+                host: useWg: ports:
                 let
                   suffix = if useWg then "-wg0" else "";
                   name = "${host}-tmux-session";
                   tmuxSessionScript = lib.getExe (mkTmuxSession host useWg ports);
+                  terminalArgs = lib.escapeShellArgs (guiTerminal {
+                    terminal = selectedTerminal;
+                    name = "et-${host}${suffix}";
+                    command = tmuxSessionScript;
+                  });
                 in
-                pkgs.writeShellScriptBin "${terminal}-et-${host}${suffix}" ''
+                pkgs.writeShellScriptBin "gui-et-${host}${suffix}" ''
                   set -euo pipefail
                   set -x
                   # the new terminal window is its own terminal, not a tmux
                   # pane — drop the inherited tmux markers so the et script
                   # does not refuse to run and tools inside see the truth
                   unset TMUX TMUX_P
-                  # alacritty --hold keeps the window open after the session
-                  # ends, so the last output (connection errors, exit status)
-                  # stays readable instead of vanishing with the window.
-                  # wezterm has no CLI equivalent; its default
-                  # exit_behavior ("CloseOnCleanExit") already keeps failed
-                  # sessions open.
-                  if [[ "${terminal}" == "alacritty" ]]; then
-                    exec alacritty -v \
-                            --hold \
-                            --title "${name}" \
-                            --class "Alacritty:${name}" \
-                            --command "${tmuxSessionScript}" "$@"
-                  elif [[ "${terminal}" == "wezterm" ]]; then
-                    exec wezterm start \
-                            --always-new-process \
-                            --class "wezterm-et-${host}${suffix}" \
-                            -- "${tmuxSessionScript}" "$@"
-                  else
-                    echo "unknown terminal: ${terminal}" >&2
-                    exit 1
-                  fi
+                  exec ${terminalArgs} "$@"
                 '';
-              mkAlacrittyTmuxSession =
-                host: useWg: ports:
-                mkTerminalSession "alacritty" host useWg ports;
-              mkWeztermTmuxSession =
-                host: useWg: ports:
-                mkTerminalSession "wezterm" host useWg ports;
-              # Alias so the launcher entry is terminal-agnostic for now; one
-              # of the two variants can be dropped later.
-              mkGuiTmuxSession =
-                host: useWg: ports:
-                pkgs.writeShellScriptBin "gui-et-${host}${if useWg then "-wg0" else ""}" ''
-                  set -euo pipefail
-                  exec wezterm-et-${host}${if useWg then "-wg0" else ""} "$@"
-                '';
-              mkAlacrittySshSession =
+              mkGuiSshSession =
                 host:
                 let
-                  scriptName = "alacritty-ssh-${host}-wg0";
                   name = "${host}-ssh";
                   hostAddr = myconfig.metadatalib.getWgIp host;
                   sshScript = pkgs.writeShellScriptBin "ssh-to-${host}-wg0" ''
@@ -250,31 +224,32 @@ in
                       sleep 5
                     done
                   '';
+                  terminalArgs = lib.escapeShellArgs (guiTerminal {
+                    terminal = selectedTerminal;
+                    name = "gui-ssh-${host}-wg0";
+                    command = lib.getExe sshScript;
+                  });
                 in
-                pkgs.writeShellScriptBin scriptName ''
+                pkgs.writeShellScriptBin "gui-ssh-${host}-wg0" ''
                   set -euo pipefail
                   unset TMUX TMUX_P
-                  exec alacritty -v \
-                          --hold \
-                          --title "${name}" \
-                          --class "Alacritty:${name}" \
-                          --command "${lib.getExe sshScript}" "$@"
+                  exec ${terminalArgs} "$@"
                 '';
             in
             [
-              (mkAlacrittyTmuxSession "p14" false [
+              (mkGuiTmuxSession "p14" false [
               ])
-              (mkAlacrittyTmuxSession "p14" true [
+              (mkGuiTmuxSession "p14" true [
               ])
-              (mkAlacrittyTmuxSession "nuc" false [
+              (mkGuiTmuxSession "nuc" false [
                 # 8123
                 # 8124
               ])
-              (mkAlacrittyTmuxSession "nuc" true [
+              (mkGuiTmuxSession "nuc" true [
                 # 8123
                 # 8124
               ])
-              (mkAlacrittyTmuxSession "thing" false [
+              (mkGuiTmuxSession "thing" false [
                 # 5678
                 # 5901
                 # 8080
@@ -286,7 +261,7 @@ in
                 # 33656
                 # 33657
               ])
-              (mkAlacrittyTmuxSession "thing" true [
+              (mkGuiTmuxSession "thing" true [
                 # 5678 # n8n
                 # 5901
                 # 8080
@@ -298,40 +273,15 @@ in
                 # 33656
                 # 33657
               ])
-              (mkAlacrittyTmuxSession "workstation" false [ ])
-              (mkAlacrittyTmuxSession "workstation" true [ ])
+              (mkGuiTmuxSession "workstation" false [ ])
+              (mkGuiTmuxSession "workstation" true [ ])
 
               # SSH-only (wg0, no tmux/et)
-              (mkAlacrittySshSession "p14")
-              (mkAlacrittySshSession "nuc")
-              (mkAlacrittySshSession "thing")
-              (mkAlacrittySshSession "workstation")
-            ]
-            ++ (
-              let
-                hosts' = [
-                  "p14"
-                  "nuc"
-                  "thing"
-                  "workstation"
-                ];
-                variants = [
-                  {
-                    useWg = false;
-                  }
-                  {
-                    useWg = true;
-                  }
-                ];
-              in
-              builtins.concatMap (
-                host:
-                builtins.concatMap (v: [
-                  (mkWeztermTmuxSession host v.useWg [ ])
-                  (mkGuiTmuxSession host v.useWg [ ])
-                ]) variants
-              ) hosts'
-            );
+              (mkGuiSshSession "p14")
+              (mkGuiSshSession "nuc")
+              (mkGuiSshSession "thing")
+              (mkGuiSshSession "workstation")
+            ];
         }
       ];
       myconfig.desktop.wayland.launcherCommands =

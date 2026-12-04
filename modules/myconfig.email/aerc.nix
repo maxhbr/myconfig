@@ -5,39 +5,52 @@ let
       lib,
       pkgs,
       myconfig,
+      super,
       ...
     }:
     {
       config = lib.mkIf (config.home.username == myconfig.user) {
-        home.packages = with pkgs; [
-          w3m
-          (writeShellScriptBin "aerc-tmux" ''
-            if ${tmux}/bin/tmux has-session -t "aerc" 2>/dev/null; then
-              ${tmux}/bin/tmux attach -d -t "aerc" \; \
-                  split-window -l 2 '${config.programs.mbsync.package}/bin/mbsync --all && exit' \; \
-                  last-pane
-            else
-              ${tmux}/bin/tmux -2 \
-                  new-session -s "aerc" "command ${config.programs.aerc.package}/bin/aerc" \; \
-                  set-option status \; \
-                  set set-titles-string "aerc@tmux" \; \
-                  split-window -l 2 '${config.programs.mbsync.package}/bin/mbsync --all && exit' \; \
-                  last-pane \;
-            fi
-          '')
-          (writeShellScriptBin "aerc-foot" ''
-            exec ${foot}/bin/foot \
-              -T aerc-foot \
-              -a aerc-foot \
-              aerc-tmux
-          '')
-          (writeShellScriptBin "aerc-alacritty" ''
-            exec ${alacritty}/bin/alacritty \
-              --title aerc-alacritty \
-              --class aerc-alacritty \
-              --command aerc-tmux
-          '')
-        ];
+        home.packages =
+          with pkgs;
+          [
+            w3m
+            (writeShellScriptBin "aerc-tmux" ''
+              if ${tmux}/bin/tmux has-session -t "aerc" 2>/dev/null; then
+                ${tmux}/bin/tmux attach -d -t "aerc" \; \
+                    split-window -l 2 '${config.programs.mbsync.package}/bin/mbsync --all && exit' \; \
+                    last-pane
+              else
+                ${tmux}/bin/tmux -2 \
+                    new-session -s "aerc" "command ${config.programs.aerc.package}/bin/aerc" \; \
+                    set-option status \; \
+                    set set-titles-string "aerc@tmux" \; \
+                    split-window -l 2 '${config.programs.mbsync.package}/bin/mbsync --all && exit' \; \
+                    last-pane \;
+              fi
+            '')
+            (writeShellScriptBin "aerc-foot" ''
+              exec ${foot}/bin/foot \
+                -T aerc-foot \
+                -a aerc-foot \
+                aerc-tmux
+            '')
+          ]
+          ++ [
+            (
+              let
+                guiTerminalArgs = lib.escapeShellArgs (
+                  (import ../../lib/gui-terminal.nix { inherit lib pkgs; }) {
+                    terminal = super.myconfig.desktop.guiTerminal;
+                    name = "gui-aerc";
+                    command = "aerc-tmux";
+                  }
+                );
+              in
+              writeShellScriptBin "gui-aerc" ''
+                exec ${guiTerminalArgs}
+              ''
+            )
+          ];
         programs.aerc = {
           enable = true;
           # see for example https://man.archlinux.org/man/aerc-config.5.en
@@ -83,7 +96,7 @@ let
             };
           };
         };
-        myconfig.desktop.wayland.launcherCommands = [ "aerc-alacritty" ];
+        myconfig.desktop.wayland.launcherCommands = [ "gui-aerc" ];
         myconfig.homeManagerEmailConfig = [
           {
             aerc = {

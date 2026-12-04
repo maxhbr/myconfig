@@ -47,11 +47,12 @@ user:
 
 - `<name>-tmux` — `sudo -u <name> -i -- tmux new-session -A -s <name>` in the
   current terminal (so `agent-tmux` for the default agent);
-- `<name>-alacritty-tmux` — the same session in a fresh Alacritty window
-  (Alacritty itself stays as the primary user so it can reach the display);
+- `gui-<name>-tmux` — the same session in a fresh terminal window (chosen
+  centrally via `myconfig.desktop.guiTerminal`; the terminal itself stays as
+  the primary user so it can reach the display);
   these are also registered as Wayland `launcherCommands`.
 
-When started from an interactive shell, every `*-alacritty-*` launcher detaches
+When started from an interactive shell, every `gui-*` launcher detaches
 itself (`setsid --fork`, output to
 `${XDG_STATE_HOME:-~/.local/state}/myconfig-gui-launchers/<wrapper>.log`) and
 returns immediately, so no manual `… &disown` is needed. Pass `--foreground` or

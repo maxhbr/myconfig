@@ -120,10 +120,11 @@ bound read-write automatically.
 
 ## Detached GUI launchers
 
-The `<name>-alacritty-tmux` wrappers from `myconfig.agentUsers` share the
+The `gui-<name>-tmux` wrappers from `myconfig.agentUsers` share the
 shell prelude in
 [`../../../lib/detached-gui-launcher.nix`](../../../lib/detached-gui-launcher.nix).
-Instead of `exec alacritty …` it calls `gui_launcher_exec alacritty …`, which:
+Instead of `exec <terminal> …` (terminal chosen centrally via
+`myconfig.desktop.guiTerminal`) it calls `gui_launcher_exec <terminal> …`, which:
 
 - starts the GUI via `setsid --fork` in its own session, with stdin from
   `/dev/null` and stdout/stderr appended to

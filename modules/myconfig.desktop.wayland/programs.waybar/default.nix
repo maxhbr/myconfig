@@ -337,7 +337,18 @@ let
                         "user" = true;
                         rotate = 90;
                         "on-click" =
-                          "${pkgs.alacritty}/bin/alacritty --command 'bash' '-c' 'systemctl --user --failed | less'";
+                          let
+                            terminalArgs = (import ../../../lib/gui-terminal.nix { inherit lib pkgs; }) {
+                              terminal = cfg.desktop.guiTerminal;
+                              name = "systemd-failed-units";
+                              command = "${lib.getExe pkgs.bash}";
+                              args = [
+                                "-c"
+                                "systemctl --user --failed | less"
+                              ];
+                            };
+                          in
+                          lib.concatStringsSep " " (map lib.escapeShellArg terminalArgs);
                       };
                       "systemd-failed-units#system" = {
                         "hide-on-ok" = true;
@@ -347,7 +358,18 @@ let
                         "user" = false;
                         rotate = 90;
                         "on-click" =
-                          "${pkgs.alacritty}/bin/alacritty --command 'bash' '-c' 'systemctl --system --failed | less'";
+                          let
+                            terminalArgs = (import ../../../lib/gui-terminal.nix { inherit lib pkgs; }) {
+                              terminal = cfg.desktop.guiTerminal;
+                              name = "systemd-failed-units";
+                              command = "${lib.getExe pkgs.bash}";
+                              args = [
+                                "-c"
+                                "systemctl --system --failed | less"
+                              ];
+                            };
+                          in
+                          lib.concatStringsSep " " (map lib.escapeShellArg terminalArgs);
                       };
                       "custom/isvpn" = {
                         format = "{}";

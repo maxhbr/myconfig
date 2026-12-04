@@ -6,7 +6,7 @@
 }:
 {
   config = (
-    lib.mkIf config.myconfig.desktop.enable {
+    lib.mkIf (config.myconfig.desktop.enable && config.myconfig.desktop.guiTerminal == "wezterm") {
       home-manager.sharedModules = [
         {
           programs.wezterm = {

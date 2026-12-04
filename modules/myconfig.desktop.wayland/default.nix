@@ -10,6 +10,9 @@
 let
   cfg = config.myconfig;
   nixosConfig = config;
+  # Central gui-terminal mapping (see lib/gui-terminal.nix and
+  # options.myconfig.desktop.guiTerminal).
+  guiTerminal = import ../../lib/gui-terminal.nix { inherit lib pkgs; };
 in
 {
   options.myconfig = with lib; {
@@ -91,24 +94,27 @@ in
       };
       autostartCommands = mkOption {
         type = types.lines;
-        default = with pkgs; ''
+        default = ''
           # myswayidle 3600 &
-          ${playerctl}/bin/playerctld daemon &
+          ${pkgs.playerctl}/bin/playerctld daemon &
           ${pkgs.swaybg}/bin/swaybg \
               -c '#556677' \
               -i '${cfg.desktop.wayland.wallpaper}' \
               >/dev/null 2>&1 &
 
-          ${foot}/bin/foot --server &
-          # alacritty's --class sets the wayland app_id, which the niri/river
+          ${pkgs.foot}/bin/foot --server &
+          # the terminal's --class sets the wayland app_id, which the niri/river
           # fullscreen window rules match on (`host-tmux-session`)
-          ${alacritty}/bin/alacritty \
-              --title host-tmux-session \
-              --class host-tmux-session \
-              --command host-tmux-session \
+          ${
+            lib.escapeShellArgs (guiTerminal {
+              terminal = cfg.desktop.guiTerminal;
+              name = "host-tmux-session";
+              command = "host-tmux-session";
+            })
+          } \
               >/dev/null 2>&1 &
 
-          ${wlsunset}/bin/wlsunset &
+          ${pkgs.wlsunset}/bin/wlsunset &
 
           ${pkgs.dbus}/bin/dbus-update-activation-environment --systemd --all
         '';

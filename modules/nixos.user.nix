@@ -55,6 +55,11 @@
       extraGroups."${myconfig.user}".gid = 1000;
     };
     home-manager.users."${myconfig.user}" = {
+      # alacritty is only enabled (and installed, via myconfig.desktop.nix)
+      # when it is the terminal chosen through myconfig.desktop.guiTerminal
+      programs.alacritty.enable = lib.mkIf config.myconfig.desktop.enable (
+        config.myconfig.desktop.guiTerminal == "alacritty"
+      );
       programs.alacritty.settings.shell.program =
         lib.mkForce
           config.users.extraUsers."${myconfig.user}".shell;

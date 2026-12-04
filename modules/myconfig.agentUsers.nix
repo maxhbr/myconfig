@@ -34,33 +34,41 @@ let
   # Shell prelude that makes the GUI launcher detach from the calling shell.
   detachedGuiLauncher = import ../lib/detached-gui-launcher.nix { inherit lib pkgs; };
 
-  # Open a new alacritty window running the agent's tmux session.
-  # Alacritty runs as the primary user (so it can reach the display),
+  # Central gui-terminal choice, shared by every gui-* wrapper (see
+  # lib/gui-terminal.nix).
+  guiTerminal = import ../lib/gui-terminal.nix { inherit lib pkgs; };
+  selectedTerminal = config.myconfig.desktop.guiTerminal;
+
+  # Open a new terminal window (chosen centrally via
+  # myconfig.desktop.guiTerminal) running the agent's tmux session.
+  # The terminal runs as the primary user (so it can reach the display),
   # the shell inside switches to the agent via <name>-tmux.
   # When started from an interactive shell the window is detached (see
   # lib/detached-gui-launcher.nix).
-  mkAgentAlacrittyTmux =
+  mkAgentGuiTmux =
     name:
     let
-      scriptName = "${name}-alacritty-tmux";
+      scriptName = "gui-${name}-tmux";
       windowName = "${name}-tmux";
       tmuxScript = lib.getExe (mkAgentTmux name);
+      terminalArgs = lib.escapeShellArgs (guiTerminal {
+        terminal = selectedTerminal;
+        name = windowName;
+        command = tmuxScript;
+      });
     in
     pkgs.writeShellScriptBin scriptName ''
       set -euo pipefail
       ${detachedGuiLauncher { name = scriptName; }}
-      gui_launcher_exec alacritty \
-        --title "${windowName}" \
-        --class "Alacritty:${windowName}" \
-        --command "${tmuxScript}"
+      gui_launcher_exec ${terminalArgs}
     '';
 
   agentTmuxScripts = lib.concatMap (name: [
     (mkAgentTmux name)
-    (mkAgentAlacrittyTmux name)
+    (mkAgentGuiTmux name)
   ]) agents;
 
-  agentLauncherCommands = map (name: "${name}-alacritty-tmux") agents;
+  agentLauncherCommands = map (name: "gui-${name}-tmux") agents;
 
   agentUserInherit = config.myconfig.agentUsers.inheritFromMainUser;
 
@@ -209,9 +217,10 @@ in
     # empty attrset per agent is enough to activate home-manager, which
     # then applies all of home-manager.sharedModules to the agent.
     # The primary user additionally gets the agent tmux launch scripts
-    #   <name>-tmux           — run in the current terminal
-    #   <name>-alacritty-tmux — open a new alacritty window (detached from the
-    #                           calling shell, see lib/detached-gui-launcher.nix)
+    #   <name>-tmux      — run in the current terminal
+    #   gui-<name>-tmux — open a new terminal window (chosen centrally via
+    #                     myconfig.desktop.guiTerminal, detached from the
+    #                     calling shell, see lib/detached-gui-launcher.nix)
     # (mkMerge: two definitions of home-manager.users in one module).
     home-manager.users = lib.mkMerge [
       (lib.genAttrs agents (_: { }))
