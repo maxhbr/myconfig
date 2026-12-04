@@ -358,9 +358,7 @@ pub fn list(args: &[String], dry_run: bool) -> i32 {
     let repo = match crate::repo::resolve_cwd() {
         Ok(r) => r,
         Err(e) => {
-            eprintln!("mysbx: {e}");
-            crate::hints::print(crate::hints::REPO_UNUSABLE);
-            return crate::EXIT_INFRASTRUCTURE;
+            return crate::hints::refuse(e, crate::hints::REPO_UNUSABLE);
         }
     };
     if dry_run {
@@ -447,9 +445,7 @@ pub fn diff(args: &[String], dry_run: bool) -> i32 {
     let repo = match crate::repo::resolve_cwd() {
         Ok(r) => r,
         Err(e) => {
-            eprintln!("mysbx: {e}");
-            crate::hints::print(crate::hints::REPO_UNUSABLE);
-            return crate::EXIT_INFRASTRUCTURE;
+            return crate::hints::refuse(e, crate::hints::REPO_UNUSABLE);
         }
     };
     let (worktree, branch, base) = match resolve_worktree(&repo, "diff", &name) {
@@ -465,22 +461,19 @@ pub fn diff(args: &[String], dry_run: bool) -> i32 {
         }
         match run_git(&argv) {
             Some(code) => code,
-            None => {
-                eprintln!("mysbx: cannot run git");
-                crate::hints::print(crate::hints::INFRASTRUCTURE);
-                crate::EXIT_INFRASTRUCTURE
-            }
+            None => crate::hints::refuse("cannot run git", crate::hints::INFRASTRUCTURE),
         }
     } else {
         // resolve_worktree only returns None for the base when the
         // branch resolved; the message there names the fact.
-        eprintln!(
-            "mysbx: no base branch could be resolved for branch {branch} of worktree {name} \
+        crate::hints::refuse(
+            format_args!(
+                "no base branch could be resolved for branch {branch} of worktree {name} \
              — set one with `git -C {} config branch.{branch}.workmux-base <base>`",
-            repo.root.display()
-        );
-        crate::hints::print(crate::hints::WORKTREE_INVALID);
-        crate::EXIT_INFRASTRUCTURE
+                repo.root.display()
+            ),
+            crate::hints::WORKTREE_INVALID,
+        )
     }
 }
 
@@ -495,9 +488,7 @@ pub fn hunk(args: &[String], dry_run: bool) -> i32 {
     let repo = match crate::repo::resolve_cwd() {
         Ok(r) => r,
         Err(e) => {
-            eprintln!("mysbx: {e}");
-            crate::hints::print(crate::hints::REPO_UNUSABLE);
-            return crate::EXIT_INFRASTRUCTURE;
+            return crate::hints::refuse(e, crate::hints::REPO_UNUSABLE);
         }
     };
     let (worktree, branch, base) = match resolve_worktree(&repo, "hunk", &name) {
@@ -505,13 +496,14 @@ pub fn hunk(args: &[String], dry_run: bool) -> i32 {
         Err(code) => return code,
     };
     let Some((base, configured)) = base else {
-        eprintln!(
-            "mysbx: no base branch could be resolved for branch {branch} of worktree {name} \
+        return crate::hints::refuse(
+            format_args!(
+                "no base branch could be resolved for branch {branch} of worktree {name} \
              — set one with `git -C {} config branch.{branch}.workmux-base <base>`",
-            repo.root.display()
+                repo.root.display()
+            ),
+            crate::hints::WORKTREE_INVALID,
         );
-        crate::hints::print(crate::hints::WORKTREE_INVALID);
-        return crate::EXIT_INFRASTRUCTURE;
     };
     report_base(&base, configured);
     let argv = hunk_argv(&base, &branch);
@@ -534,9 +526,10 @@ pub fn hunk(args: &[String], dry_run: bool) -> i32 {
     // exec'd is the plain runtime failure of the exec (W4).
     use std::os::unix::process::CommandExt;
     let e = cmd.exec();
-    eprintln!("mysbx: cannot exec hunk: {e}");
-    crate::hints::print(crate::hints::INFRASTRUCTURE);
-    crate::EXIT_INFRASTRUCTURE
+    crate::hints::refuse(
+        format_args!("cannot exec hunk: {e}"),
+        crate::hints::INFRASTRUCTURE,
+    )
 }
 
 /// Parse the one positional NAME of `diff`/`hunk` (W1) and refuse any
@@ -599,13 +592,8 @@ fn resolve_worktree(
     name: &str,
 ) -> Result<(PathBuf, String, Option<(String, bool)>), i32> {
     let Some(worktrees) = &repo.worktrees else {
-        eprintln!(
-            "mysbx: worktree {verb}: {} has no worktrees sibling — {} does not exist (docs/design/worktree.md W2)",
-            repo.root.display(),
-            worktrees_display(repo)
-        );
-        crate::hints::print(crate::hints::WORKTREE_INVALID);
-        return Err(crate::EXIT_INFRASTRUCTURE);
+        return Err(crate::hints::refuse(format_args!("worktree {verb}: {} has no worktrees sibling — {} does not exist (docs/design/worktree.md W2)", repo.root.display(),
+            worktrees_display(repo)), crate::hints::WORKTREE_INVALID));
     };
     let worktree = worktrees.join(name);
     if !worktree.is_dir() {
@@ -618,20 +606,10 @@ fn resolve_worktree(
         return Err(crate::EXIT_INFRASTRUCTURE);
     }
     if !worktree.join(".git").is_file() {
-        eprintln!(
-            "mysbx: refusing to {verb} worktree {name}: {} carries no .git pointer — it is debris, not a linked worktree (docs/design/worktree.md W2)",
-            worktree.display()
-        );
-        crate::hints::print(crate::hints::WORKTREE_INVALID);
-        return Err(crate::EXIT_INFRASTRUCTURE);
+        return Err(crate::hints::refuse(format_args!("refusing to {verb} worktree {name}: {} carries no .git pointer — it is debris, not a linked worktree (docs/design/worktree.md W2)", worktree.display()), crate::hints::WORKTREE_INVALID));
     }
     let Some(branch) = checked_out_branch(repo, &worktree) else {
-        eprintln!(
-            "mysbx: cannot {verb} worktree {name}: {} is in detached HEAD state — it names no branch to diff (docs/design/worktree.md W3)",
-            worktree.display()
-        );
-        crate::hints::print(crate::hints::WORKTREE_INVALID);
-        return Err(crate::EXIT_INFRASTRUCTURE);
+        return Err(crate::hints::refuse(format_args!("cannot {verb} worktree {name}: {} is in detached HEAD state — it names no branch to diff (docs/design/worktree.md W3)", worktree.display()), crate::hints::WORKTREE_INVALID));
     };
     // The base of W3, with its configured flag: the workmux record
     // when it exists, the first fallback the host repo resolves

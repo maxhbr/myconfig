@@ -55,6 +55,19 @@ let
     ".devcontainer"
   ];
 
+  # The eval-time mirror of the CLI's workspace-path validator
+  # (mysbx-rs/src/config.rs `workspace_paths`): the state-dirs
+  # spellings, with a single trailing `/` allowed as the directory
+  # convention of the default template. Bound once so the `masked`
+  # and `protected` options share the same type (bd myconfig-97ue).
+  workspacePath = lib.types.addCheck lib.types.str (
+    p:
+    p != ""
+    && !lib.hasPrefix "/" p
+    && !lib.hasPrefix "~" p
+    && lib.all (c: c != "" && c != "." && c != "..") (lib.splitString "/" (lib.removeSuffix "/" p))
+  );
+
   # Nix has no `builtins.toToml` (only `builtins.fromTOML`), so the
   # nixpkgs TOML generator is the equivalent: it renders `[[mounts]]`
   # arrays of tables and an `[env]` table, which is exactly the subset
@@ -2257,20 +2270,7 @@ in
             '';
           };
           masked = mkOption {
-            # The eval-time mirror of the CLI's workspace-path
-            # validator (mysbx-rs/src/config.rs `workspace_paths`):
-            # the state-dirs spellings, with a single trailing `/`
-            # allowed as the directory convention of the default
-            # template.
-            type = types.listOf (
-              types.addCheck types.str (
-                p:
-                p != ""
-                && !lib.hasPrefix "/" p
-                && !lib.hasPrefix "~" p
-                && lib.all (c: c != "" && c != "." && c != "..") (lib.splitString "/" (lib.removeSuffix "/" p))
-              )
-            );
+            type = types.listOf workspacePath;
             default = maskedDefault;
             description = ''
               Writable-grant hygiene, the masked set
@@ -2293,15 +2293,7 @@ in
           };
           protected = mkOption {
             # Same spelling rules as `masked`.
-            type = types.listOf (
-              types.addCheck types.str (
-                p:
-                p != ""
-                && !lib.hasPrefix "/" p
-                && !lib.hasPrefix "~" p
-                && lib.all (c: c != "" && c != "." && c != "..") (lib.splitString "/" (lib.removeSuffix "/" p))
-              )
-            );
+            type = types.listOf workspacePath;
             default = protectedDefault;
             description = ''
               Writable-grant hygiene, the protected set

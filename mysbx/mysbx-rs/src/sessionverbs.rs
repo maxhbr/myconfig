@@ -385,9 +385,7 @@ pub fn list(args: &[String], dry_run: bool) -> i32 {
     let repo = match crate::repo::resolve_cwd() {
         Ok(r) => r,
         Err(e) => {
-            eprintln!("mysbx: {e}");
-            crate::hints::print(crate::hints::REPO_UNUSABLE);
-            return crate::EXIT_INFRASTRUCTURE;
+            return crate::hints::refuse(e, crate::hints::REPO_UNUSABLE);
         }
     };
     if dry_run {
@@ -517,9 +515,7 @@ pub fn destroy(args: &[String], dry_run: bool) -> i32 {
     let repo = match crate::repo::resolve_cwd() {
         Ok(r) => r,
         Err(e) => {
-            eprintln!("mysbx: {e}");
-            crate::hints::print(crate::hints::REPO_UNUSABLE);
-            return crate::EXIT_INFRASTRUCTURE;
+            return crate::hints::refuse(e, crate::hints::REPO_UNUSABLE);
         }
     };
     let session = Session::new(&repo, &name);
@@ -541,9 +537,10 @@ pub fn destroy(args: &[String], dry_run: bool) -> i32 {
     // made the path a single component, the guards PROVE what the
     // resolved path is before anything removes it).
     if let Err(msg) = intrinsic_guards(&repo, &session) {
-        eprintln!("mysbx: refusing to destroy session {name}: {msg}");
-        crate::hints::print(crate::hints::SESSION_INVALID);
-        return crate::EXIT_INFRASTRUCTURE;
+        return crate::hints::refuse(
+            format_args!("refusing to destroy session {name}: {msg}"),
+            crate::hints::SESSION_INVALID,
+        );
     }
 
     // 5b. a live detached run of this session (detach.md B9): the
@@ -560,9 +557,7 @@ pub fn destroy(args: &[String], dry_run: bool) -> i32 {
     // is provably stale, not a blocked destroy.
     if let Some((kind, msg)) = live_detached_run_refusal(&repo, &name) {
         if dry_run || kind == Refusal::Live {
-            eprintln!("mysbx: {msg}");
-            crate::hints::print(crate::hints::SESSION_IN_USE);
-            return crate::EXIT_INFRASTRUCTURE;
+            return crate::hints::refuse(msg, crate::hints::SESSION_IN_USE);
         }
     }
 
@@ -578,14 +573,15 @@ pub fn destroy(args: &[String], dry_run: bool) -> i32 {
         match tip_of(&session) {
             Some(tip) => {
                 if !force && !host_contains(&repo, &tip) {
-                    eprintln!(
-                        "mysbx: refusing to destroy session {name}: the session branch {} \
+                    return crate::hints::refuse(
+                        format_args!(
+                            "refusing to destroy session {name}: the session branch {} \
                          holds commits the host repo does not have — fetch or merge them \
                          first (`mysbx session merge {name}`), or pass --force to discard them",
-                        session.branch
+                            session.branch
+                        ),
+                        crate::hints::SESSION_WORK_UNMERGED,
                     );
-                    crate::hints::print(crate::hints::SESSION_WORK_UNMERGED);
-                    return crate::EXIT_INFRASTRUCTURE;
                 }
                 if force && !host_contains(&repo, &tip) {
                     work_discarded = true;
@@ -593,15 +589,16 @@ pub fn destroy(args: &[String], dry_run: bool) -> i32 {
             }
             None => {
                 if !force {
-                    eprintln!(
-                        "mysbx: refusing to destroy session {name}: the session branch {} \
+                    return crate::hints::refuse(
+                        format_args!(
+                            "refusing to destroy session {name}: the session branch {} \
                          cannot be read from {} — the clone may be broken; its work cannot \
                          be proven merged, pass --force to destroy it anyway",
-                        session.branch,
-                        session.clone.display()
+                            session.branch,
+                            session.clone.display()
+                        ),
+                        crate::hints::SESSION_WORK_UNMERGED,
                     );
-                    crate::hints::print(crate::hints::SESSION_WORK_UNMERGED);
-                    return crate::EXIT_INFRASTRUCTURE;
                 }
                 work_discarded = true;
             }
@@ -637,9 +634,7 @@ pub fn destroy(args: &[String], dry_run: bool) -> i32 {
     let _lock_guard = match live_detached_run_refusal_locked(&repo, &name) {
         Ok(guard) => guard,
         Err(msg) => {
-            eprintln!("mysbx: {msg}");
-            crate::hints::print(crate::hints::SESSION_IN_USE);
-            return crate::EXIT_INFRASTRUCTURE;
+            return crate::hints::refuse(msg, crate::hints::SESSION_IN_USE);
         }
     };
 
@@ -657,12 +652,13 @@ pub fn destroy(args: &[String], dry_run: bool) -> i32 {
             if e.kind() == std::io::ErrorKind::NotFound {
                 continue; // the result file is optional state
             }
-            eprintln!(
-                "mysbx: could not destroy session {name}: cannot remove {}: {e}",
-                path.display()
+            return crate::hints::refuse(
+                format_args!(
+                    "could not destroy session {name}: cannot remove {}: {e}",
+                    path.display()
+                ),
+                crate::hints::INFRASTRUCTURE,
             );
-            crate::hints::print(crate::hints::INFRASTRUCTURE);
-            return crate::EXIT_INFRASTRUCTURE;
         }
     }
     if debris {
@@ -736,9 +732,7 @@ pub fn hunk(args: &[String], dry_run: bool) -> i32 {
     let repo = match crate::repo::resolve_cwd() {
         Ok(r) => r,
         Err(e) => {
-            eprintln!("mysbx: {e}");
-            crate::hints::print(crate::hints::REPO_UNUSABLE);
-            return crate::EXIT_INFRASTRUCTURE;
+            return crate::hints::refuse(e, crate::hints::REPO_UNUSABLE);
         }
     };
     let session = Session::new(&repo, &name);
@@ -760,12 +754,7 @@ pub fn hunk(args: &[String], dry_run: bool) -> i32 {
     // no diff: the fetch would fail on a broken clone, and the
     // refusal names the fact instead.
     if !session.clone.join(".git").exists() {
-        eprintln!(
-            "mysbx: refusing to hunk session {name}: {} carries no .git — it is debris of an interrupted creation, not a clone to diff (workspace.md D7)",
-            session.clone.display()
-        );
-        crate::hints::print(crate::hints::SESSION_INVALID);
-        return crate::EXIT_INFRASTRUCTURE;
+        return crate::hints::refuse(format_args!("refusing to hunk session {name}: {} carries no .git — it is debris of an interrupted creation, not a clone to diff (workspace.md D7)", session.clone.display()), crate::hints::SESSION_INVALID);
     }
 
     // 4. the implicit fetch of `mysbx session diff` (D6): the reviewed ref is
@@ -799,12 +788,7 @@ pub fn hunk(args: &[String], dry_run: bool) -> i32 {
     match crate::handoff::run_git(&fetch) {
         Some(0) => {}
         _ => {
-            eprintln!(
-                "mysbx: fetch from the session clone failed; the clone may be missing or broken, or the host branch {} may have diverged from the session branch (workspace.md D6)",
-                session.branch
-            );
-            crate::hints::print(crate::hints::SESSION_INVALID);
-            return crate::EXIT_INFRASTRUCTURE;
+            return crate::hints::refuse(format_args!("fetch from the session clone failed; the clone may be missing or broken, or the host branch {} may have diverged from the session branch (workspace.md D6)", session.branch), crate::hints::SESSION_INVALID);
         }
     }
     let mut cmd = std::process::Command::new("hunk");
@@ -816,9 +800,10 @@ pub fn hunk(args: &[String], dry_run: bool) -> i32 {
     // W4).
     use std::os::unix::process::CommandExt;
     let e = cmd.exec();
-    eprintln!("mysbx: cannot exec hunk: {e}");
-    crate::hints::print(crate::hints::INFRASTRUCTURE);
-    crate::EXIT_INFRASTRUCTURE
+    crate::hints::refuse(
+        format_args!("cannot exec hunk: {e}"),
+        crate::hints::INFRASTRUCTURE,
+    )
 }
 
 /// Parse the `session hunk` tail: exactly one NAME, no flags and no

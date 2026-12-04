@@ -325,6 +325,21 @@ pub fn print(id: &'static str) {
     record(id);
 }
 
+/// The canonical refusal shape (bd myconfig-97ue): print the
+/// `mysbx: `-prefixed diagnosis, print its hint ID, return the
+/// infrastructure exit code — the triple the verb arms and the run
+/// pipeline spell at ~190 sites, extracted so the message, the ID
+/// and the `70` cannot drift apart at a call site. `msg` carries
+/// everything after `mysbx: ` (a pre-formatted `{e}` line, a composed
+/// diagnosis); extra CONTEXT lines a site prints between message and
+/// hint keep their own `eprintln!`s before the call — the helper
+/// owns the lockstep, not the whole text.
+pub fn refuse(msg: impl std::fmt::Display, id: &'static str) -> i32 {
+    eprintln!("mysbx: {msg}");
+    print(id);
+    crate::EXIT_INFRASTRUCTURE
+}
+
 /// Record an ID without printing it — for the refusal helpers whose
 /// message a caller prints (the merge errors, the doctor checks).
 pub fn record(id: &'static str) {

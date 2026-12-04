@@ -2007,40 +2007,43 @@ fn sysctl_checks_informational() -> Vec<Check> {
 }
 
 fn sysctl_checks_at(informational: bool) -> Vec<Check> {
-    /// (path, what, safe, why)
-    const TABLE: &[(&str, &str, &str, &str)] = &[
+    /// (path, what, safe_threshold, why) — the threshold is the i64
+    /// the value is PARSED against, so the row carries one fact the
+    /// check tests directly instead of a prose `">= 2"` a magic-string
+    /// match re-derived (bd myconfig-97ue).
+    const TABLE: &[(&str, &str, i64, &str)] = &[
         (
             "/proc/sys/kernel/kptr_restrict",
             "kptr_restrict",
-            ">= 1",
+            1,
             "0 leaks kernel pointers (addresses of kernel objects) to \
              unprivileged users — a sandbox escape helper",
         ),
         (
             "/proc/sys/kernel/dmesg_restrict",
             "dmesg_restrict",
-            ">= 1",
+            1,
             "0 lets unprivileged users read the kernel ring buffer — \
              kernel addresses and host secrets leak into the sandbox",
         ),
         (
             "/proc/sys/kernel/perf_event_paranoid",
             "perf_event_paranoid",
-            ">= 2",
+            2,
             "< 2 lets unprivileged users profile the kernel and other \
              processes — a side-channel into host memory",
         ),
         (
             "/proc/sys/kernel/unprivileged_bpf_disabled",
             "unprivileged_bpf_disabled",
-            ">= 1",
+            1,
             "0 lets unprivileged users load BPF programs — a wide \
              kernel-attack surface the sandbox cannot fence",
         ),
         (
             "/proc/sys/kernel/yama/ptrace_scope",
             "yama.ptrace_scope",
-            ">= 1",
+            1,
             "0 lets unprivileged users ptrace any same-uid process — \
              a sandbox payload could trace the host-side mysbx",
         ),
@@ -2054,10 +2057,11 @@ fn sysctl_checks_at(informational: bool) -> Vec<Check> {
             None => out.push(Check::skip(&format!("sysctl {what}"), &["/proc/sys"])),
             Some(v) => {
                 let n: i64 = v.parse().unwrap_or(-1);
-                let ok = match *what {
-                    "perf_event_paranoid" => n >= 2,
-                    _ => n >= 1,
-                };
+                let ok = n >= *safe;
+                // The printed threshold keeps its prose shape (`>= 2`)
+                // — the display of the row's own i64, so the text and
+                // the test cannot disagree.
+                let safe = format!(">= {safe}");
                 if ok {
                     out.push(Check::ok(
                         &format!("sysctl {what}"),

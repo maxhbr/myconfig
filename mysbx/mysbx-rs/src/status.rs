@@ -99,9 +99,7 @@ pub fn run(args: &[String], dry_run: bool) -> i32 {
     let repo = match repo::resolve_cwd() {
         Ok(r) => r,
         Err(e) => {
-            eprintln!("mysbx: {e}");
-            crate::hints::print(crate::hints::REPO_UNUSABLE);
-            return crate::EXIT_INFRASTRUCTURE;
+            return crate::hints::refuse(e, crate::hints::REPO_UNUSABLE);
         }
     };
 
@@ -149,9 +147,8 @@ pub fn run(args: &[String], dry_run: bool) -> i32 {
     let layers = match merge::load_layers(Path::new(&home), xdg.as_deref(), &repo.sidecar) {
         Ok(l) => l,
         Err(e) => {
-            eprintln!("mysbx: {e}");
-            crate::hints::print(crate::hint_for_merge_error(&e));
-            return crate::EXIT_INFRASTRUCTURE;
+            let hint = crate::hint_for_merge_error(&e);
+            return crate::hints::refuse(e, hint);
         }
     };
     let merged = match merge::merge(
@@ -163,9 +160,8 @@ pub fn run(args: &[String], dry_run: bool) -> i32 {
     ) {
         Ok(m) => m,
         Err(e) => {
-            eprintln!("mysbx: {e}");
-            crate::hints::print(crate::hint_for_merge_error(&e));
-            return crate::EXIT_INFRASTRUCTURE;
+            let hint = crate::hint_for_merge_error(&e);
+            return crate::hints::refuse(e, hint);
         }
     };
     if !inited {
