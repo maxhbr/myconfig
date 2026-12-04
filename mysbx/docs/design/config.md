@@ -2491,7 +2491,18 @@ deny-paths = ["~/.config/something/id_rsa"]     # host-shaped, must be inside th
   NOT apply to the repo (that is `[masked]`); a `deny-paths` entry
   outside its own row's mount source is a schema error, refused at
   parse time. Emitted as `/dev/null` binds AFTER the mount — later
-  argv binds win.
+  argv binds win. Unlike `masked`/`protected`, every entry MUST EXIST
+  at merge time (D8's rule for host paths, shared with the row's own
+  `path`): `canonicalize` refuses an absent entry, so an operator
+  cannot pre-veto a credential file that does not exist yet —
+  fail-closed and deliberate (bd myconfig-dpab): the merge has no
+  host-write hazard to avoid here (the entry names a path OUTSIDE
+  the workspace bind), and a skipped veto would be
+  accept-and-ignore (D34) — an operator's explicit carve-out
+  silently missing from the argv is the worse failure. The
+  mask/protect skip-if-absent rule exists for the opposite reason:
+  materializing THOSE stubs plants them on the host checkout
+  through the rw workspace bind.
 
 **Path grammar.** `masked`/`protected` entries are workspace-relative:
 the same spelling rules as `state-dirs` (no leading `/`, no `~/`, no
@@ -2582,9 +2593,17 @@ the first occurrence. A sidecar may add masked/protected entries beyond
 the host-wide baseline; it may NOT remove one — the entries are a
 *set*, not a list the later layer replaces, so a sidecar "removing" an
 entry is a no-op (it was never a list to rewrite), and the merged set
-only ever grows. This is D13's doctrine in a new spelling: the repo is
-rw by design, masking is narrowing the OPERATOR configures (defaults
-included), and repo-side configuration (a sidecar) can never widen it.
+only ever grows. Removal is INEXPRESSIBLE rather than refused (bd
+myconfig-dpab): the schema has no override and no deletion spelling —
+there is no sidecar syntax an attempted removal could be written in,
+so no exit-70 refusal exists to fire. What is pinned instead is the
+invariant the acceptance criterion wanted: the merged set is a
+SUPERSET of the user layer, per key, no matter what the sidecar
+writes (a subset sidecar merges to exactly the user layer; a
+merge-test asserts it). This is D13's doctrine in a new spelling:
+the repo is rw by design, masking is narrowing the OPERATOR
+configures (defaults included), and repo-side configuration (a
+sidecar) can never widen it.
 
 #### The default template
 
@@ -2675,10 +2694,12 @@ At launch, one walk of the ro mount *sources* (and the workspace for
 `.envrc`-shaped files): files whose names match the dotenv/credential
 shape (`.env*`, `*credentials*`, `*id_rsa*`, `*.pem`, `.netrc`,
 `.npmrc`, `.pgpass`, `.pypirc`, `.envrc`) are listed in the
-`--verbose` report as `warning:` lines. Report-only: no masking, no
-refusal — omac's "warn, don't silently pass" without adopting its
-dialogs. The walk runs HOST-side before the backend starts, so it
-works on every backend.
+`--verbose` report as `warning:` lines. Coverage is PATH-BASED (bd
+myconfig-dpab): a masked DIRECTORY swallows every shaped file inside
+it — the walk reports the gaps, not the coverage. Report-only: no
+masking, no refusal — omac's "warn, don't silently pass" without
+adopting its dialogs. The walk runs HOST-side before the backend
+starts, so it works on every backend.
 
 #### Deliberate non-goals
 

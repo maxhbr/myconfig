@@ -8144,11 +8144,22 @@ pub fn deny_scan_walk(merged: &merge::Merged, repo_root: &std::path::Path) -> Ve
     let push_finding =
         |src: &std::path::Path, entry_rel: &std::path::Path, findings: &mut Vec<String>| {
             let rel = entry_rel.to_string_lossy().into_owned();
-            // Already-masked paths in the WORKSPACE are the policy doing its
-            // job — the walk reports the gaps, not the coverage. (A mount
-            // source has no masked paths by construction: `masked` names
-            // workspace paths only.)
-            if src == repo_root && masked.contains(rel.trim_end_matches('/')) {
+            // Already-masked paths in the WORKSPACE are the policy doing
+            // its job — the walk reports the gaps, not the coverage. The
+            // comparison is PATH-BASED, like mask-wins-over-protect (D37):
+            // a masked DIRECTORY covers every credential-shaped file
+            // inside it, not just its own entry. (A mount source has no
+            // masked paths by construction: `masked` names workspace
+            // paths only.) NOTE: this trim+starts_with containment now
+            // exists in four spellings (here, bwrap.rs mask-wins,
+            // report.rs, check.rs) — one shared helper is planned in bd
+            // myconfig-97ue; consolidate there, not in a fifth copy.
+            if src == repo_root
+                && masked.iter().any(|m| {
+                    let m = m.trim_end_matches('/');
+                    rel.trim_end_matches('/') == m || rel.starts_with(&format!("{m}/"))
+                })
+            {
                 return;
             }
             findings.push(format!(
@@ -12505,7 +12516,11 @@ mod final_message_tests {
         // The walk is REPORT-ONLY (config.md D37): one host-side
         // shallow walk of the ro mount sources and the workspace
         // root, collecting dotenv/credential-shaped files. A MASKED
-        // workspace path is the policy doing its job — not a finding.
+        // workspace path is the policy doing its job — not a finding,
+        // and a masked DIRECTORY covers every shaped file INSIDE it
+        // (the comparison is path-based, like mask-wins-over-protect:
+        // a masked `.aws/` swallows `.aws/credentials`, not just its
+        // own entry — the walk reports the gaps, not the coverage).
         // An rw mount is NOT walked (its grant is already writable,
         // the report says so) — only ro sources are.
         let base =
@@ -12522,6 +12537,13 @@ mod final_message_tests {
             "x",
         )
         .unwrap();
+        std::fs::create_dir_all(base.join("repo/.aws")).unwrap();
+        std::fs::write(base.join("repo/.aws/id_rsa"), "ssh-ed25519 x").unwrap();
+        // A lookalike PREFIX sibling must still warn: the coverage
+        // check is component-based ("{m}/"), not string-prefix — a
+        // masked `.aws/` must not swallow `.awsx/id_rsa`.
+        std::fs::create_dir_all(base.join("repo/.awsx")).unwrap();
+        std::fs::write(base.join("repo/.awsx/id_rsa"), "ssh-ed25519 x").unwrap();
         let ro_source = base.join("granted-ro");
         std::fs::create_dir_all(ro_source.join("sub")).unwrap();
         std::fs::write(ro_source.join("sub/id_rsa"), "ssh-ed25519 x").unwrap();
@@ -12566,7 +12588,7 @@ mod final_message_tests {
             profile: None,
             default_agent: None,
             must_use_session: false,
-            masked: vec![".envrc".to_string()],
+            masked: vec![".envrc".to_string(), ".aws/".to_string()],
             protected: Vec::new(),
             hygiene_default: false,
             multiplexer: crate::config::Multiplexer::None,
@@ -12575,7 +12597,9 @@ mod final_message_tests {
         let findings = deny_scan_walk(&merged, &base.join("repo"));
         let joined = findings.join("\n");
         // The unmasked .env in the workspace IS a finding; the masked
-        // .envrc is NOT (the mask covers it).
+        // .envrc is NOT (the mask covers it), and neither is the
+        // shaped file INSIDE the masked `.aws/` directory — a masked
+        // tree produces no coverage noise.
         assert!(joined.contains(".env"), "{joined}");
         assert!(joined.contains("server.pem"), "{joined}");
         assert!(
@@ -12585,6 +12609,14 @@ mod final_message_tests {
         assert!(
             !joined.contains(".envrc"),
             "a masked path is no finding: {joined}"
+        );
+        assert!(
+            !joined.contains(".aws/"),
+            "a masked directory covers its shaped files: {joined}"
+        );
+        assert!(
+            joined.contains(".awsx/id_rsa"),
+            "a lookalike prefix sibling is NOT covered by the mask: {joined}"
         );
         assert!(
             !joined.contains(".npmrc"),

@@ -3855,6 +3855,40 @@ mod tests {
     }
 
     #[test]
+    fn sidecar_cannot_narrow_the_user_layer_baseline() {
+        // config.md D37, the AC3 reconciliation (bd myconfig-dpab):
+        // removal is INEXPRESSIBLE, not refused — the keys have no
+        // override or deletion spelling, so a sidecar "attempting to
+        // remove" a user entry is not a run that hits an exit-70
+        // refusal but a config the schema cannot state. What the merge
+        // pins instead is the invariant AC3 wanted: a sidecar whose
+        // lists are a strict SUBSET of the user's leaves every user
+        // entry intact — the merged set is a superset of the user
+        // baseline, per key, always.
+        let user = cfg("masked = [\".env\", \".npmrc\", \".aws/\"]\nprotected = [\".git/config\", \".mcp.json\"]\n");
+        let sidecar = cfg("masked = [\".env\"]\nprotected = [\".git/config\"]\n");
+        let merged = merge(user, sidecar, &user_file(), &sidecar_file(), &no_home()).unwrap();
+        for entry in [".env", ".npmrc", ".aws/"] {
+            assert!(
+                merged.masked.contains(&entry.to_string()),
+                "the sidecar's subset cannot narrow the masked baseline: {:?}",
+                merged.masked
+            );
+        }
+        for entry in [".git/config", ".mcp.json"] {
+            assert!(
+                merged.protected.contains(&entry.to_string()),
+                "the sidecar's subset cannot narrow the protected baseline: {:?}",
+                merged.protected
+            );
+        }
+        // The only observable ordering is user-first; a subset
+        // sidecar merges to EXACTLY the user layer.
+        assert_eq!(merged.masked, vec![".env", ".npmrc", ".aws/"]);
+        assert_eq!(merged.protected, vec![".git/config", ".mcp.json"]);
+    }
+
+    #[test]
     fn masked_stay_empty_when_neither_layer_declares() {
         let merged = merge(
             cfg("backend = \"bubblewrap\"\n"),
