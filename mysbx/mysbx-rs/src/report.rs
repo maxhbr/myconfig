@@ -417,24 +417,16 @@ pub fn lines(r: &Report<'_>) -> Vec<String> {
         ));
     }
     if !r.merged.protected.is_empty() {
-        let masked: Vec<&std::path::Path> = r
-            .merged
-            .masked
-            .iter()
-            .map(|e| std::path::Path::new(e.trim_end_matches('/')))
-            .collect();
-        let protected_only: Vec<&str> = r
+        let protected_only: Vec<String> = r
             .merged
             .protected
             .iter()
-            .map(String::as_str)
             // Path-based containment (PR-119 finding 6): a protect at
-            // or below a mask is covered by the mask — the report and
-            // the argv must not disagree about which one wins.
-            .filter(|e| {
-                let p = std::path::Path::new(e.trim_end_matches('/'));
-                !masked.iter().any(|m| p.starts_with(m))
-            })
+            // or below a mask is covered by the mask (`Merged::masked_covers`,
+            // the one shared idiom) — the report and the argv must not
+            // disagree about which one wins.
+            .filter(|e| !r.merged.masked_covers(e))
+            .cloned()
             .collect();
         if !protected_only.is_empty() {
             // PR-119 round-2 C: a protect ABOVE a mask is still

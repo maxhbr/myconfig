@@ -141,9 +141,7 @@ pub fn run(args: &[String], verbose_flag: bool) -> i32 {
     let repo = match crate::repo::resolve_cwd() {
         Ok(repo) => repo,
         Err(e) => {
-            eprintln!("mysbx: {e}");
-            crate::hints::print(crate::hints::REPO_UNUSABLE);
-            return crate::EXIT_INFRASTRUCTURE;
+            return crate::hints::refuse(e, crate::hints::REPO_UNUSABLE);
         }
     };
     let log_root = repo.sidecar.join("egress");

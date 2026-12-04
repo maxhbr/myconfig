@@ -2692,8 +2692,10 @@ VM-first repos or switches the repo's backend.
 
 At launch, one walk of the ro mount *sources* (and the workspace for
 `.envrc`-shaped files): files whose names match the dotenv/credential
-shape (`.env*`, `*credentials*`, `*id_rsa*`, `*.pem`, `.netrc`,
-`.npmrc`, `.pgpass`, `.pypirc`, `.envrc`) are listed in the
+shape (any `.env*` prefix — which subsumes `.envrc`, so it is not
+listed — the exact names `.netrc`, `.npmrc`, `.pgpass`, `.pypirc`,
+`credentials.toml`, `id_rsa`, `id_ed25519`, or a `.pem`/`.key`/`.p12`/
+`.pfx` extension) are listed in the
 `--verbose` report as `warning:` lines. Coverage is PATH-BASED (bd
 myconfig-dpab): a masked DIRECTORY swallows every shaped file inside
 it — the walk reports the gaps, not the coverage. Report-only: no

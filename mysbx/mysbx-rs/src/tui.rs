@@ -917,9 +917,8 @@ pub(crate) fn run(flags: Flags, repo: &repo::Repo, mode: RunMode) -> i32 {
         let (merged, nv) = match load_merged(repo, once) {
             Ok(m) => m,
             Err(e) => {
-                eprintln!("mysbx: {e}");
-                crate::hints::print(crate::hint_for_merge_error(&e));
-                return EXIT_INFRASTRUCTURE;
+                let hint = crate::hint_for_merge_error(&e);
+                return crate::hints::refuse(e, hint);
             }
         };
         let picker = seed(
