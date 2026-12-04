@@ -10,17 +10,13 @@ let
   modelsPullDir = "/home/mhuber/models";
   agentsA1 = import ./Agents-A1.nix { inherit modelsPullDir; };
   gemma4 = import ./gemma4.nix { inherit modelsPullDir; };
-  minimaxM2_7 = import ./MiniMax-M2.7-GGUF.nix { inherit modelsPullDir; };
+  # minimaxM2_7 = import ./MiniMax-M2.7-GGUF.nix { inherit modelsPullDir; };
   nemotron3Super = import ./Nemotron-3-Super.nix { inherit modelsPullDir; };
   kolibri1_1 = import ./Kolibri-1.1.nix {
     inherit modelsPullDir;
     inherit (pkgs) llama-cpp-kolibri;
   };
-  # Disabled (too large to serve): amdModels is empty, see
-  # ./MiMo-V2.6-Flash.nix. Keep the import so the definitions do not
-  # bit-rot; re-add `++ withGroup "MoE" mimoV2_6_flash.amdModels` to
-  # amdModels below to re-enable.
-  mimoV2_6_flash = import ./MiMo-V2.6-Flash.nix { inherit modelsPullDir; };
+  # mimoV2_6_flash = import ./MiMo-V2.6-Flash.nix { inherit modelsPullDir; };
   qwen3_6_35B-A3B = import ./Qwen3.6-35B-A3B.nix { inherit modelsPullDir; };
   qwen4_35B-A3B = import ./Qwen4-35B-A3B.nix { inherit modelsPullDir; };
   qwen3_6_35B-A3B-multiGpu = qwen3_6_35B-A3B.multiGpuModels;
@@ -101,7 +97,6 @@ let
     ++ withGroup "MoE" qwen4_35B-A3B.amdModels
     ++ withGroup "MoE" ornith.amdModels
     ++ gemma4.amdModels
-    ++ minimaxM2_7.amdModels
     ++ nemotron3Super.amdModels
     ++ agentsA1.amdModels
     ++ qwen3_235B.amdModels
