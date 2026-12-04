@@ -1,11 +1,12 @@
 # Design: backends
 
 Status: decision record, reconciled with the completed source audit at
-`7846d39c36` and pinned nono **0.80.0**. This audit launched no live
+`7846d39c36` and the pinned nono of that revision (the pin itself is a
+fact of flake.lock, not of this record). This audit launched no live
 sandboxes. **Shipped** below means implemented, not live-validated for
 every combination; **proposed** marks unimplemented plans. Historical
-0.74.0 audits and live logs remain evidence for their recorded versions
-and workloads, not acceptance of today's full matrix.
+audits and live logs remain evidence for their recorded revisions and
+workloads, not acceptance of today's full matrix.
 
 This file holds decisions and their rationale about backend confinement.
 Use the [current six-backend comparison](../backend-comparison.md) for
@@ -84,10 +85,11 @@ Filesystem-wise, nono adds little over bubblewrap. The view is
 already minimal, and the grants come from the same layout, so a
 layout bug would produce a matching grant. The value of this backend
 is the egress policy and seccomp mediation. The bubblewrap backend
-has neither. **Shipped in pinned 0.80.0:** the generated profile's
+has neither. **Shipped:** the generated profile's
 pathname AF_UNIX mediation installs seccomp even with unrestricted
-IP networking. The earlier nono 0.74.0 `Seccomp: 0` observation was
-historical, not the current generated-profile behavior. nono runs in
+IP networking. The earlier `Seccomp: 0` observation (bd myconfig-6di.4.6,
+the first nono audit) was historical, not the current generated-profile
+behavior. nono runs in
 every network mode, so the backend still has one process-chain shape.
 
 #### Network
@@ -99,7 +101,7 @@ every network mode, so the backend still has one process-chain shape.
 | `network = "shared"` (bool `true`), no allowlist | `--share-net` | no network flag (nono's default is outbound allowed) |
 | `network = "shared"`, allowlist (config.md D21) | `--share-net` | `--allow-domain`, `--allow-connect-port`, `--listen-port` per merged entry |
 
-**Shipped policy semantics (nono 0.80.0):** the default `Auto`
+**Shipped policy semantics:** the default `Auto`
 execution strategy installs proxy supervision for domain policy.
 `allow-domains` and `connect-ports` are NOT a conjunction:
 
@@ -118,7 +120,7 @@ effective bypass.
 **UDP, raw sockets and io_uring under the restricted paths (bd
 myconfig-n8kv.4, the omac stage2 precedent): ruled out as a gap —
 the pinned nono already covers exactly that shape.** Source audit
-of the build's actual pin (nixos-unstable 0490633, nono 0.82.0,
+of the build's actual pin (nixos-unstable `0490633`,
 `crates/nono/src/sandbox/linux.rs` + its own
 `execution_strategy_run.rs` test), no mysbx-side filter needed:
 
@@ -213,14 +215,16 @@ The pathname AF_UNIX mediation filter traps every pathname
 before every user/group lookup. The path is not in the view, so no
 capability covers it and each probe is denied — benign (glibc falls
 back to files/DNS) but loud: the run footer's "IPC denial:" block
-lists the probes. The historical nono 0.74.0 audit found no knob to
+lists the probes. The historical nono audit (bd myconfig-7ov) found
+no knob to
 quieten it — `diagnostics.suppress_system_services` hid only
 profile-prompt entries, and `--no-diagnostics` gated only the failure
 footer, not the successful session's denial block. This explains the
 known-benign nscd/dbus observations in that log, not a fresh live test
-of 0.80.0. Current denial reporting has its own budget (below), so the
-footer need not enumerate every denial. Name operations against paths
-the view deliberately does not carry are expected; other entries are
+of the current pin. Current denial reporting has its own budget
+(below), so the footer need not enumerate every denial. Name
+operations against paths the view deliberately does not carry are
+expected; other entries are
 worth reading.
 
 #### Pathname mediation replaces connect-ENOENT with a policy denial (bd myconfig-bk2)
@@ -230,9 +234,10 @@ a CONNECT's target child-relative and `canonicalize()`s it
 (`crates/nono-cli/src/exec_strategy/supervisor_linux.rs`,
 `decide_af_unix_pathname`). A nonexistent socket target cannot
 canonicalize and is denied before the kernel can answer ENOENT.
-**Shipped in 0.80.0:** normal policy denials return **EACCES, not
+**Shipped:** normal policy denials return **EACCES, not
 EPERM**; a nonexistent target still does NOT preserve ENOENT-retry
-semantics. The earlier EPERM observation belongs to nono 0.74.0.
+semantics. The earlier EPERM observation belongs to the historical
+nono audit (bd myconfig-bk2).
 
 The historical herdr race and workaround remain relevant rationale:
 its TUI spawned the background server and immediately connected;
@@ -249,14 +254,15 @@ so its attach connect never targets an unbound pathname.
 
 #### Pathname policy and denial-reporting budgets are separate (bd myconfig-27o)
 
-**Shipped in pinned 0.80.0:** allowed pathname bind/connect operations
+**Shipped:** allowed pathname bind/connect operations
 no longer consume the old 10/s, burst-5 limiter. Denial reporting has
 a separate **20/s, burst-50** budget. Exhausting that reporting budget
 suppresses reports, not operations: it does not change an allow/deny
 decision or turn an allowed operation into a denial. Normal policy
 denials use EACCES. A quiet footer is not proof that no denial occurred.
 
-**Historical rationale (nono 0.74.0):** `supervisor_linux.rs` used
+**Historical rationale (the rate-limit-era nono of bd
+myconfig-27o):** `supervisor_linux.rs` used
 `RateLimiter::new(10, 5)` for trapped operations. Exhaustion denied
 with EPERM before `record_af_unix_ipc_denial`, leaving only a debug
 message. On f13, herdr's binds/NSS probes/API connects exhausted that
@@ -286,7 +292,7 @@ it is NOT a current requirement that every AF_UNIX poll run at most
   `/mysbx-home` grant does not collide with them.
 - **No network use by the launcher**: `NONO_NO_UPDATE_CHECK=1`.
 - **Waypipe display**: shipped; the refusal was lifted after the
-  historical nono 0.74.0 audit (bd myconfig-6di.4.6).
+  historical nono audit (bd myconfig-6di.4.6).
   Source-audit of that version's filter tables
   (`crates/nono/src/sandbox/linux.rs`): the block-all and TCP-only
   static baselines trap socket()/socketpair()/io_uring only — AF_UNIX
@@ -303,7 +309,7 @@ it is NOT a current requirement that every AF_UNIX poll run at most
   grant the run reports `bind ... (no matching unix_socket
   capability)` — the refusal dies exactly where the grant boundary
   is. That historical probe does not establish all current network
-  combinations. In pinned 0.80.0 the generated pathname mediation
+  combinations. In the current pin the generated pathname mediation
   filter also installs under the shared, unrestricted-IP default.
 - **Unused nono features**: credential injection, TLS interception,
   rollbacks and audit sessions.
@@ -316,7 +322,7 @@ bubblewrap backend (config.md D15). The sandbox SSH key is at
 pin. The multiplexer socket directory `/mysbx-home/.mysbx-tmux`
 (config.md D16/D17) exists again. The multiplexer also needs nono's
 unix-socket grant: `--allow-unix-socket-dir-bind` on the socket dir
-(bd myconfig-6di.4.5, historical nono 0.74.0 audit — connect AND bind
+(bd myconfig-6di.4.5, the historical nono audit — connect AND bind
 on any direct-child socket, exactly the entry scripts' `$TMUX_TMPDIR/socket`
 shape), emitted when a session starts. The grant follows the selected
 entry ([`Multiplexer::unix_socket_dirs`]): herdr's API dir
@@ -353,14 +359,14 @@ configuration, not an untrusted-repository escape.
 
 #### Rationale
 
-- The original nono 0.74.0 audit established the layering rationale:
+- The original nono audit (bd myconfig-6di.4.x) established the layering rationale:
   nono has no mount namespace or path remap of its own; it adds
   Landlock, seccomp and its proxy/supervisor policy. This remains
-  the architecture with pinned 0.80.0. Its own documentation rejects
+  the architecture with the current pin. Its own documentation rejects
   mount namespaces for portability ("Why not mount namespaces?" in
   `docs/cli/internals/security-model.mdx`).
-- Historical live evidence: the chain was tested with nono 0.74.0
-  inside a mysbx bubblewrap sandbox. Landlock applies inside the
+- Historical live evidence: the chain was tested with the then-pinned
+  nono inside a mysbx bubblewrap sandbox. Landlock applies inside the
   user namespace. nono resolves
   its paths in bubblewrap's mount namespace: a remapped
   `/mysbx-home/.config/git` is readable, a write to it fails with

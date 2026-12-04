@@ -7381,7 +7381,7 @@ fn nono_golden_multiplexer_session() {
     // replaces the shell as the payload (cli.md D11, the bwrap
     // layout's mux_entry requirement still holds), and the mux socket
     // dir gains its UNIX-SOCKET grant: `--allow-unix-socket-dir-bind`
-    // (nono 0.74.0), connect+bind on any direct-child socket of
+    // (the pinned nono), connect+bind on any direct-child socket of
     // `/mysbx-home/.mysbx-tmux` — the filesystem side is the home's rw
     // grant. `TMUX_TMPDIR` travels in the PAYLOAD env segment now
     // (Two environments: it is payload infrastructure, set by the
@@ -7544,7 +7544,7 @@ fn nono_golden_shared_network() {
     // the netns — `--share-net`, the resolver binds and the ro
     // `/nix/var/nix` bind exactly like the bubblewrap backend's
     // shared run — and nono adds NO network flag: outbound is
-    // nono 0.74.0's default, and `--allow-net` is deprecated. The
+    // nono's default, and `--allow-net` is deprecated. The
     // daemon socket is granted (bubblewrap parity, the no-allowlist
     // case of bd myconfig-nj9).
     let argv = nono_layered_argv(
@@ -8091,7 +8091,7 @@ fn nono_two_environments_the_env_segment_applies_the_payload_env() {
 #[test]
 fn nono_tmpdir_stays_sandbox_private() {
     // bd myconfig-7hh: the sidecar must stay unreachable through temp
-    // paths. Verified in nono 0.74.0 source (`validated_tmpdir()`): an
+    // paths. Verified in the pinned nono source (`validated_tmpdir()`): an
     // UNSET TMPDIR falls back to `/tmp`, and the `system_write_linux`
     // group grants `$TMPDIR` — so an unset TMPDIR in nono's env would
     // have the profile grant the HOST /tmp. The INFRA env therefore

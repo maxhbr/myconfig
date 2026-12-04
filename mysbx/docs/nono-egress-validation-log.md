@@ -19,7 +19,7 @@ it.
 ## The decision: `--block-net` + one `--allow-connect-port`
 
 The bead left two options open. Both were measured against the pinned
-nono (0.81.0 at the time of writing; `nono run --help` is the
+nono (`nono run --help` is the
 authority for the flag set).
 
 | argv tail | payload reaches the relay | payload can bind the port | UDP / raw sockets |

@@ -6,7 +6,8 @@ SPDX-License-Identifier: MIT
 # Current backend and option comparison
 
 This page describes implemented behavior, not a roadmap. The source audit
-used commit `7846d39c36` and the pinned nono **0.80.0**. No live sandbox was
+used commit `7846d39c36` and the nono pinned by flake.lock at that
+revision. No live sandbox was
 launched for that audit. Historical live results are identified separately
 below; static tests and `doctor` do not establish live enforcement.
 
@@ -89,7 +90,7 @@ the sandbox reaches ONLY the host LiteLLM endpoint plus a relay to
 the broker's Unix socket. **bubblewrap** and the
 layered **nono** backend enforce it (nono adds `--block-net` and one
 `--allow-connect-port` for the relay, so UDP, raw sockets and
-io_uring are denied too — the pinned nono 0.82.0's own baselines,
+io_uring are denied too — the pinned nono's own baselines,
 audited in backends.md D1; bd myconfig-n8kv.4); **podman-gvisor**,
 **microvm-qemu**, **krun** and **microvm-ch** enforce it too (their
 transports below); the podman-krun backend REFUSES it (exit 70)
@@ -151,7 +152,7 @@ QEMU's SLiRP gateway are not interchangeable. Under `"proxy-only"`
 the single forwarder socket is the only path, reachable through the
 in-sandbox relay.
 
-| Nono configuration | Meaning in pinned 0.80.0 |
+| Nono configuration | Meaning under the current pin |
 | --- | --- |
 | No allowlist | Unrestricted IP networking; pathname Unix-socket mediation still installs a seccomp filter |
 | `connect-ports` without domains | Destination-port grants without destination-host restrictions; DNS is not added automatically |

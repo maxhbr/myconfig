@@ -4,7 +4,8 @@ Evidence for the `[masked]`/`[protected]`/`deny-paths`/deny-scan keys
 (bd myconfig-f852, config.md D37): the materialization-at-launch
 contract on BOTH layered bind backends — bubblewrap alone and the nono
 tier on top of it. Recorded from live sandboxed sessions on the dev
-binary (`mysbx-rs/target/debug/mysbx`, bwrap 0.13.1, nono 0.80.0,
+binary (`mysbx-rs/target/debug/mysbx` with the then-pinned bwrap
+and nono,
 the mysbx nono profile of `nix/mysbx.nix`)
 
 ## The fixture

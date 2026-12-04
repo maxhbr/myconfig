@@ -305,7 +305,7 @@ The canonicalization also records the source KIND (bd myconfig-2pv):
 directory versus single regular file. bubblewrap binds both the same
 way, but nono's Landlock grants differ — a file dest needs
 `--allow-file`/`--read-file`, a directory grant on a file path is
-refused by nono (the original probe used 0.74.0). The kind never widens anything: it is
+refused by nono (the original probe is bd myconfig-2pv). The kind never widens anything: it is
 metadata of the resolved source, re-derived on every load.
 
 Resolution and canonicalization happen when the config is loaded, before
@@ -1270,8 +1270,8 @@ channel.
 vsock or an explicitly forwarded TCP port; the existing host Unix-socket
 bind is not sufficient. The layered nono path has grants for the fake
 compositor socket and the per-run channel directory. Its recorded live
-probe used nono 0.74.0 (bd myconfig-6di.4.6); it is not a fresh 0.80.0
-acceptance run.
+probe used the then-pinned nono (bd myconfig-6di.4.6); it is not a fresh
+acceptance run against the current pin.
 
 ### D20: `network = "proxy-only"` is a profile, not an allowlist (bd myconfig-mo3.2, myconfig-t24)
 
@@ -1437,7 +1437,7 @@ myconfig-ew9s, docs/design/egress-connect.md). The refusal fires
 while the argv is laid out, BEFORE the `--dry-run` early return, so a
 dry run audits it too.
 
-**Pinned nono 0.80.0 distinguishes policy layers.** With ports only,
+**The pinned nono distinguishes policy layers.** With ports only,
 listed destination ports have no destination-host restriction and no
 implicit DNS grant. With domains, the default `Auto` policy runs a
 hostname-filtering proxy and denies direct remote connections.

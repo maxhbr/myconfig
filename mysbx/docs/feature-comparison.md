@@ -65,7 +65,7 @@ spelled out rather than implied by the name.
 | `gvisor` | gVisor Sentry (user-space kernel) in rootless podman | the runsc sandbox process (subuid-mapped) | `gvisor-agent-sandbox/README.md` |
 | `microvm` | Cloud Hypervisor guest kernel, guest `agent` user, root-owned host side | the VMM (a systemd unit per slot) | `microvm/docs/agent-microvm-security-model.md` |
 | `mysbx/bubblewrap` | `--unshare-all` + `--clearenv`, tmpfs `/mysbx-home`, host kernel | your uid on the host | `bwrap.rs`, `config.md` D9, D14 |
-| `mysbx/nono` | the bubblewrap view plus Landlock grants from the resolved layout; pinned nono 0.80.0 installs pathname AF_UNIX seccomp mediation even with unrestricted IP networking (`AllowAll`) | your uid on the host | `nono.rs`, `nix/mysbx.nix` profile; current guide |
+| `mysbx/nono` | the bubblewrap view plus Landlock grants from the resolved layout; the pinned nono installs pathname AF_UNIX seccomp mediation even with unrestricted IP networking (`AllowAll`) | your uid on the host | `nono.rs`, `nix/mysbx.nix` profile; current guide |
 | `mysbx/podman-gvisor` | gVisor Sentry, `--cap-drop=ALL`, `no-new-privileges`, `--read-only`, keep-id user | the runsc process | `podman_gvisor.rs` |
 | `mysbx/podman-krun` | libkrunfw guest kernel. VMM and guest share one security context | the VMM = your rootless podman process | `backends.md` D2 "Threat model delta vs. gVisor" |
 | `mysbx/krun` | libkrunfw guest kernel; launcher/VMM and in-process file server inside host bubblewrap | the launcher and its bubblewrap-visible host resources (your uid) | `krun.rs`, `backends.md` D3 |
@@ -109,8 +109,9 @@ denies direct remote connections: mixed grants do not demonstrate an
 arbitrary-host bypass. Proxy bypass settings derived from the ports can
 instead cause connectivity conflicts. Test the exact policy before
 recommending it; see the [current guide](./backend-comparison.md).
-The old nono 0.74.0 AF_UNIX rate-limit observations are historical, not
-a current contract for pinned 0.80.0.
+The old nono AF_UNIX rate-limit observations (bd myconfig-27o,
+the rate-limit-era audit) are historical, not
+a current contract for the pinned nono.
 
 Model endpoint transport differs: bwrap/nono use the shared host
 namespace (subject to nono policy), direct krun uses TSI, and QEMU uses
@@ -261,7 +262,7 @@ wrapper, `nix/browser.nix`) goes on the bwrap/nono `PATH` through
 | `gvisor` | `defaultCommand` = herdr in the container. `shell` / `logs` attach to a running session | `gvisor-agent-sandbox/README.md` |
 | `microvm` | host-side workmux `microvm-<agent>` panes. `agent-run herdr` in the guest | `microvm/workmux.nix`, `agents.nix` |
 | `mysbx/bubblewrap` | `multiplexer = tmux \| workmux \| herdr \| aoe \| orca \| none`. Tmux socket dir `/mysbx-home/.mysbx-tmux`; herdr has a separate API dir. `--multiplexer` sets the choice for one run. The generated user layer defaults to `workmux` where that integration is enabled | `config.md` D16/D17, `cli.md` D14 |
-| `mysbx/nono` | the same except `orca`. `--allow-unix-socket-dir-bind` + pathname AF_UNIX mediation; old 0.74.0 rate-limit observations are not current 0.80.0 guarantees | `nono.rs`, current guide |
+| `mysbx/nono` | the same except `orca`. `--allow-unix-socket-dir-bind` + pathname AF_UNIX mediation; old rate-limit-era observations are not current guarantees | `nono.rs`, current guide |
 | `mysbx/podman-gvisor`, `mysbx/podman-krun` | `tmux \| workmux \| herdr \| aoe \| none`, from image entries (`podman.muxEntries`). tmux dir `/mysbx-home/.mysbx-tmux` (gvisor), `/dev/shm/mysbx-tmux` (podman-krun). `orca` refused | `podman_gvisor.rs` |
 | `mysbx/krun`, `mysbx/microvm-qemu` | `tmux \| workmux \| herdr \| aoe \| none`, pinned direct guest entries; `orca` refused; sockets guest-local | `krun.rs`, shared guest init |
 
