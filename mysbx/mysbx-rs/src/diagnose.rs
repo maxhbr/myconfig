@@ -35,6 +35,12 @@ use std::path::{Path, PathBuf};
 /// How many trailing decision lines `--verbose` shows per run.
 const TRAILING_LINES: usize = 10;
 
+/// The marker every teaching line opens with — the ONE spelling both
+/// halves of the vocabulary share (bd myconfig-urlf): the broker's
+/// deny path BUILDS the sentence from it, and [`deny_guidance`]
+/// FINDS the sentence by it. Rewording it moves both sides together.
+pub const DENY_MARKER: &str = "mysbx: egress denied: ";
+
 /// The teaching line of a denial (bd myconfig-whpt, docs/design/
 /// egress.md E4's `why` vocabulary): the ONE sentence the payload
 /// and the operator both see, naming the refused target and where
@@ -47,7 +53,7 @@ const TRAILING_LINES: usize = 10;
 /// non-interactive doctrine), and nothing about it grants anything.
 pub fn teaching_hint(host: &str, port: u16) -> String {
     format!(
-        "mysbx: egress denied: {host}:{port} is not in the broker's CONNECT lane. \
+        "{DENY_MARKER}{host}:{port} is not in the broker's CONNECT lane. \
          The operator allows a target with the `allow-domains`/`connect-ports` or \
          `[[host-services]]` keys of the sidecar config.toml (`mysbx edit`), and \
          `mysbx diagnose egress` reads past decisions back."
@@ -217,15 +223,15 @@ fn print_run(log: &RunLog, verbose: bool) {
     // E4's `why` vocabulary): the broker's deny ANSWER and the log's
     // `deny` reason say the same thing, and so does the report — the
     // operator reading a past denial sees the same guidance the
-    // payload saw live. Rendered per run (the guidance is the same
-    // sentence for every denied target of the run, so one line
-    // suffices — the verbose trailing lines name each target).
-    if log.count("deny") > 0 {
-        for decision in log.decisions.iter().filter(|d| d.event == "deny") {
-            if let Some(hint) = deny_guidance(&decision.why) {
-                println!("  guidance:     {hint}");
-                break;
-            }
+    // payload saw live. ONE line PER DENIAL, not per run: the hint
+    // names its own target, so a multi-denial run whose second target
+    // was hidden under `--verbose` (bd myconfig-urlf) now shows every
+    // refused target's guidance (a deny without the marker — an
+    // older broker's line — renders nothing rather than a fabricated
+    // hint).
+    for decision in log.decisions.iter().filter(|d| d.event == "deny") {
+        if let Some(hint) = deny_guidance(&decision.why) {
+            println!("  guidance:     {hint}");
         }
     }
     if !verbose {
@@ -247,12 +253,21 @@ fn print_run(log: &RunLog, verbose: bool) {
 
 /// The teaching line a broker `deny` records in its `why`, or
 /// `None` when the line carries no marker: the deny `why` ends with
-/// the shared hint (`…; mysbx: egress denied: <target> is not in
-/// the broker's CONNECT lane. …`, bd myconfig-whpt), so the marker
-/// to the end of the string IS the hint — extracted, never
-/// re-worded, so the report and the live answer cannot drift.
+/// the shared hint (`…; <marker><target> is not in the broker's
+/// CONNECT lane. …`, bd myconfig-whpt), so the marker
+/// ([`DENY_MARKER`]) to the end of the string IS the hint —
+/// extracted, never re-worded, so the report and the live answer
+/// cannot drift.
 fn deny_guidance(why: &str) -> Option<&str> {
-    why.find("mysbx: egress denied:").map(|at| &why[at..])
+    deny_guidance_by(why, DENY_MARKER)
+}
+
+/// The extraction half, against an explicit marker — the shape the
+/// `rewording_the_marker_cannot_break_extraction` test drives with
+/// hypothetical spellings, so it exercises THIS function rather than
+/// a copy of its body.
+fn deny_guidance_by<'a>(why: &'a str, marker: &str) -> Option<&'a str> {
+    why.find(marker).map(|at| &why[at..])
 }
 
 /// One run as a single JSON object: what `--json` prints.
@@ -276,6 +291,52 @@ fn render_json(log: &RunLog) -> String {
     )
 }
 
+/// The durable consolidation log's path under an egress root.
+pub fn durable_path(root: &Path) -> PathBuf {
+    root.join("log.jsonl")
+}
+
+/// The decision sources of an egress root (docs/design/egress.md E4/
+/// E7): the surviving per-run `<pid>/decisions.jsonl` files plus the
+/// durable `log.jsonl`. SHARED by `diagnose egress` (as the runs it
+/// summarizes) and `watch egress` (as the files it tails) so the
+/// asserted equivalence — "the same sources `mysbx diagnose egress`
+/// reads" — is a compiler-checked fact, not prose (bd
+/// myconfig-urlf).
+///
+/// Returns the per-run paths with the pid each directory names (a
+/// missing root is an empty list, not an error — a tail of a sidecar
+/// that has never seen a brokered run starts with just the durable
+/// path, and `read_logs` reads its own missing file as empty too).
+/// Any OTHER read failure of the root is an error the caller reports
+/// — `read_logs` refuses with it (the verb's exit-70 contract for a
+/// sidecar it cannot read) while the watcher maps it to an empty set
+/// (a poll that cannot list retries next cycle). `only` narrows the
+/// per-run paths to one launcher pid — `watch --run`'s directory
+/// filter (PR-119 finding 12); `None` keeps every run.
+pub fn sources(root: &Path, only: Option<u32>) -> Result<(Vec<(u32, PathBuf)>, PathBuf), String> {
+    let entries = match std::fs::read_dir(root) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return Ok((Vec::new(), durable_path(root)));
+        }
+        Err(e) => return Err(format!("cannot read {}: {e}", root.display())),
+    };
+    let mut runs = Vec::new();
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let Ok(pid) = name.parse::<u32>() else {
+            continue;
+        };
+        if only.is_some_and(|want| pid != want) {
+            continue;
+        }
+        runs.push((pid, entry.path().join("decisions.jsonl")));
+    }
+    runs.sort_by_key(|(pid, _)| *pid);
+    Ok((runs, durable_path(root)))
+}
+
 /// Read every run the egress root still knows about, newest pid first:
 /// each surviving `<pid>/decisions.jsonl` directory, plus the runs the
 /// sweep already reclaimed, reconstructed from the durable `log.jsonl`
@@ -285,18 +346,10 @@ fn render_json(log: &RunLog) -> String {
 /// has written one yet); any other read failure is an error the caller
 /// reports.
 fn read_logs(root: &Path) -> Result<Vec<RunLog>, String> {
-    let entries = match std::fs::read_dir(root) {
-        Ok(entries) => entries,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(e) => return Err(format!("cannot read {}: {e}", root.display())),
-    };
+    // The surviving per-run directories, newest pid first (the final
+    // sort is global).
     let mut logs = Vec::new();
-    for entry in entries.flatten() {
-        let name = entry.file_name().to_string_lossy().into_owned();
-        let Ok(pid) = name.parse::<u32>() else {
-            continue;
-        };
-        let path = entry.path().join("decisions.jsonl");
+    for (pid, path) in sources(root, None)?.0 {
         let text = match std::fs::read_to_string(&path) {
             Ok(text) => text,
             // A run directory whose log was never written (the broker
@@ -315,7 +368,7 @@ fn read_logs(root: &Path) -> Result<Vec<RunLog>, String> {
     // reconstructs the same per-run summary a live directory holds
     // (E7). A surviving directory is the live record, so its pid wins
     // over the history on overlap.
-    let durable = root.join("log.jsonl");
+    let durable = durable_path(root);
     let text = match std::fs::read_to_string(&durable) {
         Ok(text) => text,
         // No sweep has consolidated under this sidecar yet: no run was
@@ -459,6 +512,90 @@ mod tests {
         assert_eq!(deny_guidance(&why), Some(hint.as_str()));
         assert_eq!(deny_guidance("pid 9 uid 0 -> x:1: old broker deny"), None);
         assert_eq!(deny_guidance(""), None);
+    }
+
+    #[test]
+    fn rewording_the_marker_cannot_break_extraction() {
+        // bd myconfig-urlf: the builder and the finder share one
+        // constant, so a rewording moves both sides together. The
+        // loop drives the real extraction against hypothetical
+        // markers: a why carrying the marker it was built with
+        // extracts, and the shipped pair stays coupled whatever the
+        // marker says.
+        for marker in [
+            "mysbx: egress denied: ",
+            "mysbx: egress refused: ",
+            "a completely different spelling: ",
+        ] {
+            let expected = format!("{marker}x:1 is not in the lane");
+            let why = format!(
+                "pid 9 uid 0 -> x:1: the rule that refused; {marker}x:1 is not in the lane"
+            );
+            assert_eq!(
+                deny_guidance_by(&why, marker),
+                Some(expected.as_str()),
+                "extraction finds the marker it was built with: {why}"
+            );
+            // The shipped pair: the produced hint always starts with
+            // the searched marker, and the shipped extraction is
+            // EXACT — a why carrying only a hypothetical spelling
+            // extracts nothing.
+            assert!(teaching_hint("example.com", 443).starts_with(DENY_MARKER));
+            if marker != DENY_MARKER {
+                assert_eq!(deny_guidance(&why), None, "extraction is exact: {why}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_teaching_hint_carries_the_marker_exactly_once() {
+        // The sentence OPENS with the marker and never repeats it:
+        // extraction takes the marker to the END of the `why`, so a
+        // second occurrence inside the hint body would swallow the
+        // rest of a `why` that continues after it.
+        let hint = teaching_hint("example.com", 443);
+        assert!(hint.starts_with(DENY_MARKER), "{hint}");
+        assert_eq!(hint.matches(DENY_MARKER).count(), 1, "{hint}");
+    }
+
+    #[test]
+    fn sources_enumerates_the_run_dirs_with_their_pids_and_the_durable_path() {
+        // The per-run directories appear as `<pid>/decisions.jsonl`
+        // with the pid each directory names (the key `read_logs`
+        // groups by and `watch --run` filters on), newest pid first,
+        // the durable path beside them; `only` narrows the per-run
+        // set.
+        let root =
+            std::env::temp_dir().join(format!("mysbx-diagnose-sources-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        for name in ["11", "99", "notapid"] {
+            let dir = root.join(name);
+            std::fs::create_dir_all(&dir).unwrap();
+        }
+        let (runs, durable) = sources(&root, None).unwrap();
+        let _ = std::fs::remove_dir_all(&root);
+        assert_eq!(
+            runs,
+            vec![
+                (11, root.join("11").join("decisions.jsonl")),
+                (99, root.join("99").join("decisions.jsonl"))
+            ]
+        );
+        assert_eq!(durable, root.join("log.jsonl"));
+        // The `--run` filter: only that run's directory survives.
+        let root =
+            std::env::temp_dir().join(format!("mysbx-diagnose-sources-{}", std::process::id()));
+        for name in ["11", "99"] {
+            std::fs::create_dir_all(root.join(name)).unwrap();
+        }
+        let (runs, durable) = sources(&root, Some(99)).unwrap();
+        let _ = std::fs::remove_dir_all(&root);
+        assert_eq!(runs, vec![(99, root.join("99").join("decisions.jsonl"))]);
+        assert_eq!(durable, root.join("log.jsonl"));
+        // A missing root is an empty source list, never an error.
+        let (runs, durable) = sources(&root, None).unwrap();
+        assert!(runs.is_empty());
+        assert_eq!(durable, root.join("log.jsonl"));
     }
 
     #[test]

@@ -13354,6 +13354,11 @@ fn diagnose_egress_renders_the_teaching_guidance_of_a_denial() {
     // operator's edit surfaces and the verb. A deny without the
     // marker (an older broker's line) renders no guidance rather
     // than a fabricated one.
+    //
+    // bd myconfig-urlf: the guidance is PER DENIAL, not one line per
+    // run — the hint names its own target, so a multi-denial run
+    // shows every refused target's teaching line, not just the
+    // first (the second no longer hides behind `--verbose`).
     let (inv, _repo, sidecar) = fixture("diagnose-egress-guidance", &[]);
     let dir = sidecar.join("egress").join("4242");
     std::fs::create_dir_all(&dir).unwrap();
@@ -13364,23 +13369,31 @@ fn diagnose_egress_renders_the_teaching_guidance_of_a_denial() {
             "\n",
             r#"{"ts":11,"pid":4242,"event":"deny","why":"pid 9 uid 0 -> example.com:443: host example.com is not in the allowed domains; mysbx: egress denied: example.com:443 is not in the broker's CONNECT lane. The operator allows a target with the `allow-domains`/`connect-ports` or `[[host-services]]` keys of the sidecar config.toml (`mysbx edit`), and `mysbx diagnose egress` reads past decisions back."}"#,
             "\n",
+            r#"{"ts":12,"pid":4242,"event":"deny","why":"pid 9 uid 0 -> other.example:443: port 8443 is not in the allowed connect-ports; mysbx: egress denied: other.example:443 is not in the broker's CONNECT lane. The operator allows a target with the `allow-domains`/`connect-ports` or `[[host-services]]` keys of the sidecar config.toml (`mysbx edit`), and `mysbx diagnose egress` reads past decisions back."}"#,
+            "\n",
             // An older broker's deny: no marker, no guidance line.
-            r#"{"ts":12,"pid":4242,"event":"deny","why":"pid 10 uid 0 -> old.example:443: host not in the allowed domains"}"#,
+            r#"{"ts":13,"pid":4242,"event":"deny","why":"pid 10 uid 0 -> old.example:443: host not in the allowed domains"}"#,
             "\n",
         ),
     )
     .unwrap();
     let (code, stdout, stderr) = run_command(spawn_with_args(&inv, &["diagnose", "egress"]));
     assert_eq!(code, 0, "stderr: {stderr}");
-    assert!(stdout.contains("2 denials"), "{stdout}");
-    assert!(
-        stdout.contains("guidance:"),
-        "the report renders the teaching line: {stdout}"
+    assert!(stdout.contains("3 denials"), "{stdout}");
+    let guidance_count = stdout.matches("guidance:").count();
+    assert_eq!(
+        guidance_count, 2,
+        "one guidance line per denial with a marker, none for the older broker's: {stdout}"
     );
     assert!(
         stdout.contains("mysbx: egress denied: example.com:443"),
-        "the guidance is the recorded hint, verbatim: {stdout}"
+        "the first target's guidance is the recorded hint, verbatim: {stdout}"
     );
+    assert!(
+        stdout.contains("mysbx: egress denied: other.example:443"),
+        "the SECOND target's guidance renders too, not only under --verbose: {stdout}"
+    );
+    assert!(!stdout.contains("old.example"), "{stdout}");
     assert!(
         stdout.contains("`allow-domains`/`connect-ports`"),
         "the guidance names the edit surfaces: {stdout}"
