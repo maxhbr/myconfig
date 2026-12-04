@@ -11,7 +11,7 @@ let
   agentsA1 = import ./Agents-A1.nix { inherit modelsPullDir; };
   gemma4 = import ./gemma4.nix { inherit modelsPullDir; };
   # minimaxM2_7 = import ./MiniMax-M2.7-GGUF.nix { inherit modelsPullDir; };
-  nemotron3Super = import ./Nemotron-3-Super.nix { inherit modelsPullDir; };
+  # nemotron3Super = import ./Nemotron-3-Super.nix { inherit modelsPullDir; };
   kolibri1_1 = import ./Kolibri-1.1.nix {
     inherit modelsPullDir;
     inherit (pkgs) llama-cpp-kolibri;
@@ -72,33 +72,11 @@ let
   ++ inkling.rtxModels;
 
   amdModels = map (model: model // { params = (model.params or [ ]) ++ [ "--no-mmap" ]; }) (
-    [
-      {
-        name = "NVIDIA-Nemotron-3-Nano-Omni-Q8_0";
-        capabilities = [ "vision" ];
-        path = "/models/ggml-org-NVIDIA-Nemotron-3-Nano-Omni/nemotron-3-nano-omni-ga_v1.0-Q8_0.gguf";
-        pull-models = {
-          target_directory = modelsPullDir;
-          hf_spec = [ "ggml-org/NVIDIA-Nemotron-3-Nano-Omni/nemotron-3-nano-omni-ga_v1.0-Q8_0.gguf" ];
-        };
-        ttl = 1800;
-      }
-      {
-        name = "qwen3.5-122B-A10B-Q5_K_M";
-        capabilities = [ "thinking" ];
-        path = "/models/unsloth-Qwen3.5-122B-A10B-GGUF/Q5_K_M/Qwen3.5-122B-A10B-Q5_K_M-00001-of-00003.gguf";
-        pull-models = {
-          target_directory = modelsPullDir;
-          hf_spec = [ "unsloth/Qwen3.5-122B-A10B-GGUF/Q5_K_M" ];
-        };
-        ttl = 1800;
-      }
-    ]
     ++ withGroup "MoE" qwen3_6_35B-A3B.amdModels
     ++ withGroup "MoE" qwen4_35B-A3B.amdModels
     # ++ withGroup "MoE" ornith.amdModels
     ++ gemma4.amdModels
-    ++ nemotron3Super.amdModels
+    # ++ nemotron3Super.amdModels
     ++ agentsA1.amdModels
     ++ qwen3_235B.amdModels
     ++ qwen3_8_27B.amdModels
