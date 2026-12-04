@@ -1234,6 +1234,29 @@ rewording can no longer break the pair. And the report renders one
 multi-denial run no longer hides its second and later targets
 behind `--verbose`.
 
+**70zp amendment — terminal-escape sanitization (bd
+myconfig-70zp, the idea file's item 6).** The one untrusted string
+that rides mysbx's own output is the CONNECT target inside a deny
+`why` (the payload authors the request line; `parse_line` unquotes
+the broker's JSON escapes back into raw bytes). Every operator-
+facing rendering of it — `diagnose egress`'s `guidance:` lines and
+`--verbose` trailing lines, `watch egress`'s live decision lines —
+goes through `diagnose::terminal_safe`: terminal-control sequences
+(CSI, OSC, the bare-ESC forms), the remaining C0/C1/DEL and the bidi
+overrides each collapse to one visible U+FFFD, so a hostile target
+cannot color, retitle, overstrike or reorder the operator's terminal
+and cannot silently shrink into a lookalike hostname either. The
+boundary is deliberately NOT everything mysbx prints: the log file
+keeps faithful bytes (it is data, already JSON-escaped by the
+broker's writer), the deny ANSWER body rides the payload's own
+connection, `--json` output quotes its strings, and broker-authored
+prose, config paths and session names (grammar-validated) stay
+verbatim. The same reasoning hardened the marker extraction
+(`deny_guidance` now takes the LAST marker): the broker appends its
+hint at the end of the `why`, so a payload planting the marker text
+inside its own target cannot select what the report renders as
+guidance.
+
 ### D34: `mysbx check` — the merged-config printout and the static invariants (bd myconfig-nj1s)
 
 `mysbx check` is the pure verb of the transparency workstream

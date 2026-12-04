@@ -136,6 +136,15 @@ drive fds the payload already has — the deny set lives host-side in
 the broker. A live UDP/QUIC probe on a networked host stays the
 follow-up entry's job (the 2026-11-16 template).
 
+**TIOCSTI and the wider dangerous-syscall class (bd myconfig-70zp):**
+audited against the pinned nono and bubblewrap, matrix and findings in
+[../tiocsti-syscall-audit.md](../tiocsti-syscall-audit.md). In one
+line: the nono layer blocks `ioctl(TIOCSTI)` on the host terminal
+only incidentally (Landlock V5+ `IoctlDev`, because the mysbx profile
+guards no device path — not below ABI 5); the bubblewrap backend blocks
+no terminal-injection vector at all and leans on the host's
+`dev.tty.legacy_tiocsti=0`. Follow-up: bd myconfig-v1ix.
+
 Rules for the allowlist case:
 
 - An allowlist must restrict outbound traffic. `listen-ports` alone

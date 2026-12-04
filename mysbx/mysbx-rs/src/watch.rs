@@ -347,6 +347,13 @@ fn follow(root: &std::path::Path, only: Option<u32>, verbose: bool) -> i32 {
                     if is_durable && only.is_some_and(|want| decision.pid != Some(want)) {
                         continue;
                     }
+                    // The `why` is the one field that can carry
+                    // payload-controlled bytes (a CONNECT target
+                    // inside a deny), so the live line renders through
+                    // the same terminal boundary the summarizing verb
+                    // uses (bd myconfig-70zp); the `raw:` print below
+                    // needs nothing — the broker's JSON writer already
+                    // escapes every control byte.
                     println!(
                         "{} {} {}  {}",
                         decision
@@ -358,7 +365,7 @@ fn follow(root: &std::path::Path, only: Option<u32>, verbose: bool) -> i32 {
                             .map(|p| p.to_string())
                             .unwrap_or_else(|| "-".to_owned()),
                         decision.event,
-                        decision.why
+                        crate::diagnose::terminal_safe(&decision.why)
                     );
                     if verbose {
                         println!("  raw: {line}");

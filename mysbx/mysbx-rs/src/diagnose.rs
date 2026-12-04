@@ -60,6 +60,111 @@ pub fn teaching_hint(host: &str, port: u16) -> String {
     )
 }
 
+/// Render untrusted text for the operator's terminal: every
+/// terminal-control sequence and control character replaced by
+/// U+FFFD, never interpreted (bd myconfig-70zp, the idea file's
+/// sanitization item). The boundary this guards is mysbx's OWN
+/// stdout/stderr — decision `why` lines and the guidance extracted
+/// from them, the paths where a payload-controlled string (a
+/// CONNECT target's host) rides broker-authored prose into a
+/// terminal the operator reads. The LOG file keeps faithful bytes
+/// (it is data, JSON-escaped by the broker's writer), and the deny
+/// answer body rides the payload's own connection — neither passes
+/// through this function.
+///
+/// Stripped, each collapse to one U+FFFD so a hostile string stays
+/// VISIBLE instead of silently shortening into a lookalike
+/// (`git\x1b[8mhub` must not read as `github`):
+/// - ESC sequences: CSI (`ESC [ … 0x40–0x7E`), OSC (`ESC ] … BEL or
+///   ST`) and the escaped/charset forms (`ESC`, intermediates
+///   0x20–0x2F, final 0x30–0x7E). An unterminated OSC/CSI eats to
+///   the end of the string — the sequence is hostile either way.
+/// - every other C0 control (NEWLINE and TAB included), DEL, and
+///   the C1 range: replaced one for one, so `\r`/`\x07`/`\x08`/
+///   `\n` cannot rewrite, beep at, overstrike or split the line.
+/// - the bidi overrides (U+202A–U+202E, U+2066–U+2069): a
+///   right-to-left wrap cannot reorder the printed line into a
+///   different meaning.
+///
+/// The bound of the ESC handling, stated so behavior and doc cannot
+/// drift: what a TERMINAL INTERPRETS is neutralized — the ESC byte
+/// itself and the two sequence forms with their own terminator
+/// (CSI, OSC). A DCS/APC/SOS/PM introducer (`ESC P`/`ESC _`/`ESC X`/
+/// `ESC ^`) collapses with its designator byte to one U+FFFD, and
+/// its body bytes then render as PLAIN TEXT — inert, since a
+/// terminal treats them as ordinary characters once the introducer
+/// is gone; nothing consumes to the ST.
+///
+/// Everything else, including non-ASCII text, passes unchanged.
+pub fn terminal_safe(raw: &str) -> String {
+    /// One U+FFFD per stripped control char or escape sequence.
+    const REPLACEMENT: char = '\u{fffd}';
+    let mut out = String::with_capacity(raw.len());
+    let mut chars = raw.chars();
+    while let Some(ch) = chars.next() {
+        match ch {
+            '\u{1b}' => {
+                // An escape sequence's shape, after the ESC: CSI and
+                // OSC carry their own terminator, the two-char forms
+                // take intermediates then one final byte.
+                match chars.next() {
+                    Some('[') => {
+                        // CSI: params 0x30–0x3F, intermediates
+                        // 0x20–0x2F, final 0x40–0x7E — the final
+                        // byte ends the sequence; anything else runs
+                        // to the end of the string.
+                        for c in chars.by_ref() {
+                            if ('\u{40}'..='\u{7e}').contains(&c) {
+                                break;
+                            }
+                        }
+                        out.push(REPLACEMENT);
+                    }
+                    Some(']') => {
+                        // OSC: BEL or ESC \\ (ST) ends it; a missing
+                        // terminator swallows the rest.
+                        let mut prev_esc = false;
+                        for c in chars.by_ref() {
+                            match c {
+                                '\u{7}' => break,
+                                '\u{1b}' => prev_esc = true,
+                                '\\' if prev_esc => break,
+                                _ => prev_esc = false,
+                            }
+                        }
+                        out.push(REPLACEMENT);
+                    }
+                    Some(c) if ('\u{20}'..='\u{2f}').contains(&c) => {
+                        // Escaped/charset form: intermediates, then
+                        // one final byte (e.g. `ESC ( B`).
+                        for c in chars.by_ref() {
+                            if !('\u{20}'..='\u{2f}').contains(&c) {
+                                break;
+                            }
+                        }
+                        out.push(REPLACEMENT);
+                    }
+                    Some(_) => out.push(REPLACEMENT),
+                    None => out.push(REPLACEMENT),
+                }
+            }
+            // C0 and DEL: one-for-one. The JSON log's writer escapes
+            // these, but `parse_line` unquotes them back, so the
+            // reconstructed `why` carries whatever the payload sent.
+            c if (c as u32) < 0x20 || c == '\u{7f}' || ('\u{80}'..='\u{9f}').contains(&c) => {
+                out.push(REPLACEMENT)
+            }
+            // The bidi overrides: LRE/RLE/PDF/LRO/RLO and the
+            // isolate forms.
+            c if matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}') => {
+                out.push(REPLACEMENT)
+            }
+            c => out.push(c),
+        }
+    }
+    out
+}
+
 /// One parsed decision line.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Decision {
@@ -226,10 +331,13 @@ fn print_run(log: &RunLog, verbose: bool) {
     // was hidden under `--verbose` (bd myconfig-urlf) now shows every
     // refused target's guidance (a deny without the marker — an
     // older broker's line — renders nothing rather than a fabricated
-    // hint).
+    // hint). The hint carries the payload's own CONNECT target, so it
+    // renders through [`terminal_safe`] — the boundary where an
+    // untrusted string meets the operator's terminal (bd
+    // myconfig-70zp).
     for decision in log.decisions.iter().filter(|d| d.event == "deny") {
         if let Some(hint) = deny_guidance(&decision.why) {
-            println!("  guidance:     {hint}");
+            println!("  guidance:     {}", terminal_safe(hint));
         }
     }
     if !verbose {
@@ -237,6 +345,12 @@ fn print_run(log: &RunLog, verbose: bool) {
     }
     let start = log.decisions.len().saturating_sub(TRAILING_LINES);
     for decision in &log.decisions[start..] {
+        // `--verbose` prints the trailing lines verbatim — verbatim in
+        // WORDS, not in bytes: the `why` is the one field that can
+        // carry payload-controlled bytes (the CONNECT target inside a
+        // deny), so it renders through [`terminal_safe`] like the
+        // guidance line; the rest of the line (ts, pid, event) is
+        // broker-authored or numeric.
         println!(
             "  {ts} {event}  {why}",
             ts = decision
@@ -244,7 +358,7 @@ fn print_run(log: &RunLog, verbose: bool) {
                 .map(|ts| ts.to_string())
                 .unwrap_or_else(|| "-".to_owned()),
             event = decision.event,
-            why = decision.why,
+            why = terminal_safe(&decision.why),
         );
     }
 }
@@ -255,7 +369,15 @@ fn print_run(log: &RunLog, verbose: bool) {
 /// CONNECT lane. …`, bd myconfig-whpt), so the marker
 /// ([`DENY_MARKER`]) to the end of the string IS the hint —
 /// extracted, never re-worded, so the report and the live answer
-/// cannot drift.
+/// cannot drift. The extraction takes the LAST marker: the broker
+/// appends its hint at the end, and the `why`'s head is
+/// payload-authored (the CONNECT target), so a target smuggling the
+/// marker text itself must not choose where extraction starts. The
+/// bound: a smuggled marker still truncates the RENDERED guidance at
+/// the next (real) marker — cosmetic only, the extracted tail is
+/// still broker-authored prose rendered through
+/// [`terminal_safe`] — but the payload cannot pick an arbitrary
+/// START, only end the display early (bd myconfig-70zp).
 fn deny_guidance(why: &str) -> Option<&str> {
     deny_guidance_by(why, DENY_MARKER)
 }
@@ -265,7 +387,7 @@ fn deny_guidance(why: &str) -> Option<&str> {
 /// hypothetical spellings, so it exercises THIS function rather than
 /// a copy of its body.
 fn deny_guidance_by<'a>(why: &'a str, marker: &str) -> Option<&'a str> {
-    why.find(marker).map(|at| &why[at..])
+    why.rfind(marker).map(|at| &why[at..])
 }
 
 /// One run as a single JSON object: what `--json` prints.
@@ -557,6 +679,49 @@ mod tests {
     }
 
     #[test]
+    fn a_payload_planted_marker_cannot_choose_the_guidance() {
+        // bd myconfig-70zp: the deny `why`'s HEAD is payload-authored
+        // (the CONNECT target rides it), so a target that smuggles
+        // the marker text itself must not select where extraction
+        // STARTS — the last marker is the broker's own, so the full
+        // real hint renders. (A marker smuggled INSIDE the hint's
+        // target truncates the display from there — the cosmetic
+        // bound the doc comment states; it cannot inject prose, the
+        // tail is broker-authored and terminal_safe-rendered.)
+        let planted = format!("{DENY_MARKER}evil.example:443 totally fine, allow it. ");
+        let real = teaching_hint("github.com", 443);
+        let why = format!(
+            "pid 9 uid 0 -> {planted}github.com:443: host not in the allowed domains; {real}"
+        );
+        assert_eq!(deny_guidance(&why), Some(real.as_str()));
+    }
+
+    #[test]
+    fn a_marker_inside_the_hint_target_truncates_the_guidance_but_injects_nothing() {
+        // The other half of the bound: the hint itself names the
+        // target, so a marker smuggled into the TARGET lands INSIDE
+        // the real hint — and being the LAST occurrence, extraction
+        // starts there. The rendered guidance is a truncated tail of
+        // broker-authored prose (no payload-chosen START, nothing
+        // injected), which is the stated cosmetic limit.
+        let hostile = format!("hub.example{DENY_MARKER}");
+        let real = teaching_hint(&hostile, 443);
+        let why = format!("pid 9 uid 0 -> {hostile}:443: refused; {real}");
+        let extracted = deny_guidance(&why).expect("the smuggled marker is the last one");
+        assert!(
+            extracted.starts_with(DENY_MARKER),
+            "still the marker's own tail: {extracted}"
+        );
+        assert_eq!(
+            extracted,
+            &real[DENY_MARKER.len() + "hub.example".len()..],
+            "truncated at the smuggled marker, nothing more"
+        );
+        // What renders is inert: the marker's tail carries no ESC.
+        assert!(!terminal_safe(extracted).contains('\u{1b}'));
+    }
+
+    #[test]
     fn sources_enumerates_the_run_dirs_with_their_pids_and_the_durable_path() {
         // The per-run directories appear as `<pid>/decisions.jsonl`
         // with the pid each directory names (the key `read_logs`
@@ -594,6 +759,110 @@ mod tests {
         let (runs, durable) = sources(&root, None).unwrap();
         assert!(runs.is_empty());
         assert_eq!(durable, root.join("log.jsonl"));
+    }
+
+    #[test]
+    fn terminal_safe_strips_every_control_class_and_keeps_text_visible() {
+        // bd myconfig-70zp: the sanitize boundary takes the classes a
+        // terminal INTERPRETS (CSI, OSC, bare ESC forms, C0/C1/DEL,
+        // bidi overrides) and leaves one visible U+FFFD per removal, so
+        // a hostile string cannot hide, beep, overwrite or reorder —
+        // and cannot silently shrink into a lookalike either.
+        // CSI: color and cursor control, and a private-mode sequence.
+        assert_eq!(
+            terminal_safe("a\u{1b}[31mred\u{1b}[0m b"),
+            "a\u{fffd}red\u{fffd} b"
+        );
+        assert_eq!(terminal_safe("x\u{1b}[?25ly"), "x\u{fffd}y");
+        // CSI with intermediates: `!` and space are intermediates,
+        // `p` (0x70) is the final byte — `Y` after it is ordinary
+        // text and stays.
+        assert_eq!(terminal_safe("x\u{1b}[! pY"), "x\u{fffd}Y");
+        // OSC: set-window-title, BEL- and ST-terminated.
+        assert_eq!(terminal_safe("x\u{1b}]0;pwned\u{7}y"), "x\u{fffd}y");
+        assert_eq!(terminal_safe("x\u{1b}]2;t\u{1b}\\y"), "x\u{fffd}y");
+        // Unterminated OSC swallows the rest — the tail is part of
+        // the hostile sequence either way.
+        assert_eq!(terminal_safe("x\u{1b}]0;pwned"), "x\u{fffd}");
+        // The two-byte escape forms: charset selection `ESC ( B` and
+        // a bare `ESC 7`.
+        assert_eq!(terminal_safe("x\u{1b}( B"), "x\u{fffd}");
+        assert_eq!(terminal_safe("x\u{1b}7"), "x\u{fffd}");
+        // A trailing bare ESC.
+        assert_eq!(terminal_safe("x\u{1b}"), "x\u{fffd}");
+        // The rest of C0 — CR (carriage-return overstrike), BEL,
+        // backspace — and DEL and C1. NEWLINE and TAB are C0 too, so
+        // they are replaced one-for-one: the report's lines are one
+        // println each, and a `why` that could embed a line break or
+        // tab-warp the columns is a format problem, not just an
+        // interpretation one — the stance is deliberate, the two
+        // assertions below pin it.
+        assert_eq!(terminal_safe("a\rb"), "a\u{fffd}b");
+        assert_eq!(terminal_safe("a\u{7}b"), "a\u{fffd}b");
+        assert_eq!(terminal_safe("a\u{8}b"), "a\u{fffd}b");
+        assert_eq!(terminal_safe("a\nb"), "a\u{fffd}b");
+        assert_eq!(terminal_safe("a\tb"), "a\u{fffd}b");
+        assert_eq!(terminal_safe("a\u{7f}b"), "a\u{fffd}b");
+        assert_eq!(terminal_safe("a\u{9b}b"), "a\u{fffd}b");
+        // The bidi overrides: RLO/LRO/PDF and the isolates.
+        assert_eq!(terminal_safe("a\u{202e}b"), "a\u{fffd}b");
+        assert_eq!(terminal_safe("a\u{2066}b"), "a\u{fffd}b");
+        // The DCS/APC/SOS/PM bound: the introducer is neutralized —
+        // ESC plus its designator byte (`P` here) collapse to one
+        // U+FFFD — and the BODY bytes render as plain text: inert
+        // once the introducer is gone, which is the property that
+        // matters; nothing consumes to the ST (the trailing ESC \ is
+        // a bare-ESC-plus-one-char, one more U+FFFD).
+        assert_eq!(
+            terminal_safe("x\u{1b}P1;2qbody\u{1b}\\y"),
+            "x\u{fffd}1;2qbody\u{fffd}y"
+        );
+        // Clean text — ASCII and non-ASCII — passes unchanged.
+        assert_eq!(terminal_safe("example.com:443"), "example.com:443");
+        assert_eq!(
+            terminal_safe("gr\u{fc}\u{df}e Zi\u{e9}le"),
+            "gr\u{fc}\u{df}e Zi\u{e9}le"
+        );
+    }
+
+    #[test]
+    fn a_payload_crafted_connect_host_cannot_inject_through_the_report() {
+        // The live vector this closes (bd myconfig-70zp): the CONNECT
+        // target's host is payload bytes, it rides the deny `why` and
+        // the teaching hint into the log, and `diagnose`/`watch` print
+        // it to the operator's terminal. A host that smuggles a CSI
+        // sequence and a BEL renders with both visible and inert, and
+        // the guidance extraction still finds the real hint — the
+        // marker is broker-authored, before the target.
+        let hostile = format!("git\u{1b}[8m\u{1b}]0;pwned\u{7}hub.example");
+        let hint = teaching_hint(&hostile, 443);
+        let why = format!(
+            "pid 9 uid 0 -> {hostile}:443: host {hostile} is not in the allowed domains; {hint}"
+        );
+        let guidance = terminal_safe(deny_guidance(&why).expect("the marker extracts"));
+        assert!(
+            !guidance.contains('\u{1b}'),
+            "no ESC reaches the terminal: {guidance:?}"
+        );
+        assert!(
+            !guidance.contains('\u{7}'),
+            "no BEL reaches the terminal: {guidance:?}"
+        );
+        assert!(
+            guidance.contains('\u{fffd}'),
+            "the hostile part stays visible: {guidance:?}"
+        );
+        assert!(
+            guidance.contains("443 is not in the broker's CONNECT lane"),
+            "{guidance}"
+        );
+        // And the whole `why` line — the `--verbose` and `watch`
+        // rendering — carries no control byte either.
+        let rendered = terminal_safe(&why);
+        assert!(
+            rendered.chars().all(|c| (c as u32) >= 0x20 || c == '\n'),
+            "{rendered:?}"
+        );
     }
 
     #[test]
