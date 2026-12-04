@@ -1,5 +1,12 @@
 # mysbx writable-grant hygiene live validation
 
+> **Scope / current status:** the probes below are live evidence for the
+> materialization-at-launch contract on the two layered bind backends
+> (bubblewrap alone and the nono tier on top), for the dev binary named
+> below — not acceptance of every current backend or of a wrapped
+> release build. The decision record is [config.md D37](design/config.md);
+> see the [current backend guide](./backend-comparison.md).
+
 Evidence for the `[masked]`/`[protected]`/`deny-paths`/deny-scan keys
 (bd myconfig-f852, config.md D37): the materialization-at-launch
 contract on BOTH layered bind backends — bubblewrap alone and the nono

@@ -102,14 +102,13 @@ run exits `70` before anything is created, including under `--dry-run`
 | `egress` (including `"proxy-only"`) | unknown schema key; rejected | same | same | same | same | same | same |
 | implicit host nix daemon `/nix/var/nix` | only with shared network | only with shared network and no allowlist | none | none | none (host-store db copy is not daemon access) | none (same) | none (same) |
 
-Nono domain and port grants are **not a conjunction**. Port-only grants
-are host-independent; domains use a hostname proxy. With both, Landlock
-has independent port grants, but the default proxy supervisor still
-denies direct remote connections: mixed grants do not demonstrate an
-arbitrary-host bypass. Proxy bypass settings derived from the ports can
-instead cause connectivity conflicts. Test the exact policy before
-recommending it; see the [current guide](./backend-comparison.md).
-The old nono AF_UNIX rate-limit observations (bd myconfig-27o,
+Nono domain and port grants are **not a conjunction**; mixed grants
+need live acceptance testing of the exact policy before they are
+recommended. The caveats, the per-configuration meaning table and the
+proxy-bypass conflict are canonical in the [current
+guide](./backend-comparison.md); the decision record is
+[backends.md D1](design/backends.md). The
+old nono AF_UNIX rate-limit observations (bd myconfig-27o,
 the rate-limit-era audit) are historical, not
 a current contract for the pinned nono.
 
@@ -210,11 +209,9 @@ what the **guest** sees, not the outer VM bubblewrap runtime view,
 which still includes the whole host store. It does not change Podman's
 image-owned store into a host-store bind.
 
-Fixed module-wiring gap (bd myconfig-9svh): the scratch size used
-to be pinned only when `podman.enable && krun.nix.enable`; it now
-flows from `krun.nix.scratchSize` through `config.scratchSize` on
-`krun.nix.enable` alone, so a direct-only/QEMU-only host that enables
-guest Nix receives the scratch disk. Nix binary availability does not
+The scratch-size wiring gap is fixed (bd myconfig-9svh): a
+direct-only/QEMU-only host that enables guest Nix receives the
+scratch disk. Nix binary availability does not
 imply a managed writable store. Complete baked-store live
 acceptance is still unrecorded; see the [current guide](./backend-comparison.md).
 
@@ -275,11 +272,10 @@ repo key.
 ## 13. Startup cost
 
 Historical timings exist, but not a controlled current six-backend
-benchmark. The early direct-krun **282 ms** spike is not a current
-wrapper benchmark. The later **25 min 42 s direct / 12.7 s Podman-krun**
-figures are complete smoke-suite durations, not isolated boot timings.
-QEMU's historical one-shot KVM timing is a different workload. These
-numbers do not justify a current speed ranking. By mechanism:
+benchmark, and the historical figures do not justify a current speed
+ranking — the workload caveats for the early krun spike, the
+direct/Podman smoke suites and the QEMU one-shot runs are canonical in
+the [current guide](./backend-comparison.md). By mechanism:
 
 | Candidate | Per-start work |
 | --- | --- |

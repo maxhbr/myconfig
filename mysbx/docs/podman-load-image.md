@@ -1,5 +1,8 @@
 # mysbx podman-load-image
 
+Status: **reference** — the `podman-load-image` command of the wrapped
+CLI, not a validation record.
+
 Load the shared agent image into the caller's Podman image storage.
 Both `podman-gvisor` and `podman-krun` use it. Direct `krun`,
 `microvm-qemu` and `microvm-ch` do not need this command. See the

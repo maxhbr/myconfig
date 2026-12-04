@@ -5,11 +5,14 @@ SPDX-License-Identifier: MIT
 
 # Current backend and option comparison
 
-This page describes implemented behavior, not a roadmap. The source audit
-used commit `7846d39c36` and the nono pinned by flake.lock at that
-revision. No live sandbox was
-launched for that audit. Historical live results are identified separately
-below; static tests and `doctor` do not establish live enforcement.
+Status: **implemented behavior, not a roadmap**. Canonical for the
+seven-backend option matrix and known gaps; the design records
+([backend decisions](design/backends.md), [configuration
+decisions](design/config.md)) hold the rationale. The source audit used
+commit `7846d39c36` and the nono pinned by flake.lock at that revision.
+No live sandbox was launched for that audit; historical live results
+are identified separately below, and static tests and `doctor` do not
+establish live enforcement.
 
 For design rationale, see [backend decisions](design/backends.md) and
 [configuration decisions](design/config.md). The
@@ -70,10 +73,10 @@ that combination expecting graphical output.
 to one-shot commands on backends that implement it. Detach is restricted
 to the bare interactive form.
 
-Podman container names already include the run ID. The detach refusal
-still exists, but the old explanation that unique names are missing is
-obsolete. Accepted detach paths also lack the live parallel-run matrix
-required by the [detach design](design/detach.md); see the explicit
+Podman container names already include the run ID; the detach refusal
+is not explained by missing unique names. Accepted detach paths also
+lack the live parallel-run matrix required by the [detach
+design](design/detach.md); see the explicit
 [validation gap](detach-validation-log.md).
 
 ## Network policy and endpoint access
@@ -91,50 +94,49 @@ the broker's Unix socket. **bubblewrap** and the
 layered **nono** backend enforce it (nono adds `--block-net` and one
 `--allow-connect-port` for the relay, so UDP, raw sockets and
 io_uring are denied too — the pinned nono's own baselines,
-audited in backends.md D1; bd myconfig-n8kv.4); **podman-gvisor**,
-**microvm-qemu**, **krun** and **microvm-ch** enforce it too (their
-transports below); the podman-krun backend REFUSES it (exit 70)
-because its net device always keeps a gateway route — a
-PERMANENT refusal (bd myconfig-n8kv.2 C6: libkrun's TSI is an unfiltered proxy and
-AF_UNIX sockets do not cross virtio-fs, so no default-deny transport
-exists there), **podman-gvisor no longer refuses it** (bd
-myconfig-n8kv.2 C5, bd myconfig-eov2: the run is created with
-`--network none` — no net device, no route — and the host's per-run
-broker directory is bound read-only at `/run/mysbx-egress` with
-runsc's `--host-uds=open`, so the ONLY host channel is the broker
-socket; an in-image relay (`mysbx-egress-relay`) bridges the baked
-`127.0.0.1:<litellm port>` URLs onto that socket; a recursive
-no-symlink-follow audit of every bind source runs before spawn, so
-no other host socket rides along; live-proven on runsc 20260817.0 in
-`egress-validation-log.md`)); **microvm-qemu no longer refuses it
-either** (bd myconfig-n8kv.2 C4, bd myconfig-krab: the SLiRP netdev
-is created with `restrict=on`, which drops every outbound TCP except
-the ONE `guestfwd`-mapped port and blocks outbound UDP entirely —
-libslirp's own semantics, audited at source — plus a single
-`guestfwd` mapping of `10.0.2.2:<litellm port>` onto the per-run
-broker's socket: qemu's libslirp execs the crate's
-`mysbx-egress-relay` per guest connection to bridge the mapping,
-the guest init configures the NIC with no default route and no DNS
-under the `restricted` marker, and the guest's endpoint spelling is
-`MYSBX_EGRESS_PROXY=http://10.0.2.2:<litellm port>`); **krun no
-longer refuses it either** (bd myconfig-n8kv.2 C3, bd
-myconfig-ild7: the implicit TSI vsock is replaced by an explicit
-vsock whose one `krun_add_vsock_port` maps the model port onto the
-per-run broker's socket — the guest gets NO net device at all, the
-VMM's muxer itself connects the socket per guest connection (no
-host relay binary), and the baked static guest
+audited in backends.md D1; bd myconfig-n8kv.4). **podman-gvisor**
+enforces it (bd myconfig-n8kv.2 C5, bd myconfig-eov2): the run is
+created with `--network none` — no net device, no route — and the
+host's per-run broker directory is bound read-only at
+`/run/mysbx-egress` with runsc's `--host-uds=open`, so the ONLY host
+channel is the broker socket; an in-image relay (`mysbx-egress-relay`)
+bridges the baked `127.0.0.1:<litellm port>` URLs onto that socket; a
+recursive no-symlink-follow audit of every bind source runs before
+spawn, so no other host socket rides along; live-proven on runsc
+20260817.0 in `egress-validation-log.md`. **microvm-qemu** enforces it
+(bd myconfig-n8kv.2 C4, bd myconfig-krab): the SLiRP netdev is created
+with `restrict=on`, which drops every outbound TCP except the ONE
+`guestfwd`-mapped port and blocks outbound UDP entirely — libslirp's own
+semantics, audited at source — plus a single `guestfwd` mapping of
+`10.0.2.2:<litellm port>` onto the per-run broker's socket; qemu's
+libslirp execs the crate's `mysbx-egress-relay` per guest connection to
+bridge the mapping, the guest init configures the NIC with no default
+route and no DNS under the `restricted` marker, and the guest's
+endpoint spelling is
+`MYSBX_EGRESS_PROXY=http://10.0.2.2:<litellm port>`. **krun** enforces
+it (bd myconfig-n8kv.2 C3, bd myconfig-ild7): the implicit TSI vsock is
+replaced by an explicit vsock whose one `krun_add_vsock_port` maps the
+model port onto the per-run broker's socket — the guest gets NO net
+device at all, the VMM's muxer itself connects the socket per guest
+connection (no host relay binary), and the baked static guest
 `mysbx-vsock-bridge` serves the payload's `127.0.0.1:<litellm
 port>` endpoint URLs over AF_VSOCK under the
-`MYSBX_KRUN_NET=restricted` marker); **microvm-ch no longer
-refuses it either** (bd myconfig-n8kv.2 C2, bd myconfig-fo1r: the
-passt NIC is dropped and `--vsock cid=3,socket=<run>/vsock.sock`
-is the ONLY device — the guest gets no net device at all; its one
-mapped port rides CH's own hybrid-vsock convention (the VMM
-connects `<mux socket>_<port>` per guest connection), where the
-egress relay listens in its `--vsock-listener` mode and forwards
-to the per-run broker's socket; the guest is the same no-NIC
-vsock-bridge class the krun twin defined — every VM backend now
-enforces the profile). Under the
+`MYSBX_KRUN_NET=restricted` marker. **microvm-ch** enforces it (bd
+myconfig-n8kv.2 C2, bd myconfig-fo1r): the passt NIC is dropped and
+`--vsock cid=3,socket=<run>/vsock.sock` is the ONLY device — the guest
+gets no net device at all; its one mapped port rides CH's own
+hybrid-vsock convention (the VMM connects `<mux socket>_<port>` per
+guest connection), where the egress relay listens in its
+`--vsock-listener` mode and forwards to the per-run broker's socket;
+the guest is the same no-NIC vsock-bridge class the krun twin defined.
+The podman-krun backend REFUSES it (exit 70) because its net device
+always keeps a gateway route — a PERMANENT refusal (bd
+myconfig-n8kv.2 C6: libkrun's TSI is an unfiltered proxy and AF_UNIX
+sockets do not cross virtio-fs, so no default-deny transport exists
+there). The C2–C7a transport history (what each backend refused before
+the current enforcement landed) is recorded in
+[backends.md](design/backends.md) and the
+[egress-connect design](design/egress-connect.md). Under the
 profile the forwarded environment narrows to the technical base, a
 credential-shaped `[env]`/`[nix]` name is refused, and a dropped
 credential name gets the fixed `mysbx-proxy-only` placeholder.
@@ -167,7 +169,7 @@ current combined-policy behavior needs live acceptance testing before
 it is recommended as a profile.
 
 The current payload environment builder preserves configured proxy
-variables, despite the older design's reservation claim. They can
+variables. They can
 overwrite nono's injected proxy environment and break connectivity. This
 does not reconfigure the Landlock/seccomp restrictions already installed
 before payload execution, and is not a demonstrated policy bypass.
@@ -192,7 +194,7 @@ shares.
 | `bubblewrap`, `nono` | Warned and ignored | Warned and ignored |
 | `podman-gvisor` | Podman flags only when cgroups are enabled; rootless default `ignore-cgroups` warns and omits them | Same cgroup requirement |
 | `podman-krun` | VM RAM/vCPU sizing, independent of cgroups | Configured value warns and is dropped; an explicit `MYSBX_PODMAN_PIDS_LIMIT` override is refused |
-| `krun`, `microvm-qemu`, `microvm-ch` | VM RAM/vCPU sizing, independent of cgroups | Refused; the earlier generic warning may misleadingly say ignored |
+| `krun`, `microvm-qemu`, `microvm-ch` | VM RAM/vCPU sizing, independent of cgroups | Refused; the generic warning may misleadingly say ignored |
 
 VM CPU counts must be whole vCPUs, at least one. Memory must resolve to
 whole MiB and be greater than 128 MiB. The direct VM builder defaults to
@@ -234,12 +236,11 @@ Scratch rides the `scratch-size` config key (bd myconfig-9svh,
 fixed): the host default flows from `krun.nix.scratchSize` through
 `config.scratchSize` into the generated user config whenever
 `krun.nix.enable` — on every arm that can attach one, podman or not.
-Before the fix the env pin was gated on `podman.enable &&
-krun.nix.enable`, so a direct-only or QEMU-only host could enable
-guest Nix without receiving scratch. The direct guest init has no
-managed RAM fallback without that disk. The separate Podman-image
-guest-Nix wrapper does have a tmpfs fallback; do not transfer that
-promise to the direct init.
+The direct guest init has no managed RAM fallback without that disk.
+The separate Podman-image guest-Nix wrapper does have a tmpfs fallback;
+do not transfer that promise to the direct init. The wiring decision and
+its history are [backends.md D3](design/backends.md) and
+[config.md D23](design/config.md).
 
 Baked-store contents are the wrapper's tool closure plus configured
 extra roots. Arbitrary host-built executable paths may be missing.
@@ -264,8 +265,8 @@ Default multiplexer sockets are private per run, but trusted
 configuration can weaken that separation. In particular,
 `state-dirs = [".config/herdr"]` is accepted and persists herdr's API
 socket directory on bubblewrap/nono. The tmux socket guard does not
-protect every multiplexer API directory. This contradicts the older
-blanket no-persistence claim; it is not evidence of an untrusted-repo
+protect every multiplexer API directory — not a blanket no-persistence
+guarantee, and not evidence of an untrusted-repo
 escape.
 
 The tmux socket directory is normally `/mysbx-home/.mysbx-tmux`;
@@ -302,5 +303,6 @@ Use bubblewrap for the simplest host-kernel interactive path. Use nono
 when its network-policy mechanism is needed, after testing the exact
 policy. Use a VM for guest-kernel compatibility, with explicit store,
 scratch and image/rootfs provisioning choices. Do not retire
-`podman-krun` based on the stale blanket parity or performance claims in
-the earlier comparison.
+`podman-krun` based on the blanket parity or performance claims in the
+[older-tier comparison](feature-comparison.md); that decision needs the
+recorded refusals above and a live matrix, not historical snapshots.

@@ -1,5 +1,12 @@
 # mysbx nono proxy-only live validation
 
+> **Scope / current status:** this log records the flag-matrix probes of
+> bd myconfig-vpi9.1 against stand-in peers, not an end-to-end host run
+> with the real LiteLLM forwarder and wrapper pins — that run is the one
+> bd myconfig-mo3.2.8 recorded for bubblewrap. See the [current backend
+> guide](./backend-comparison.md) and [D20](./design/config.md) for the
+> profile's current semantics.
+
 Evidence for `network = "proxy-only"` on the layered nono backend
 (bd myconfig-vpi9.1): the mapping of the D20 profile onto nono's own
 network flags. Bubblewrap's half of the profile is the channel from bd

@@ -103,15 +103,10 @@ every network mode, so the backend still has one process-chain shape.
 
 **Shipped policy semantics:** the default `Auto`
 execution strategy installs proxy supervision for domain policy.
-`allow-domains` and `connect-ports` are NOT a conjunction:
-
-| Entries | Effective mechanism |
-| --- | --- |
-| Ports without domains | Independent destination-port grants, not host restrictions; DNS is not added automatically |
-| Domains without connect ports | Hostname-filtering CONNECT proxy; a domain entry alone does not restrict the upstream port; the supervisor denies direct remote connections |
-| Domains and connect ports | Landlock installs independent port grants, but the proxy supervisor still denies direct remote connections; neither a domain-and-port intersection nor a demonstrated ANYHOST port bypass |
-
-Mixed settings can derive `NO_PROXY`/direct-connect choices from the
+`allow-domains` and `connect-ports` are NOT a conjunction — the
+per-configuration meanings are canonical in the [current
+guide](../backend-comparison.md). The design consequence: mixed
+settings can derive `NO_PROXY`/direct-connect choices from the
 ports while the supervisor denies those connections. This connectivity
 conflict needs **live acceptance of the exact policy** before recommending
 mixed profiles; inspecting Landlock grants alone does not establish an
