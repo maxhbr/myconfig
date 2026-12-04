@@ -1,15 +1,21 @@
 # mysbx detach live-validation log
 
+> **Scope / current status:** the dated blocks below are live evidence
+> for the detached-run matrix scenarios named, not acceptance of every
+> backend × multiplexer cell. The matrix is
+> `--detach`/`--detachable`/`attach` across the backends (bubblewrap,
+> nono, krun, microvm-qemu, podman-gvisor, podman-krun) × multiplexers
+> (none, tmux, workmux, herdr, aoe); no accepted backend has a
+> recorded live matrix yet — see the [current support
+> matrix](backend-comparison.md) for what is implemented. A refused
+> backend is not a completed live validation.
+
 One block per host run of the detached-run matrix (detach.md B9):
 host, date, PASS/FAIL per scenario. A FAIL invalidates the decision
 row — a bead goes against the decision document, not this log.
 
-The matrix is `--detach`/`--detachable`/`attach` across the backends
-(bubblewrap, nono, krun, microvm-qemu, podman-gvisor, podman-krun) ×
-multiplexers (none, tmux, workmux, herdr, aoe), with the scenarios below.
 Orca is a bubblewrap-only server payload and has no inner client-detach
-step. See the [current support matrix](backend-comparison.md).
-A refused backend is not a completed live validation.
+step.
 
 ## Scenarios (detach.md B9)
 

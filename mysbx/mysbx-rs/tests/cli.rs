@@ -16291,7 +16291,7 @@ fn nono_shared_network_without_allowlist_is_bubblewrap_parity() {
     // The mysbx default (network shared, no allowlist) IS expressible
     // now (bd myconfig-6di.4.4, backends.md D1's network table): bwrap
     // shares the netns exactly like the bubblewrap backend, and nono
-    // adds no egress flag — outbound is nono 0.74.0's default. The
+    // adds no egress flag — outbound is nono's default. The
     // daemon socket rides on both layers (bd myconfig-nj9).
     for (config, label) in [
         ("backend = \"nono\"\nnetwork = true\n", "explicit true"),

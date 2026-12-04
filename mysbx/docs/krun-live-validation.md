@@ -1,6 +1,6 @@
 # mysbx podman-krun live validation runbook
 
-This runbook contains procedures, not completed acceptance results. Use
+Status: **runbook — procedures, not completed acceptance results**. Use
 the [current backend comparison](backend-comparison.md) for implemented
 support and the [validation log](krun-validation-log.md) for recorded
 runs. Sections 2.2 and 2.3 target the OCI-image guest. Their nested-Podman

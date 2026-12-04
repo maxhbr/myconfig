@@ -15,8 +15,8 @@ which kernel versions the mechanism depends.
 
 | Layer | Pinned version | Source read |
 | --- | --- | --- |
-| nono (via `myconfig.ai.dev.mysbx.nono.package`, default `pkgs.nono`) | 0.61.1 (myconfig flake's nixpkgs `9ae611a…`; the mysbx sub-flake's own lock `c5553…` carries 0.82.0) | tag `v0.61.1`, `crates/nono/src/sandbox/linux.rs` (identical policy shape in 0.82.0 — verified) |
-| bubblewrap (via `pkgs.bubblewrap` in nix/mysbx.nix, `MYSBX_BWRAP`) | 0.11.2 (sub-flake lock; 0.13.1 on the myconfig lock) | upstream `bubblewrap.c` @ master (2026-11) — `--new-session` semantics unchanged since CVE-2017-5226 |
+| nono (via `myconfig.ai.dev.mysbx.nono.package`, default `pkgs.nono`) | 0.82.0 — both locks agree: the myconfig root `nixpkgs` input and the mysbx sub-flake's own lock both resolve to nixpkgs `c5553…` | tag `v0.61.1`, `crates/nono/src/sandbox/linux.rs` (identical policy shape in 0.82.0 — verified) |
+| bubblewrap (via `pkgs.bubblewrap` in nix/mysbx.nix, `MYSBX_BWRAP`) | 0.13.1 (both locks) | upstream `bubblewrap.c` @ master (2026-11) — `--new-session` semantics unchanged since CVE-2017-5226 |
 | mysbx nono profile | nix/mysbx.nix `nonoProfileJson`: `groups.include = []`, `/tmp`+`$TMPDIR` read+write only | — |
 
 What a payload's terminal actually is on these backends: bwrap passes
@@ -48,7 +48,8 @@ session's pty is backend-local there.
 
 ## Findings
 
-1. **nono 0.61.1 (and 0.82.0) has NO seccomp rule for `ioctl`/TIOCSTI.**
+1. **The pinned nono (0.61.1 and 0.82.0, verified at both tags) has NO
+   seccomp rule for `ioctl`/TIOCSTI.**
    The kernel-level TIOCSTI protection on the nono backend is entirely
    Landlock V5+ `IoctlDev` — a mechanism nono added so TUIs can do
    `TCGETS`/`TIOCGWINSZ` on devices they are granted, whose security

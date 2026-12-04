@@ -134,7 +134,7 @@
 #   MYSBX_NONO_PROFILE
 #                     the mysbx nono profile — a JSON store file
 #                     generated below (`nonoProfileJson`), the empty
-#                     policy that makes nono 0.74.0 a pure second
+#                     policy that makes nono a pure second
 #                     layer inside the bwrap view (docs/design/
 #                     backends.md D1 "nono's own inputs", bd
 #                     myconfig-6di.4.3): no profile grants, no `$HOME`
@@ -769,7 +769,7 @@ let
 
   # The mysbx nono profile (docs/design/backends.md D1 "nono's own
   # inputs", bd myconfig-6di.4.3): a JSON store file that turns nono
-  # 0.74.0 into a pure second layer inside the bwrap view. nono's
+  # into a pure second layer inside the bwrap view. nono's
   # built-in profiles (the `default` group set) carry `$HOME`
   # credential denies — browser configs, shell rc files — and a deny
   # inside an ancestor the argv grants (`--allow /mysbx-home`) aborts
@@ -783,7 +783,7 @@ let
   #   default access, without this the payload cannot drop temp
   #   files at all.
   # - `filesystem.read = ["/tmp", "$TMPDIR"]` next to the write
-  #   grant: nono's `write` axis is Landlock WRITE-ONLY (nono 0.74.0
+  #   grant: nono's `write` axis is Landlock WRITE-ONLY (its
   #   `AccessMode::Write` adds no `ReadFile`) — without the read
   #   counterpart every temp file the payload drops is one it can
   #   never open(O_RDONLY) again (EACCES on read-back; `cargo`
@@ -811,7 +811,7 @@ let
   #   (`--allow-cwd` + the repo grant), the profile adds nothing.
   #
   # The build VALIDATES the file with the pinned nono
-  # (`nono profile validate` — nono 0.74.0 parses profiles as
+  # (`nono profile validate` — nono parses profiles as
   # JSON/JSONC, not TOML), so a schema change upstream fails the
   # packaging, never a sandbox run. When the caller pins no nono the
   # profile is not referenced by any pin either, so `nativeBuild`
@@ -833,7 +833,7 @@ let
           };
           linux = {
             # bd myconfig-6di.4.5 — pathname AF_UNIX seccomp mediation.
-            # Without it, nono 0.74.0's default is "off": ANY filesystem
+            # Without it, nono's default is "off": ANY filesystem
             # grant (and mysbx's grants are broad!) makes pathname
             # sockets reachable on Landlock V4+ — so any file
             # `/mysbx-home/.mysbx-tmux/socket` could be connected by
@@ -863,7 +863,7 @@ let
           # for payloads that hardcode it instead of TMPDIR.
           #
           # `read` mirrors `write` path for path (bd myconfig-2pe):
-          # nono 0.74.0's `AccessMode::Write` is Landlock WRITE-ONLY
+          # nono's `AccessMode::Write` is Landlock WRITE-ONLY
           # (no `ReadFile` in its rule), so a temp file the payload
           # created could never be opened for reading again — the
           # read axis is the read-back half of the SAME tmpfs grant,

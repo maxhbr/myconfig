@@ -254,7 +254,7 @@ writeShellApplication {
     # The wait itself is PACED, because the mediation is not free:
     # every pathname bind()/connect() is a seccomp notification the
     # supervisor answers, and the supervisor rate-limits them with a
-    # token bucket (nono 0.74.0: 10/s refill, burst 5) whose exhausted
+    # token bucket (10/s refill, burst 5) whose exhausted
     # denials return EPERM and are NOT even listed in the run's
     # IPC-denial footer (supervisor_linux.rs
     # `handle_network_notification`, debug-only "Rate limited network

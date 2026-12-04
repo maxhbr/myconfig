@@ -804,7 +804,7 @@ pub fn bwrap_argv(
         argv.push("--tmpfs".into());
         argv.push(NONO_STATE.into());
         // The nono infra env pins XDG_CONFIG_HOME, XDG_STATE_HOME and
-        // TMPDIR below this tmpfs (inner_env), and nono 0.74.0 probes
+        // TMPDIR below this tmpfs (inner_env), and nono probes
         // all three at startup — bd myconfig-7ov, the live f13 log:
         // an empty tmpfs made `resolve_user_config_dir` fail to
         // canonicalize XDG_CONFIG_HOME (five WARNs per run, falling

@@ -5,8 +5,8 @@
 > backend or policy. The enforcing backends today are `bubblewrap`, the
 > layered `nono` backend, `podman-gvisor`, `microvm-qemu`, `krun` and
 > `microvm-ch`; every other backend refuses `network = "proxy-only"`.
-The CONNECT-lane allowlist pairing (egress-connect.md E7) is
-enforced on every one of those broker-channel backends. See
+> The CONNECT-lane allowlist pairing (egress-connect.md E7) is
+> enforced on every one of those broker-channel backends. See
 > [`backend-comparison.md`](./backend-comparison.md) for the current backend
 > guide and [D20](./design/config.md) for the decision the runs verify.
 > Podman-gVisor's endpoint reachability is a separate item (bd
