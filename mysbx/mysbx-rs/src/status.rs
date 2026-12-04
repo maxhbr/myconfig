@@ -100,6 +100,7 @@ pub fn run(args: &[String], dry_run: bool) -> i32 {
         Ok(r) => r,
         Err(e) => {
             eprintln!("mysbx: {e}");
+            crate::hints::print(crate::hints::REPO_UNUSABLE);
             return crate::EXIT_INFRASTRUCTURE;
         }
     };
@@ -149,6 +150,7 @@ pub fn run(args: &[String], dry_run: bool) -> i32 {
         Ok(l) => l,
         Err(e) => {
             eprintln!("mysbx: {e}");
+            crate::hints::print(crate::hint_for_merge_error(&e));
             return crate::EXIT_INFRASTRUCTURE;
         }
     };
@@ -162,6 +164,7 @@ pub fn run(args: &[String], dry_run: bool) -> i32 {
         Ok(m) => m,
         Err(e) => {
             eprintln!("mysbx: {e}");
+            crate::hints::print(crate::hint_for_merge_error(&e));
             return crate::EXIT_INFRASTRUCTURE;
         }
     };

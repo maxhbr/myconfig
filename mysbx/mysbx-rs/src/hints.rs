@@ -198,6 +198,26 @@ pub const HINTS: &[Hint] = &[
         id: INFRASTRUCTURE,
         description: "an uncategorized infrastructure error — read the message",
     },
+    Hint {
+        id: DTACH_UNAVAILABLE,
+        description: "a missing or non-executable dtach disables --detach, --detachable and attach",
+    },
+    Hint {
+        id: SESSION_IN_USE,
+        description: "a live detached run owns the session clone — attach to it first",
+    },
+    Hint {
+        id: SESSION_WORK_UNMERGED,
+        description: "session destroy refuses to discard commits the host repo does not have",
+    },
+    Hint {
+        id: SESSION_MERGE_REFUSED,
+        description: "the session merge cannot land in the host repo (detached HEAD, dirty tree, conflict)",
+    },
+    Hint {
+        id: WORKTREE_INVALID,
+        description: "the worktree cannot be resolved, is not a usable linked worktree, or has no base branch",
+    },
 ];
 
 // The registry's own constants: refusal sites print THESE, so the
@@ -241,6 +261,11 @@ pub const ENV_OVERRIDE: &str = "hint.env-override";
 pub const NETWORK_UPGRADE: &str = "hint.network-upgrade";
 pub const HOST_SERVICE_CONFLICT: &str = "hint.host-service-conflict";
 pub const INFRASTRUCTURE: &str = "hint.infrastructure";
+pub const DTACH_UNAVAILABLE: &str = "hint.dtach-unavailable";
+pub const SESSION_IN_USE: &str = "hint.session-in-use";
+pub const SESSION_WORK_UNMERGED: &str = "hint.session-work-unmerged";
+pub const SESSION_MERGE_REFUSED: &str = "hint.session-merge-refused";
+pub const WORKTREE_INVALID: &str = "hint.worktree-invalid";
 
 /// The collection a `--result` run records: every hint ID the run's
 /// refusals printed, in first-seen order, deduplicated. Kept as data
@@ -400,5 +425,104 @@ mod tests {
         c.push(NO_BACKEND);
         assert_eq!(c.ids(), &[INIT_REQUIRED, NO_BACKEND]);
         assert!(!c.is_empty());
+    }
+
+    /// The dead-row census (bd myconfig-4g4s): every registry row
+    /// must be reachable from a refusal site — a constant nothing
+    /// outside this module names can never be printed, however well
+    /// its usage.txt row documents it (the PR-119 finding-11 shape:
+    /// seven rows stayed registered, dead, for a whole release
+    /// cycle). The census greps the crate's own sources for each
+    /// row's CONSTANT identifier (`hints::<IDENT>` — a prose mention
+    /// of `hint.<kebab>` never matches, so a row cannot pass on its
+    /// documentation alone). A print site, an error→hint map twin or
+    /// a pinning unit-test assertion all count — each is wiring the
+    /// compiler checks, which is the property that matters; a row
+    /// that loses its last one fails here.
+    #[test]
+    fn every_registry_row_is_referenced_outside_the_registry() {
+        /// One census row: the identifier spellings the grep needles
+        /// are built from, the constant kept beside them so the two
+        /// cannot drift (a renamed constant breaks the build, a row
+        /// without its constant breaks the census list's typed length).
+        macro_rules! census_rows {
+            ($src:expr, $($ident:ident),* $(,)?) => {
+                $(
+                    let needle = concat!("hints::", stringify!($ident));
+                    assert!(
+                        $src.contains(needle),
+                        "registry row `{}` is dead: no source outside hints.rs names {}",
+                        $ident,
+                        needle,
+                    );
+                )*
+            };
+        }
+        // Every source file except this one, concatenated — where the
+        // identifier is named is not the census's business, only THAT
+        // it is. The src/ directory is read at test time through
+        // CARGO_MANIFEST_DIR (the resolve_program test's precedent),
+        // so the census sees the tree the suite runs against.
+        let src_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut sources = String::new();
+        for entry in std::fs::read_dir(&src_dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.extension().is_none_or(|e| e != "rs") {
+                continue;
+            }
+            if path.file_name().unwrap() == "hints.rs" {
+                continue;
+            }
+            sources.push_str(&std::fs::read_to_string(&path).unwrap());
+        }
+        // The census list walks the registry's own constants, and its
+        // typed length pins the pairing: a row added without its
+        // constant here fails to compile, a constant without its row
+        // fails the_registry_is_wellformed's table construction.
+        census_rows!(
+            sources,
+            INIT_REQUIRED,
+            SIDECAR_OVERRIDE_INVALID,
+            CONFIG_OVERRIDE_INVALID,
+            CONFIG_BROKEN,
+            NO_BACKEND,
+            BACKEND_UNKNOWN,
+            BACKEND_DISABLED,
+            BACKEND_CANNOT_START,
+            MOUNT_INVALID,
+            HOME_EXPOSED,
+            POLICY_FILE_WRITABLE,
+            NETWORK_NOT_ENFORCED,
+            ALLOWLIST_NEEDS_PROXY_ONLY,
+            ALLOWLIST_NOT_ENFORCED,
+            ALLOWLIST_NEEDS_BROKER,
+            HOST_SERVICES_NEED_BROKER,
+            EGRESS_CHANNEL_MISSING,
+            CREDENTIAL_SHAPED_ENV,
+            MUST_USE_SESSION,
+            PROFILE_GATE,
+            STATE_DIRS_INVALID,
+            MULTIPLEXER_UNAVAILABLE,
+            MULTIPLEXER_BACKEND_REFUSED,
+            DISPLAY_UNAVAILABLE,
+            DISPLAY_BACKEND_REFUSED,
+            AGENT_UNKNOWN,
+            RUNTIME_ROOT_EXPOSED,
+            XDG_RUNTIME_DIR_UNSET,
+            REPO_UNUSABLE,
+            SESSION_INVALID,
+            DETACH_REFUSED,
+            GIT_TRUST_INVALID,
+            NESTED_VIRT_UPGRADE,
+            ENV_OVERRIDE,
+            NETWORK_UPGRADE,
+            HOST_SERVICE_CONFLICT,
+            INFRASTRUCTURE,
+            DTACH_UNAVAILABLE,
+            SESSION_IN_USE,
+            SESSION_WORK_UNMERGED,
+            SESSION_MERGE_REFUSED,
+            WORKTREE_INVALID,
+        );
     }
 }

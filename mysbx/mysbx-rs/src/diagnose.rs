@@ -136,6 +136,7 @@ pub fn run(args: &[String], verbose_flag: bool) -> i32 {
         Ok(repo) => repo,
         Err(e) => {
             eprintln!("mysbx: {e}");
+            crate::hints::print(crate::hints::REPO_UNUSABLE);
             return crate::EXIT_INFRASTRUCTURE;
         }
     };
@@ -144,6 +145,7 @@ pub fn run(args: &[String], verbose_flag: bool) -> i32 {
         Ok(logs) => logs,
         Err(e) => {
             eprintln!("mysbx diagnose egress: {e}");
+            crate::hints::print(crate::hints::INFRASTRUCTURE);
             return crate::EXIT_INFRASTRUCTURE;
         }
     };

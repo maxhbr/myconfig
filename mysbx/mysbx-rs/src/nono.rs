@@ -620,6 +620,24 @@ pub enum Error {
     PublicRefused,
 }
 
+impl Error {
+    /// The hint ID of one nono grant-builder refusal (PR-119 finding
+    /// 11): the same rule as the bwrap/podman/krun twins — every
+    /// variant maps to the registry row the pipeline's upstream
+    /// gate prints for the same refusal, so the defense-in-depth
+    /// print and the gate can never disagree on the ID.
+    pub fn hint(&self) -> &'static str {
+        match self {
+            Error::ListenPortsOnly | Error::DomainUrlForm { .. } => {
+                crate::hints::ALLOWLIST_NOT_ENFORCED
+            }
+            Error::AllowlistUnderDeniedNetwork => crate::hints::ALLOWLIST_NEEDS_PROXY_ONLY,
+            Error::EgressChannelMissing => crate::hints::EGRESS_CHANNEL_MISSING,
+            Error::PublicRefused => crate::hints::NETWORK_NOT_ENFORCED,
+        }
+    }
+}
+
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {

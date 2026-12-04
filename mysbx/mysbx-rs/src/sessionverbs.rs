@@ -386,6 +386,7 @@ pub fn list(args: &[String], dry_run: bool) -> i32 {
         Ok(r) => r,
         Err(e) => {
             eprintln!("mysbx: {e}");
+            crate::hints::print(crate::hints::REPO_UNUSABLE);
             return crate::EXIT_INFRASTRUCTURE;
         }
     };
@@ -517,6 +518,7 @@ pub fn destroy(args: &[String], dry_run: bool) -> i32 {
         Ok(r) => r,
         Err(e) => {
             eprintln!("mysbx: {e}");
+            crate::hints::print(crate::hints::REPO_UNUSABLE);
             return crate::EXIT_INFRASTRUCTURE;
         }
     };
@@ -530,6 +532,7 @@ pub fn destroy(args: &[String], dry_run: bool) -> i32 {
             session.clone.display()
         );
         eprintln!("  start one with `mysbx run --session {name} -- CMD`");
+        crate::hints::print(crate::hints::SESSION_INVALID);
         return crate::EXIT_INFRASTRUCTURE;
     }
 
@@ -539,6 +542,7 @@ pub fn destroy(args: &[String], dry_run: bool) -> i32 {
     // resolved path is before anything removes it).
     if let Err(msg) = intrinsic_guards(&repo, &session) {
         eprintln!("mysbx: refusing to destroy session {name}: {msg}");
+        crate::hints::print(crate::hints::SESSION_INVALID);
         return crate::EXIT_INFRASTRUCTURE;
     }
 
@@ -557,6 +561,7 @@ pub fn destroy(args: &[String], dry_run: bool) -> i32 {
     if let Some((kind, msg)) = live_detached_run_refusal(&repo, &name) {
         if dry_run || kind == Refusal::Live {
             eprintln!("mysbx: {msg}");
+            crate::hints::print(crate::hints::SESSION_IN_USE);
             return crate::EXIT_INFRASTRUCTURE;
         }
     }
@@ -579,6 +584,7 @@ pub fn destroy(args: &[String], dry_run: bool) -> i32 {
                          first (`mysbx session merge {name}`), or pass --force to discard them",
                         session.branch
                     );
+                    crate::hints::print(crate::hints::SESSION_WORK_UNMERGED);
                     return crate::EXIT_INFRASTRUCTURE;
                 }
                 if force && !host_contains(&repo, &tip) {
@@ -594,6 +600,7 @@ pub fn destroy(args: &[String], dry_run: bool) -> i32 {
                         session.branch,
                         session.clone.display()
                     );
+                    crate::hints::print(crate::hints::SESSION_WORK_UNMERGED);
                     return crate::EXIT_INFRASTRUCTURE;
                 }
                 work_discarded = true;
@@ -631,6 +638,7 @@ pub fn destroy(args: &[String], dry_run: bool) -> i32 {
         Ok(guard) => guard,
         Err(msg) => {
             eprintln!("mysbx: {msg}");
+            crate::hints::print(crate::hints::SESSION_IN_USE);
             return crate::EXIT_INFRASTRUCTURE;
         }
     };
@@ -653,6 +661,7 @@ pub fn destroy(args: &[String], dry_run: bool) -> i32 {
                 "mysbx: could not destroy session {name}: cannot remove {}: {e}",
                 path.display()
             );
+            crate::hints::print(crate::hints::INFRASTRUCTURE);
             return crate::EXIT_INFRASTRUCTURE;
         }
     }
@@ -728,6 +737,7 @@ pub fn hunk(args: &[String], dry_run: bool) -> i32 {
         Ok(r) => r,
         Err(e) => {
             eprintln!("mysbx: {e}");
+            crate::hints::print(crate::hints::REPO_UNUSABLE);
             return crate::EXIT_INFRASTRUCTURE;
         }
     };
@@ -742,6 +752,7 @@ pub fn hunk(args: &[String], dry_run: bool) -> i32 {
             session.clone.display()
         );
         eprintln!("  start one with `mysbx run --session {name} -- CMD`");
+        crate::hints::print(crate::hints::SESSION_INVALID);
         return crate::EXIT_INFRASTRUCTURE;
     }
 
@@ -753,6 +764,7 @@ pub fn hunk(args: &[String], dry_run: bool) -> i32 {
             "mysbx: refusing to hunk session {name}: {} carries no .git — it is debris of an interrupted creation, not a clone to diff (workspace.md D7)",
             session.clone.display()
         );
+        crate::hints::print(crate::hints::SESSION_INVALID);
         return crate::EXIT_INFRASTRUCTURE;
     }
 
@@ -791,6 +803,7 @@ pub fn hunk(args: &[String], dry_run: bool) -> i32 {
                 "mysbx: fetch from the session clone failed; the clone may be missing or broken, or the host branch {} may have diverged from the session branch (workspace.md D6)",
                 session.branch
             );
+            crate::hints::print(crate::hints::SESSION_INVALID);
             return crate::EXIT_INFRASTRUCTURE;
         }
     }
@@ -804,6 +817,7 @@ pub fn hunk(args: &[String], dry_run: bool) -> i32 {
     use std::os::unix::process::CommandExt;
     let e = cmd.exec();
     eprintln!("mysbx: cannot exec hunk: {e}");
+    crate::hints::print(crate::hints::INFRASTRUCTURE);
     crate::EXIT_INFRASTRUCTURE
 }
 

@@ -654,3 +654,19 @@ Hint IDs (cli.md D8's exit-70 refusals, bd myconfig-nj1s):
     hint.infrastructure               an uncategorized
                                        infrastructure error — read
                                        the message
+    hint.dtach-unavailable             a missing or non-executable
+                                       dtach disables --detach,
+                                       --detachable and attach
+    hint.session-in-use                a live detached run owns the
+                                       session clone — attach to it
+                                       first
+    hint.session-work-unmerged         session destroy refuses to
+                                       discard commits the host repo
+                                       does not have
+    hint.session-merge-refused         the session merge cannot land
+                                       in the host repo (detached
+                                       HEAD, dirty tree, conflict)
+    hint.worktree-invalid              the worktree cannot be
+                                       resolved, is not a usable
+                                       linked worktree, or has no base
+                                       branch
