@@ -1350,6 +1350,7 @@ pub(crate) fn resolve_dtach_or_refuse() -> Result<PathBuf, i32> {
             eprintln!(
                 "  a missing or non-executable dtach disables all three --detach, --detachable and attach — other runs are unaffected (docs/design/detach.md B10)"
             );
+            crate::hints::print(crate::hints::DTACH_UNAVAILABLE);
             Err(crate::EXIT_INFRASTRUCTURE)
         }
     }
@@ -1455,6 +1456,7 @@ pub fn attach(rest_tail: &[String], session: Option<&str>, dry_run: bool) -> i32
         Ok(r) => r,
         Err(e) => {
             eprintln!("mysbx: {e}");
+            crate::hints::print(crate::hints::REPO_UNUSABLE);
             return crate::EXIT_INFRASTRUCTURE;
         }
     };
@@ -1462,6 +1464,7 @@ pub fn attach(rest_tail: &[String], session: Option<&str>, dry_run: bool) -> i32
         Ok(r) => r,
         Err(e) => {
             eprintln!("mysbx: {e}");
+            crate::hints::print(crate::hints::XDG_RUNTIME_DIR_UNSET);
             return crate::EXIT_INFRASTRUCTURE;
         }
     };
@@ -1469,6 +1472,7 @@ pub fn attach(rest_tail: &[String], session: Option<&str>, dry_run: bool) -> i32
         Ok(p) => p,
         Err(e) => {
             eprintln!("mysbx: {e}");
+            crate::hints::print(crate::hints::XDG_RUNTIME_DIR_UNSET);
             return crate::EXIT_INFRASTRUCTURE;
         }
     };
@@ -1495,12 +1499,14 @@ pub fn attach(rest_tail: &[String], session: Option<&str>, dry_run: bool) -> i32
     if !paths.json.exists() {
         eprintln!("mysbx: nothing to attach — no detached run of this workspace is registered");
         eprintln!("  start one with: {}", start_hint(session.as_deref()));
+        crate::hints::print(crate::hints::DETACH_REFUSED);
         return crate::EXIT_INFRASTRUCTURE;
     }
     let record = match read(&paths) {
         Ok(r) => r,
         Err(e) => {
             eprintln!("mysbx: {e}");
+            crate::hints::print(crate::hints::INFRASTRUCTURE);
             return crate::EXIT_INFRASTRUCTURE;
         }
     };
@@ -1508,6 +1514,7 @@ pub fn attach(rest_tail: &[String], session: Option<&str>, dry_run: bool) -> i32
     // another's run — the recorded root must be the resolved one.
     if let Err(e) = ensure_same_repo(&record, &repo.root) {
         eprintln!("mysbx: {e}");
+        crate::hints::print(crate::hints::REPO_UNUSABLE);
         return crate::EXIT_INFRASTRUCTURE;
     }
     attach_classified(&paths, &record, probe(&paths.sock), &repo.root)
@@ -1534,6 +1541,7 @@ fn attach_classified(paths: &Paths, record: &Record, p: Probe, repo_root: &Path)
                     "mysbx: attach needs a terminal on stdin — connect one and run: {}",
                     attach_hint(record.session.as_deref())
                 );
+                crate::hints::print(crate::hints::DETACH_REFUSED);
                 return crate::EXIT_INFRASTRUCTURE;
             }
             let dtach = match resolve_dtach_or_refuse() {
@@ -1555,6 +1563,7 @@ fn attach_classified(paths: &Paths, record: &Record, p: Probe, repo_root: &Path)
                 Ok(g) => g,
                 Err(e) => {
                     eprintln!("mysbx: {e}");
+                    crate::hints::print(crate::hints::INFRASTRUCTURE);
                     return crate::EXIT_INFRASTRUCTURE;
                 }
             };
@@ -1567,6 +1576,7 @@ fn attach_classified(paths: &Paths, record: &Record, p: Probe, repo_root: &Path)
                     // another repo's record.
                     if let Err(e) = ensure_same_repo(&r, repo_root) {
                         eprintln!("mysbx: {e}");
+                        crate::hints::print(crate::hints::REPO_UNUSABLE);
                         return crate::EXIT_INFRASTRUCTURE;
                     }
                     match classify(&r, probe(&paths.sock)) {
@@ -1577,6 +1587,7 @@ fn attach_classified(paths: &Paths, record: &Record, p: Probe, repo_root: &Path)
                         Status::Finished => {
                             print_finished(&r);
                             remove_record(paths);
+                            crate::hints::print(crate::hints::DETACH_REFUSED);
                             crate::EXIT_INFRASTRUCTURE
                         }
                         Status::Lost => {
@@ -1584,6 +1595,7 @@ fn attach_classified(paths: &Paths, record: &Record, p: Probe, repo_root: &Path)
                                 "mysbx: the detached run of this workspace is lost — its dtach master is gone"
                             );
                             remove_record(paths);
+                            crate::hints::print(crate::hints::DETACH_REFUSED);
                             crate::EXIT_INFRASTRUCTURE
                         }
                     }
@@ -1598,10 +1610,12 @@ fn attach_classified(paths: &Paths, record: &Record, p: Probe, repo_root: &Path)
                         "  start one with: {}",
                         start_hint(record.session.as_deref())
                     );
+                    crate::hints::print(crate::hints::DETACH_REFUSED);
                     crate::EXIT_INFRASTRUCTURE
                 }
                 Err(e) => {
                     eprintln!("mysbx: {e}");
+                    crate::hints::print(crate::hints::INFRASTRUCTURE);
                     crate::EXIT_INFRASTRUCTURE
                 }
             }
@@ -1686,6 +1700,7 @@ fn attach_exec(dtach: &Path, sock: &Path) -> i32 {
         .args(attach_argv(&dtach, sock).into_iter().skip(1))
         .exec();
     eprintln!("mysbx: cannot exec {}: {e}", dtach);
+    crate::hints::print(crate::hints::INFRASTRUCTURE);
     crate::EXIT_INFRASTRUCTURE
 }
 
@@ -1734,6 +1749,7 @@ pub fn launch_outer(l: &Launch, attach_after: bool) -> i32 {
         Ok(r) => r,
         Err(e) => {
             eprintln!("mysbx: {e}");
+            crate::hints::print(crate::hints::XDG_RUNTIME_DIR_UNSET);
             return crate::EXIT_INFRASTRUCTURE;
         }
     };
@@ -1741,11 +1757,13 @@ pub fn launch_outer(l: &Launch, attach_after: bool) -> i32 {
         Ok(p) => p,
         Err(e) => {
             eprintln!("mysbx: {e}");
+            crate::hints::print(crate::hints::XDG_RUNTIME_DIR_UNSET);
             return crate::EXIT_INFRASTRUCTURE;
         }
     };
     if let Err(e) = ensure(&paths) {
         eprintln!("mysbx: {e}");
+        crate::hints::print(crate::hints::INFRASTRUCTURE);
         return crate::EXIT_INFRASTRUCTURE;
     }
     // One detached run per workspace (B3/B6): the lock serializes the
@@ -1757,10 +1775,12 @@ pub fn launch_outer(l: &Launch, attach_after: bool) -> i32 {
                 "mysbx: another detached run of this workspace is being started — attach with: `{}`",
                 attach_hint(l.session)
             );
+            crate::hints::print(crate::hints::DETACH_REFUSED);
             return crate::EXIT_INFRASTRUCTURE;
         }
         Err(e) => {
             eprintln!("mysbx: {e}");
+            crate::hints::print(crate::hints::INFRASTRUCTURE);
             return crate::EXIT_INFRASTRUCTURE;
         }
     };
@@ -1772,11 +1792,13 @@ pub fn launch_outer(l: &Launch, attach_after: bool) -> i32 {
                 "mysbx: a detached run of this workspace is already live — attach with: `{}`",
                 attach_hint(l.session)
             );
+            crate::hints::print(crate::hints::DETACH_REFUSED);
             return crate::EXIT_INFRASTRUCTURE;
         }
         Probe::Stale => {
             if let Err(e) = remove_stale(&paths) {
                 eprintln!("mysbx: {e}");
+                crate::hints::print(crate::hints::INFRASTRUCTURE);
                 return crate::EXIT_INFRASTRUCTURE;
             }
         }
@@ -1798,6 +1820,7 @@ pub fn launch_outer(l: &Launch, attach_after: bool) -> i32 {
     };
     if let Err(e) = write(&paths, &record) {
         eprintln!("mysbx: {e}");
+        crate::hints::print(crate::hints::INFRASTRUCTURE);
         return crate::EXIT_INFRASTRUCTURE;
     }
     // dtach is pinned like every other tool (B10): a missing or
@@ -1817,6 +1840,7 @@ pub fn launch_outer(l: &Launch, attach_after: bool) -> i32 {
         Err(e) => {
             let _ = std::fs::remove_file(&paths.json);
             eprintln!("mysbx: cannot locate my own executable: {e}");
+            crate::hints::print(crate::hints::INFRASTRUCTURE);
             return crate::EXIT_INFRASTRUCTURE;
         }
     };
@@ -1848,6 +1872,7 @@ pub fn launch_outer(l: &Launch, attach_after: bool) -> i32 {
         Err(e) => {
             let _ = std::fs::remove_file(&paths.json);
             eprintln!("mysbx: cannot start {}: {e}", dtach.display());
+            crate::hints::print(crate::hints::INFRASTRUCTURE);
             return crate::EXIT_INFRASTRUCTURE;
         }
     };
@@ -1884,6 +1909,7 @@ pub fn launch_outer(l: &Launch, attach_after: bool) -> i32 {
                 }
                 _ => {
                     eprintln!("mysbx: the detached run died during startup");
+                    crate::hints::print(crate::hints::INFRASTRUCTURE);
                     return crate::EXIT_INFRASTRUCTURE;
                 }
             }
@@ -1920,10 +1946,12 @@ fn report_handshake(
         }
         State::Failed => {
             eprintln!("{}", failed_record_line(r));
+            crate::hints::print(crate::hints::INFRASTRUCTURE);
             crate::EXIT_INFRASTRUCTURE
         }
         State::Cancelled => {
             eprintln!("mysbx: the detached run was cancelled during startup");
+            crate::hints::print(crate::hints::INFRASTRUCTURE);
             crate::EXIT_INFRASTRUCTURE
         }
         State::Starting => unreachable!("the caller breaks out of starting first"),
@@ -2288,6 +2316,7 @@ pub(crate) fn drive_inner(flags: crate::Flags) -> i32 {
             // keyed by the repo, and the outer's starting record
             // reports the death through the handshake.
             eprintln!("mysbx: {e}");
+            crate::hints::print(crate::hints::REPO_UNUSABLE);
             return crate::EXIT_INFRASTRUCTURE;
         }
     };
@@ -2295,11 +2324,13 @@ pub(crate) fn drive_inner(flags: crate::Flags) -> i32 {
         Ok(p) => p,
         Err(e) => {
             eprintln!("mysbx: {e}");
+            crate::hints::print(crate::hints::XDG_RUNTIME_DIR_UNSET);
             return crate::EXIT_INFRASTRUCTURE;
         }
     };
     if let Err(e) = ensure(&paths) {
         eprintln!("mysbx: {e}");
+        crate::hints::print(crate::hints::INFRASTRUCTURE);
         return crate::EXIT_INFRASTRUCTURE;
     }
     // The workspace of the run, captured before `sandbox` takes the
@@ -2345,6 +2376,7 @@ pub(crate) fn drive_inner(flags: crate::Flags) -> i32 {
         // record is what `attach` reads later.
         let _ = write(&paths, &record);
         eprintln!("mysbx: {error}");
+        crate::hints::print(crate::hints::DETACH_REFUSED);
         return crate::EXIT_INFRASTRUCTURE;
     }
     tee_install();
@@ -2438,6 +2470,7 @@ pub(crate) fn inner_spawn_wait(
         Ok(p) => p,
         Err(e) => {
             eprintln!("mysbx: {e}");
+            crate::hints::print(crate::hints::XDG_RUNTIME_DIR_UNSET);
             return crate::EXIT_INFRASTRUCTURE;
         }
     };
@@ -2486,6 +2519,7 @@ pub(crate) fn inner_spawn_wait(
             finalize(r);
             eprintln!("mysbx: cannot exec the backend: {e}");
             unsafe { restore_signals() };
+            crate::hints::print(crate::hints::BACKEND_CANNOT_START);
             return crate::EXIT_INFRASTRUCTURE;
         }
     };
@@ -2528,6 +2562,7 @@ pub(crate) fn inner_spawn_wait(
                     r.error = Some(format!("cannot wait for the backend: {e}"));
                     finalize(r);
                     unsafe { restore_signals() };
+                    crate::hints::print(crate::hints::INFRASTRUCTURE);
                     return crate::EXIT_INFRASTRUCTURE;
                 }
             }
@@ -2564,6 +2599,7 @@ pub(crate) fn inner_spawn_wait(
             r.state = State::Failed;
             r.signal = Some(crate::result::signal_name(status.signal().unwrap_or(0)));
             finalize(r);
+            crate::hints::print(crate::hints::INFRASTRUCTURE);
             crate::EXIT_INFRASTRUCTURE
         }
     };

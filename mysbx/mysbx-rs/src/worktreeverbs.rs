@@ -359,6 +359,7 @@ pub fn list(args: &[String], dry_run: bool) -> i32 {
         Ok(r) => r,
         Err(e) => {
             eprintln!("mysbx: {e}");
+            crate::hints::print(crate::hints::REPO_UNUSABLE);
             return crate::EXIT_INFRASTRUCTURE;
         }
     };
@@ -447,6 +448,7 @@ pub fn diff(args: &[String], dry_run: bool) -> i32 {
         Ok(r) => r,
         Err(e) => {
             eprintln!("mysbx: {e}");
+            crate::hints::print(crate::hints::REPO_UNUSABLE);
             return crate::EXIT_INFRASTRUCTURE;
         }
     };
@@ -465,6 +467,7 @@ pub fn diff(args: &[String], dry_run: bool) -> i32 {
             Some(code) => code,
             None => {
                 eprintln!("mysbx: cannot run git");
+                crate::hints::print(crate::hints::INFRASTRUCTURE);
                 crate::EXIT_INFRASTRUCTURE
             }
         }
@@ -476,6 +479,7 @@ pub fn diff(args: &[String], dry_run: bool) -> i32 {
              — set one with `git -C {} config branch.{branch}.workmux-base <base>`",
             repo.root.display()
         );
+        crate::hints::print(crate::hints::WORKTREE_INVALID);
         crate::EXIT_INFRASTRUCTURE
     }
 }
@@ -492,6 +496,7 @@ pub fn hunk(args: &[String], dry_run: bool) -> i32 {
         Ok(r) => r,
         Err(e) => {
             eprintln!("mysbx: {e}");
+            crate::hints::print(crate::hints::REPO_UNUSABLE);
             return crate::EXIT_INFRASTRUCTURE;
         }
     };
@@ -505,6 +510,7 @@ pub fn hunk(args: &[String], dry_run: bool) -> i32 {
              — set one with `git -C {} config branch.{branch}.workmux-base <base>`",
             repo.root.display()
         );
+        crate::hints::print(crate::hints::WORKTREE_INVALID);
         return crate::EXIT_INFRASTRUCTURE;
     };
     report_base(&base, configured);
@@ -529,6 +535,7 @@ pub fn hunk(args: &[String], dry_run: bool) -> i32 {
     use std::os::unix::process::CommandExt;
     let e = cmd.exec();
     eprintln!("mysbx: cannot exec hunk: {e}");
+    crate::hints::print(crate::hints::INFRASTRUCTURE);
     crate::EXIT_INFRASTRUCTURE
 }
 
@@ -597,6 +604,7 @@ fn resolve_worktree(
             repo.root.display(),
             worktrees_display(repo)
         );
+        crate::hints::print(crate::hints::WORKTREE_INVALID);
         return Err(crate::EXIT_INFRASTRUCTURE);
     };
     let worktree = worktrees.join(name);
@@ -606,6 +614,7 @@ fn resolve_worktree(
             worktree.display()
         );
         eprintln!("  create one with `workmux add {name}` (from the main checkout)");
+        crate::hints::print(crate::hints::WORKTREE_INVALID);
         return Err(crate::EXIT_INFRASTRUCTURE);
     }
     if !worktree.join(".git").is_file() {
@@ -613,6 +622,7 @@ fn resolve_worktree(
             "mysbx: refusing to {verb} worktree {name}: {} carries no .git pointer — it is debris, not a linked worktree (docs/design/worktree.md W2)",
             worktree.display()
         );
+        crate::hints::print(crate::hints::WORKTREE_INVALID);
         return Err(crate::EXIT_INFRASTRUCTURE);
     }
     let Some(branch) = checked_out_branch(repo, &worktree) else {
@@ -620,6 +630,7 @@ fn resolve_worktree(
             "mysbx: cannot {verb} worktree {name}: {} is in detached HEAD state — it names no branch to diff (docs/design/worktree.md W3)",
             worktree.display()
         );
+        crate::hints::print(crate::hints::WORKTREE_INVALID);
         return Err(crate::EXIT_INFRASTRUCTURE);
     };
     // The base of W3, with its configured flag: the workmux record

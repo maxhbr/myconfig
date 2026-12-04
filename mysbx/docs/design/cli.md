@@ -1359,6 +1359,38 @@ a hardened host (no warnings) and a permissive one alike.
 Informational on `podman-gvisor` (Sentry's own kernel surface),
 irrelevant on the VM backends (a guest kernel).
 
+**Every-file completion (bd myconfig-4g4s).** AC2's "every
+exit-70 refusal path" is closed beyond lib.rs: the host-side
+verbs (`detach.rs`'s attach/launch/inner registry paths,
+`sessionverbs.rs`, `worktreeverbs.rs`, `handoff.rs`, `tui.rs`,
+`status.rs`, `diagnose.rs`, `watch.rs`) print their IDs the same
+way — reusing the existing rows wherever the problem class is
+the same (`repo-unusable` for the cwd resolver, `session-invalid`
+for unknown sessions and broken clones, `detach-refused` for the
+one-per-workspace and no-run-to-attach refusals), and appending
+one row per genuinely NEW class: `dtach-unavailable`,
+`session-in-use` (a live detached run owns the clone),
+`session-work-unmerged` (destroy's data-loss guard),
+`session-merge-refused` (detached HEAD, dirty tree, conflict) and
+`worktree-invalid`. The nono grant builder gained the
+error→hint `hint()` twin the podman/krun builders already have —
+its ListenPortsOnly/DomainUrlForm refusals print
+`allowlist-not-enforced` (the rows the upstream gates print for
+the same refusals), and the call site's blanket `mount-invalid`
+is gone. The merge-error collapse is gone from the read-only
+verbs too: `status`/`check` print `hint_for_merge_error(&e)`
+instead of the blanket `config-broken`, so a `check` run on a
+home-exposing or env-overriding configuration emits the same
+specific row a run would. The sysctl gate's podman-gvisor arm
+is the informational form of `sysctl_checks`: an out-of-range
+value renders as an OK line carrying the note (the payload runs
+under Sentry's own kernel surface), never a counted WARN — the
+host's posture cannot flip doctor's summary on that backend. A
+dead-row census test guards the registry itself: every row's
+constant must be named outside `hints.rs` (a print site, a map
+twin or a pinning assertion), so a row can no longer go dead
+silently.
+
 ## Non-goals
 
 - No mysbx daemon — the dtach master is per run and ends with it —

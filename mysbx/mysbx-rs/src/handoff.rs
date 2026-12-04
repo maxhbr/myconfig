@@ -428,6 +428,7 @@ pub fn verb(args: &[String], kind: Kind, dry_run: bool) -> i32 {
         Ok(r) => r,
         Err(e) => {
             eprintln!("mysbx: {e}");
+            crate::hints::print(crate::hints::REPO_UNUSABLE);
             return crate::EXIT_INFRASTRUCTURE;
         }
     };
@@ -443,6 +444,7 @@ pub fn verb(args: &[String], kind: Kind, dry_run: bool) -> i32 {
             session.clone.display()
         );
         eprintln!("  start one with `mysbx run --session {name} -- CMD`");
+        crate::hints::print(crate::hints::SESSION_INVALID);
         return crate::EXIT_INFRASTRUCTURE;
     }
 
@@ -467,6 +469,7 @@ pub fn verb(args: &[String], kind: Kind, dry_run: bool) -> i32 {
                     "mysbx: cannot merge into {} — it is in detached HEAD state; switch to the branch you want to merge into first (workspace.md D6)",
                     repo.root.display()
                 );
+                crate::hints::print(crate::hints::SESSION_MERGE_REFUSED);
                 return crate::EXIT_INFRASTRUCTURE;
             }
         }
@@ -479,6 +482,7 @@ pub fn verb(args: &[String], kind: Kind, dry_run: bool) -> i32 {
                 "mysbx: the working tree of {} is dirty — commit or stash before merging a session (workspace.md D6)",
                 repo.root.display()
             );
+            crate::hints::print(crate::hints::SESSION_MERGE_REFUSED);
             return crate::EXIT_INFRASTRUCTURE;
         }
     }
@@ -531,6 +535,7 @@ pub fn verb(args: &[String], kind: Kind, dry_run: bool) -> i32 {
                 "mysbx: fetch from the session clone failed; the clone may be missing or broken, or the host branch {} may have diverged from the session branch (workspace.md D6)",
                 session.branch
             );
+            crate::hints::print(crate::hints::SESSION_INVALID);
             return crate::EXIT_INFRASTRUCTURE;
         }
     }
@@ -584,6 +589,7 @@ pub fn verb(args: &[String], kind: Kind, dry_run: bool) -> i32 {
                         repo.root.display(),
                         session.branch
                     );
+                    crate::hints::print(crate::hints::SESSION_MERGE_REFUSED);
                     crate::EXIT_INFRASTRUCTURE
                 }
             }
@@ -605,6 +611,7 @@ pub fn verb(args: &[String], kind: Kind, dry_run: bool) -> i32 {
                 Some(code) => code,
                 None => {
                     eprintln!("mysbx: cannot run git");
+                    crate::hints::print(crate::hints::INFRASTRUCTURE);
                     crate::EXIT_INFRASTRUCTURE
                 }
             }
@@ -617,6 +624,7 @@ pub fn verb(args: &[String], kind: Kind, dry_run: bool) -> i32 {
                 Some(code) => code,
                 None => {
                     eprintln!("mysbx: cannot run git");
+                    crate::hints::print(crate::hints::INFRASTRUCTURE);
                     crate::EXIT_INFRASTRUCTURE
                 }
             }

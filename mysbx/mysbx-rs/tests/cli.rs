@@ -8624,6 +8624,10 @@ fn merge_refuses_a_dirty_host_tree_and_a_detached_head() {
     let (code, _, stderr) = run_binary(&inv);
     assert_eq!(code, 70, "stderr: {stderr}");
     assert!(stderr.contains("dirty"), "{stderr}");
+    assert!(
+        stderr.contains("hint: hint.session-merge-refused"),
+        "the dirty-tree refusal carries its ID (bd myconfig-4g4s): {stderr}"
+    );
     // Nothing was fetched either: the refusal ran first.
     let ferry = Command::new("git")
         .arg("-C")
@@ -8643,6 +8647,10 @@ fn merge_refuses_a_dirty_host_tree_and_a_detached_head() {
     let (code, _, stderr) = run_binary(&inv);
     assert_eq!(code, 70, "stderr: {stderr}");
     assert!(stderr.contains("detached HEAD"), "{stderr}");
+    assert!(
+        stderr.contains("hint: hint.session-merge-refused"),
+        "the detached-HEAD refusal carries the same class ID: {stderr}"
+    );
 }
 
 #[test]
@@ -9178,6 +9186,10 @@ fn session_destroy_refuses_unmerged_work_then_succeeds_after_merge() {
     assert!(stderr.contains("refusing to destroy"), "{stderr}");
     assert!(stderr.contains("agent/mysbx/fix-1"), "{stderr}");
     assert!(stderr.contains("mysbx session merge fix-1"), "{stderr}");
+    assert!(
+        stderr.contains("hint: hint.session-work-unmerged"),
+        "the unmerged-work refusal carries its ID (bd myconfig-4g4s): {stderr}"
+    );
     assert!(fix.join(".git").is_dir(), "nothing was removed");
     // The merge hands the work over; then the destroy succeeds.
     let mut inv_merge = inv.clone();
@@ -9291,6 +9303,10 @@ fn session_destroy_refuses_unknown_sessions_and_usage_errors() {
     let (code, _, stderr) = run_binary_with(&inv, &["session", "destroy", "fix-1"]);
     assert_eq!(code, 70, "stderr: {stderr}");
     assert!(stderr.contains("unknown session: fix-1"), "{stderr}");
+    assert!(
+        stderr.contains("hint: hint.session-invalid"),
+        "the unknown-session refusal carries its ID (bd myconfig-4g4s): {stderr}"
+    );
     for args in [
         vec!["session", "destroy"],
         vec!["session", "destroy", "a/b"],
@@ -9788,6 +9804,10 @@ fn worktree_diff_refuses_unknown_debris_and_detached() {
     let (code, _, stderr) = run_binary_with(&inv, &["worktree", "diff", "no-such"]);
     assert_eq!(code, 70, "stderr: {stderr}");
     assert!(stderr.contains("unknown worktree"), "{stderr}");
+    assert!(
+        stderr.contains("hint: hint.worktree-invalid"),
+        "the unknown-worktree refusal carries its ID (bd myconfig-4g4s): {stderr}"
+    );
     // Debris: an entry without a .git pointer.
     let worktrees = inv.cwd.parent().unwrap().join(format!(
         "{}__worktrees",
@@ -9797,6 +9817,10 @@ fn worktree_diff_refuses_unknown_debris_and_detached() {
     let (code, _, stderr) = run_binary_with(&inv, &["worktree", "diff", "broken"]);
     assert_eq!(code, 70, "stderr: {stderr}");
     assert!(stderr.contains("debris"), "{stderr}");
+    assert!(
+        stderr.contains("hint: hint.worktree-invalid"),
+        "the debris refusal carries the same class ID: {stderr}"
+    );
 }
 
 #[test]
@@ -17544,6 +17568,53 @@ fn a_second_detach_for_the_same_workspace_is_refused_with_the_attach_hint() {
 }
 
 #[test]
+fn the_second_detach_refusal_carries_its_hint_id() {
+    // D35 (bd myconfig-4g4s): the non-lib.rs exit-70 paths carry
+    // their registry IDs too. The detach family's representative:
+    // the one-per-workspace refusal prints `hint.detach-refused`,
+    // and the missing-dtach refusal of the same file prints the
+    // dtach row (the registry-census guarantee for the new rows).
+    let (inv, repo, _) = fixture_with_backend("detach-hints", &["--detach"]);
+    let (dtach, _) = dtach_stub(&inv.home, true);
+    let runtime = short_runtime_root("detachhints");
+    std::fs::create_dir_all(&runtime).unwrap();
+    let paths = mysbx::detach::paths(
+        &runtime,
+        &repo.canonicalize().unwrap(),
+        &mysbx::detach::Workspace::Live,
+    )
+    .unwrap();
+    mysbx::detach::ensure(&paths).unwrap();
+    let _listener = std::os::unix::net::UnixListener::bind(&paths.sock)
+        .expect("the test holds the socket of the first run");
+    let mut second = spawn_with_args(&inv, &["--detach"]);
+    second
+        .env("MYSBX_DTACH", &dtach)
+        .env("XDG_RUNTIME_DIR", &runtime);
+    let second = second.output().expect("failed to spawn the mysbx binary");
+    assert_eq!(second.status.code(), Some(mysbx::EXIT_INFRASTRUCTURE));
+    let stderr = String::from_utf8_lossy(&second.stderr).into_owned();
+    assert!(
+        stderr.contains("hint: hint.detach-refused"),
+        "the one-per-workspace refusal carries its ID: {stderr}"
+    );
+
+    // The dtach pin's own row: `attach --dry-run` audits the pin
+    // before it touches the registry, so an empty PATH refuses at
+    // the resolution and not at the nothing-registered probe.
+    let mut attach = spawn_with_args(&inv, &["attach", "--dry-run"]);
+    attach.env("PATH", inv.home.join("empty-path"));
+    attach.env("XDG_RUNTIME_DIR", &runtime);
+    let attach = attach.output().expect("failed to spawn the mysbx binary");
+    assert_eq!(attach.status.code(), Some(mysbx::EXIT_INFRASTRUCTURE));
+    let stderr = String::from_utf8_lossy(&attach.stderr).into_owned();
+    assert!(
+        stderr.contains("hint: hint.dtach-unavailable"),
+        "the missing-dtach refusal carries its ID: {stderr}"
+    );
+}
+
+#[test]
 fn a_detached_session_run_uses_the_session_registry_entry() {
     if !is_ssh_keygen_available() {
         return; // no usable ssh-keygen (the baseline env's uid-0 quirk)
@@ -19138,6 +19209,10 @@ fn session_destroy_refuses_a_live_detached_session_even_with_force() {
         "{stderr}"
     );
     assert!(stderr.contains("mysbx attach --session fix-1"), "{stderr}");
+    assert!(
+        stderr.contains("hint: hint.session-in-use"),
+        "the live-run refusal carries its ID (bd myconfig-4g4s): {stderr}"
+    );
     assert!(fix.join(".git").is_dir(), "the clone was not removed");
     // Without --force: also refused.
     let mut inv_plain = inv.clone();
@@ -23064,6 +23139,60 @@ fn doctor_reports_the_sysctl_readiness_gate_on_the_host_kernel_backends() {
     }
     // the why is part of every out-of-range row
     assert!(stdout.contains("(safe: "), "{stdout}");
+}
+
+#[test]
+fn doctor_reports_the_sysctl_gate_informationally_on_podman_gvisor() {
+    // AC5's podman-gvisor arm (D35, bd myconfig-4g4s): the payload
+    // runs on the host kernel there too (under Sentry), so the five
+    // rows are reported — INFORMATIONAL: an out-of-range value is
+    // an OK line carrying the note, never a counted WARN, so the
+    // host's posture cannot flip doctor's summary on this backend.
+    let (inv, _, sidecar) =
+        fixture_with_backend("doctor-sysctl-gvisor", &["doctor", "podman-gvisor"]);
+    std::fs::write(sidecar.join("config.toml"), "backend = \"podman-gvisor\"\n").unwrap();
+    let (code, stdout, stderr) = run_binary(&inv);
+    // The sysctl rows are never FAILs; the rest of the section is
+    // host-dependent (podman pins) — the two honest outcomes.
+    assert!(code == 0 || code == 1, "doctor: {stdout}\n{stderr}");
+    for what in [
+        "kptr_restrict",
+        "dmesg_restrict",
+        "perf_event_paranoid",
+        "unprivileged_bpf_disabled",
+        "yama.ptrace_scope",
+    ] {
+        assert!(
+            stdout.contains(&format!("sysctl {what}")),
+            "the {what} row is reported on podman-gvisor: {stdout}"
+        );
+    }
+    // Informational, never a counted warning: every sysctl row of
+    // THE podman-gvisor SECTION renders as OK (the note rides the
+    // detail). The scan is scoped to the section's own lines —
+    // doctor names sections as `== <backend> ==` headers, and only
+    // this section carries sysctl rows for this backend choice
+    // (another section's `sysctl` mention must not leak into the
+    // assertion).
+    let mut in_gvisor_section = false;
+    let mut checked = 0;
+    for line in stdout.lines() {
+        if line.starts_with("== ") {
+            in_gvisor_section = line == "== podman-gvisor ==";
+            continue;
+        }
+        if in_gvisor_section && line.contains("sysctl ") {
+            checked += 1;
+            assert!(
+                line.starts_with("OK   sysctl"),
+                "the informational row is not a WARN: {line}"
+            );
+        }
+    }
+    assert_eq!(
+        checked, 5,
+        "exactly the five sysctl rows live in the podman-gvisor section: {stdout}"
+    );
 }
 
 #[test]

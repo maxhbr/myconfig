@@ -118,7 +118,7 @@ pub fn run(args: &[String], dry_run: bool) -> i32 {
         Ok(m) => m,
         Err(e) => {
             eprintln!("mysbx: {e}");
-            crate::hints::print(crate::hints::CONFIG_BROKEN);
+            crate::hints::print(crate::hint_for_merge_error(&e));
             return crate::EXIT_INFRASTRUCTURE;
         }
     };

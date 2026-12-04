@@ -3540,6 +3540,9 @@ fn sandbox_pipeline(
             "  switch the backend to `bubblewrap`, `nono`, `podman-gvisor` or `podman-krun`, \
              or drop the keys for this repository"
         );
+        // The same refusal class the argv builders' GrantHygieneRefused
+        // twins print (krun.rs/podman_gvisor.rs `hint()`).
+        crate::hints::print(crate::hints::MOUNT_INVALID);
         return EXIT_INFRASTRUCTURE;
     }
 
@@ -6074,7 +6077,9 @@ fn sandbox_pipeline(
                 Ok(a) => a,
                 Err(e) => {
                     eprintln!("mysbx: {e}");
-                    crate::hints::print(crate::hints::MOUNT_INVALID);
+                    // The builder's own row (PR-119 finding 11), never
+                    // the blanket mount-invalid the site printed.
+                    crate::hints::print(e.hint());
                     return EXIT_INFRASTRUCTURE;
                 }
             };
@@ -8004,7 +8009,7 @@ fn credential_env_key(env: &std::collections::BTreeMap<String, String>) -> Optio
 /// error (a canonicalize failure, a deny-path outside its mount,
 /// an unparseable file) stays the generic `config-broken` class it
 /// always was.
-fn hint_for_merge_error(e: &merge::Error) -> &'static str {
+pub(crate) fn hint_for_merge_error(e: &merge::Error) -> &'static str {
     match e {
         merge::Error::HomeExposed { .. } => crate::hints::HOME_EXPOSED,
         merge::Error::EnvOverride { .. } => crate::hints::ENV_OVERRIDE,

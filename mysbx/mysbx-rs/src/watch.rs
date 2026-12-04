@@ -121,6 +121,7 @@ pub fn run(args: &[String], verbose_flag: bool) -> i32 {
         Ok(repo) => repo,
         Err(e) => {
             eprintln!("mysbx: {e}");
+            crate::hints::print(crate::hints::REPO_UNUSABLE);
             return crate::EXIT_INFRASTRUCTURE;
         }
     };
