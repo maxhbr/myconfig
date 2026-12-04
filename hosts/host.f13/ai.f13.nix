@@ -19,6 +19,7 @@
             config = {
               memory = lib.mkDefault "8g";
               cpus = lib.mkDefault 5;
+              multiplexer = "herdr";
             };
             # podman.enable = true;
             krun.enable = true;
