@@ -41,6 +41,8 @@
 
           github-copilot-cli.enable = true;
 
+          freehand.enable = true;
+
           thinkrail.enable = true;
 
           defaultHugeModel = "GLM-5.3";

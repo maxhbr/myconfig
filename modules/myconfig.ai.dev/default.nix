@@ -66,6 +66,7 @@ in
     ./programs/programs.ccusage
     ./programs/programs.claude-code
     ./programs/programs.codex
+    ./programs/programs.freehand
     ./programs/programs.github-copilot-cli
     ./programs/programs.herdr.nix
     ./programs/programs.hunk

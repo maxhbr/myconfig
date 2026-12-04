@@ -156,6 +156,7 @@
                         nix_get_input = pkgs.callPackage ./pkgs/nix_get_input { };
                         playwright-cli = pkgs.callPackage ./pkgs/playwright-cli { };
                         thinkrail = pkgs.callPackage ./pkgs/thinkrail { };
+                        freehand = pkgs.callPackage ./pkgs/freehand { };
                         my-wallpapers = inputs.my-wallpapers.defaultPackage.x86_64-linux;
                       })
                     ];

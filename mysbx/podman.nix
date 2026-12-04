@@ -26,6 +26,7 @@ let
     opencode = pkgs.opencode;
     claude-code = pkgs.claude-code;
     codex = pkgs.codex;
+    freehand = pkgs.freehand;
     github-copilot-cli = pkgs.github-copilot-cli;
     qwen-code = pkgs.qwen-code;
   };
