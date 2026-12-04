@@ -9,7 +9,7 @@ once Kolibri-1.1 support is in the mainline build the host pins:
 
 1. PR ggml-org/llama.cpp#32891 ("model : add Kolibri-1.1 support") must
    be merged (pinned fork: hirschsn/llama.cpp @ `5f4d2228`).
-2. The inkling pin (`nixpkgs.overlays.llama-cpp-inkling.nix`, rev
+2. The inkling pin (`nixpkgs.overlays.llama-cpp.nix`, rev
    `690b87d`) must move past the merge — then the stock
    `pkgs.llama-cpp-rocm` loads Kolibri-1.1 and the model entry can drop
    `serverPackage` (and its ROCm0-only restriction can stay: Vulkan
