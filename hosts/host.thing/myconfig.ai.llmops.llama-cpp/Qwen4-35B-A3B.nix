@@ -21,7 +21,7 @@
 # tokenizer pre-type ("qwen4", ignore_merges), the compact
 # "mdML" reasoning layout, the `<|im_start|>tool` role and the
 # Qwen4-35B arch metadata all land with it — see
-# ../nixpkgs.overlays.llama-cpp-inkling.nix.
+# ../nixpkgs.overlays.llama-cpp.nix.
 #
 # Sampling per the model card: thinking mode temperature=1.0,
 # top_p=0.95, top_k=20; non-thinking temperature=0.7, top_p=0.8,
@@ -133,6 +133,62 @@ in
       parallel = 4;
       kvUnified = true;
       variants = recommended_variants_Qwen4_35B_A3B;
+      ttl = 3600;
+    }
+    # ggml-org conversion of the same model
+    # (https://huggingface.co/ggml-org/Qwen4-35B-A3B-GGUF): FLAT repo
+    # layout, no per-quant subdirectories, so `hf_spec` must list the
+    # three Q8_0 shards file-by-file — the `"org/repo"` form would
+    # pull the whole repo including the Q2_K/Q4_K quants. Unlike the
+    # unsloth conversion, the 20B PLE n-gram table ships at IQ4_NL
+    # INSIDE the shards and is skipped by the default `--lazy-mode
+    # auto` (lazy-loaded on demand), so the on-disk ~49 GB does not
+    # all land in the model's compute memory.
+    {
+      name = "Qwen4-35B-A3B-ggml-Q8_0";
+      capabilities = [
+        "thinking"
+        "tools"
+        "agentic"
+      ];
+      path = "/models/ggml-org-Qwen4-35B-A3B-GGUF/Qwen4-35B-A3B-Q8_0-00001-of-00003.gguf";
+      pull-models = {
+        target_directory = modelsPullDir;
+        hf_spec = [
+          "ggml-org/Qwen4-35B-A3B-GGUF/Qwen4-35B-A3B-Q8_0-00001-of-00003.gguf"
+          "ggml-org/Qwen4-35B-A3B-GGUF/Qwen4-35B-A3B-Q8_0-00002-of-00003.gguf"
+          "ggml-org/Qwen4-35B-A3B-GGUF/Qwen4-35B-A3B-Q8_0-00003-of-00003.gguf"
+          # MTP draft head for the `mtp` variant below. Variants inherit
+          # the base's `pull-models` (lib/variants.nix) and cannot add
+          # their own specs, so the head must be pulled here.
+          "ggml-org/Qwen4-35B-A3B-GGUF/mtp-Qwen4-35B-A3B-Q8_0.gguf"
+        ];
+      };
+      ctxSize = 262144;
+      parallel = 4;
+      kvUnified = true;
+      variants = recommended_variants_Qwen4_35B_A3B // {
+        # MTP speculative decoding with the repo's standalone Q8_0
+        # head (2 GB; BF16/Q4_0 siblings exist — Q8_0 matches the base
+        # quantisation, same pick as the unsloth `-MTP` entry below).
+        # A `variants` key rather than a standalone entry, so it shares
+        # the base's `pull-models`; flat variant expansion means this
+        # entry gets no thinking/instruct sampling sub-variants (same
+        # as the standalone `-MTP` entries). Same single-stream win /
+        # concurrency-loss caveat and the same explicit `--parallel 1`
+        # requirement as `mk_mtp_model`.
+        mtp = {
+          parallel = 1;
+          params = sequential_params ++ [
+            "--spec-type"
+            "draft-mtp"
+            "--spec-draft-model"
+            "/models/ggml-org-Qwen4-35B-A3B-GGUF/mtp-Qwen4-35B-A3B-Q8_0.gguf"
+            "--spec-draft-n-max"
+            "2"
+          ];
+        };
+      };
       ttl = 3600;
     }
   ]

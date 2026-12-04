@@ -40,7 +40,7 @@ let
   nex_n25_mini = import ./Nex-N2.5-mini.nix { inherit modelsPullDir; };
   # Inkling-2-Mini (ggml-org GGUF, inkling2_loop layout): needs a
   # llama.cpp newer than the pinned nixpkgs v1.0.0 (see
-  # ../nixpkgs.overlays.llama-cpp-inkling.nix, which re-pins ALL
+  # ../nixpkgs.overlays.llama-cpp.nix, which re-pins ALL
   # backends). No serverPackage — the entries are ordinary models on
   # every backend, rtx INI router included.
   inkling = import ./Inkling-2-Mini.nix { inherit lib modelsPullDir; };
@@ -367,6 +367,11 @@ in
       privateNetwork = false;
       # hostAddress = "10.233.10.1";
       # localAddress = "10.233.10.2";
+      # The container is a separate NixOS eval, so the host-level
+      # `_module.args.inputs` (flake.lib.nix mkConfiguration) does not
+      # reach its modules. The llama-cpp overlay pins llama-cpp from
+      # `inputs.nixos-unstable`, so it needs `inputs` here.
+      specialArgs.inputs = inputs;
 
       # Important: cgroup device permissions
       allowedDevices = [
@@ -418,10 +423,8 @@ in
             # overlays (hosts/host.thing/default.nix) and its
             # nixpkgs.config do not reach it. Without this import the
             # device-default wrappers pin back to stock llama-cpp 1.0.0,
-            # which cannot load inkling2_loop GGUFs; and the overlay's
-            # cuda_nvml_dev build input needs allowUnfree here (the host
-            # gets it from modules/nixos.nix.nix via nixosModules.core).
-            ../nixpkgs.overlays.llama-cpp-inkling.nix
+            # which cannot load qwen4exp/inkling2_loop GGUFs.
+            ../nixpkgs.overlays.llama-cpp.nix
             ../../../modules/myconfig.ai.llmops/myconfig.ai.llmops.llama-cpp
             ../../../modules/myconfig.ai.llmops/myconfig.ai.llmops.localModels.nix
           ];

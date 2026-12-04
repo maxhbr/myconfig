@@ -20,8 +20,8 @@ Re-enable the Kolibri-1.1 model entries disabled in
 1. Drop the pin: mainline llama.cpp must contain the Kolibri-1.1
    loader (PR ggml-org/llama.cpp#32891, "model : add Kolibri-1.1
    support", hirschsn, open 2026-11-23). Then the host-wide overlay
-   pin `hosts/host.thing/nixpkgs.overlays.llama-cpp-inkling.nix`
-   (rev `690b87d`) needs rebasing past that merge anyway — check
+   pin `hosts/host.thing/nixpkgs.overlays.llama-cpp.nix`
+   (currently tag v1.1.1) needs rebasing past that merge anyway — check
    whether it can be dropped back to the stock nixpkgs package at the
    same time (its other reason, Inkling-2-Mini, is merged since
    #32694/#32704).

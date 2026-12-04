@@ -4,8 +4,8 @@
 # Aleph-Alpha Kolibri 1.1 Q8_0 GGUF:
 # https://huggingface.co/Aleph-Alpha/Kolibri-1.1-GGUF
 #
-# Mainline's `kolibri1` arch support (#30673, in the pinned 690b87d
-# inkling build AND upstream master) implements Kolibri-1 ONLY. 1.1 has
+# Mainline's `kolibri1` arch support (#30673, in the mainline pin AND
+# upstream master) implements Kolibri-1 ONLY. 1.1 has
 # a 2-block dense-FFN prefix (leading_dense_block_count = 2), an
 # attention indexer (kolibri1.attention.indexer.*, kv_source_map) and
 # inter-layer K/V sharing; loading it on any mainline build fails with

@@ -6,9 +6,10 @@
 # branch sh/kolibri-1.1). This is NOT pushed into pkgs.llama-cpp: only the
 # Kolibri-1.1 model entry (myconfig.ai.llmops.llama-cpp/Kolibri-1.1.nix)
 # uses it, via `serverPackage` on the ROCm0 device, so every other model
-# stays on the inkling-pinned mainline build.
+# stays on the mainline-pinned build (nixpkgs.overlays.llama-cpp.nix,
+# tag v1.1.1).
 #
-# Why a fork pin at all: mainline (and the 690b87d inkling pin) implements
+# Why a fork pin at all: mainline (and the v1.1.1 pin) implements
 # the `kolibri1` arch for Kolibri-1 ONLY. 1.1 changed the layout (2-block
 # dense-FFN prefix, attention indexer, inter-layer K/V sharing) and needs
 # this PR's loader plus GGML_OP_ROUND_NVFP4.
@@ -22,7 +23,7 @@
 # devices.
 #
 # See doc/TODOs/drop-llama-cpp-kolibri-fork-pin.md for removal, once the
-# PR (or a successor) lands in mainline AND the inkling pin moves past it.
+# PR (or a successor) lands in mainline AND the mainline pin moves past it.
 { ... }:
 let
   rev = "5f4d222898ddb12cf581edf1b7e841d80e0b2e17";
@@ -33,7 +34,7 @@ let
   # the fetchFromGitHub layout (git tree without .git).
   hash = "sha256-uJwVmoXg3pTVQ5oxbqTKZPiU5HckIlNexBW38fQiMWQ=";
   # Upstream moved the web UI from tools/ui to ui/apps/chat after v1.0.0;
-  # the fork is based past that move, and its lockfile matches the inkling
+  # the fork is based past that move, and its lockfile matches the mainline
   # pin's (verified: same fetchNpmDeps hash for ui/apps/chat).
   npmRoot = "ui/apps/chat";
   npmDepsHash = "sha256-3kJJJGgPvtoRozjjvXJ97ljxzt0tshwi88UUd1D3VsI=";
@@ -45,7 +46,7 @@ in
       let
         # Build ONLY the ROCm flavor under this pin (the model entry that
         # uses it is ROCm0-only). Overriding prev.llama-cpp-rocm keeps the
-        # closure at one extra build; base/vulkan/cuda stay on the inkling
+        # closure at one extra build; base/vulkan/cuda stay on the mainline
         # pin — version-check.nix only guards the upstream attributes
         # against each other, and this is a separate fork derivation used
         # solely through `serverPackage`.
@@ -53,7 +54,7 @@ in
           (prev.llama-cpp.override {
             rocmSupport = true;
             # The stock build compiles all 16 gfx archs of clr.gpuTargets
-            # (see the inkling pin's rocm drv); the fork only ever runs on
+            # (see the mainline pin's rocm drv); the fork only ever runs on
             # this host's iGPU.
             rocmGpuTargets = [ "gfx1151" ];
           }).overrideAttrs
