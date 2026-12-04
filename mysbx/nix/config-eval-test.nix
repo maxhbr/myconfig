@@ -390,6 +390,31 @@ let
         myconfig.ai.dev.mysbx.krun.nix.scratchSize = "100g";
       }
     ];
+    # The D37 hygiene keys travel with a provenance marker (PR-119
+    # round-2 D, bd myconfig-mb1p): the generator ALWAYS renders its
+    # `masked`/`protected` values and adds `hygiene-default = true`
+    # when (and only when) they are the curated defaults. The crate
+    # then skips the seed (with a note) on a run that resolves to a
+    # VM backend, while an explicit value — no marker — still meets
+    # the honest refusal. Round 1 suppressed the defaults at
+    # generation time when the HOST backend was a VM one, which a
+    # per-RUN backend choice (`--krun`, a sidecar) could not see.
+    vmBackendSeedMarker = generated [
+      {
+        myconfig.ai.dev.mysbx.krun.enable = true;
+        myconfig.ai.dev.mysbx.config.backend = "krun";
+      }
+    ];
+    vmBackendExplicitHygiene = generated [
+      {
+        myconfig.ai.dev.mysbx.krun.enable = true;
+        myconfig.ai.dev.mysbx.config.backend = "krun";
+        # The explicit spelling a user who WANTS masking on a VM
+        # host writes — rendered WITHOUT the marker, so the run-side
+        # refusal (not a silent skip) answers it.
+        myconfig.ai.dev.mysbx.config.masked = [ ".config/syncthing" ];
+      }
+    ];
     # The nested-virt key (docs/design/config.md D27): `null` (the
     # default) leaves the decision to the sidecar, so the generated
     # layer carries no key; an explicit host-wide value reaches the
@@ -1029,6 +1054,8 @@ pkgs.runCommand "mysbx-generated-config-test"
       limits
       scratchDefault
       scratchDirectOnly
+      vmBackendSeedMarker
+      vmBackendExplicitHygiene
       nestedVirtOn
       nestedVirtOff
       mustUseSessionOn
@@ -1210,6 +1237,25 @@ pkgs.runCommand "mysbx-generated-config-test"
       || fail "krun.nix.scratchSize did not default config.scratchSize" "$scratchDefault"
     grep -q '^scratch-size = "100g"$' "$scratchDirectOnly" \
       || fail "the direct-only krun host (podman off) lost its scratch-size default" "$scratchDirectOnly"
+
+    # ... the D37 hygiene keys carry the provenance marker (PR-119
+    # round-2 D): the seed renders on EVERY backend (a VM-backend
+    # host's layer too) together with `hygiene-default = true` —
+    # the crate skips it there with a note instead of refusing —
+    # while an EXPLICIT option renders WITHOUT the marker and still
+    # meets the run-side refusal. The non-VM default host keeps
+    # its curated template (checked against `$nonoBackend`).
+    grep -q '^hygiene-default = true$' "$vmBackendSeedMarker" \
+      || fail "the VM-backend host's seed lacks the hygiene-default marker" "$vmBackendSeedMarker"
+    grep -q '^masked = \[".config/syncthing"\]$' "$vmBackendExplicitHygiene" \
+      || fail "the explicit masked entry did not render" "$vmBackendExplicitHygiene"
+    if grep -q '^hygiene-default = true$' "$vmBackendExplicitHygiene"; then
+      fail "an explicit masked value was marked as the seed" "$vmBackendExplicitHygiene"
+    fi
+    grep -q '^masked' "$nonoBackend" \
+      || fail "the non-VM backend lost its curated masked template" "$nonoBackend"
+    grep -q '^protected' "$nonoBackend" \
+      || fail "the non-VM backend lost its curated protected template" "$nonoBackend"
     if grep -qE '^(memory|cpus|pids-limit|scratch-size) ' "$nonoBackend"; then
       fail "an unset limit option leaked a key" "$nonoBackend"
     fi

@@ -51,12 +51,14 @@ nested command trees — three exceptions: the `session` noun group
 `session fetch`, `session merge`, `session push`, `session diff`), a closed
 set defined by [workspace.md](./workspace.md) D7, the `worktree` noun
 group (`worktree list`, `worktree diff`, `worktree hunk`), a closed set
-defined by [worktree.md](./worktree.md) W1, and `diagnose` (D29).
+defined by [worktree.md](./worktree.md) W1, `diagnose` (D29), and
+`watch` (D33).
 Rationale: the surface is small and
 stays memorable, and the noun groups are the places where a noun
 carries its own meaning (“destroy the
 session”, not “destroy the repo”; “diff the worktree”, not “diff the
-repo”; “diagnose egress”, not “diagnose the proxy-only channel”).
+repo”; “diagnose egress”, not “diagnose the proxy-only channel”;
+“watch egress”, not “watch the broker”).
 
 **Superseded, in part.** This decision originally stopped at “nesting
 would only pay off with many more commands” and kept the handoff verbs
@@ -1130,6 +1132,232 @@ for session-scoped flags). Resolution sits in step 3ab
 would start, and the resolved agent reaches the entry scripts as
 `MYSBX_AGENT_KIND`/`MYSBX_AGENT_COMMAND`/`MYSBX_AGENT_ARGC`/
 `MYSBX_AGENT_ARG1..N` through every backend's env segment.
+
+### D33: `mysbx watch egress` + the denial-response contract (bd myconfig-whpt)
+
+Two halves of one workflow, shipped together: the broker's DENY path
+answers instead of closing silently, and a fourth read-only noun
+group shows the decisions live.
+
+**The teaching denial.** A refused `CONNECT` gets a `403` whose
+one-line plain-text body names the refused target and points at
+the fix: the sidecar `config.toml`'s `allow-domains`/
+`connect-ports` and `[[host-services]]` keys (`mysbx edit`), and
+`mysbx diagnose egress` for the past decisions. The response goes
+to the PAYLOAD — the party that needs teaching — and grants
+nothing: the connection closes after it, and nothing the payload
+reads changes policy (the broker stays per-run, user-owned,
+Landlock-fenced, E1/E10). The same sentence rides the log's `deny`
+`why` ([egress.md](./egress.md) E4's `why` vocabulary), and
+`mysbx diagnose egress` renders it as the run's `guidance:` line
+— one vocabulary, extracted verbatim, never re-worded, so the
+live answer and the report cannot drift. The response is data,
+never a dialog (the non-interactive doctrine): no approval prompt
+lives in the channel, and the operator's edit is a separate act
+between runs.
+
+**`mysbx watch egress [--run <pid>] [--verbose] [--dry-run]`** —
+the fourth noun group beside `diagnose` (the D3 exception list
+grows by one), the `tail -f` of the broker's decision sources: the
+live per-run `<pid>/decisions.jsonl` files plus the durable
+`egress/log.jsonl` (E7), followed until interrupted, one line per
+decision (`<ts> <pid> <event>  <why>`, the reader's line model —
+diagnose's `parse_line`, so a truncated line is skipped, never
+fatal). Each source is announced (`## watching <path>`): a live
+run's own `decisions.jsonl` prints its EXISTING lines too (the
+`listen` context, which every later decision of that run reads
+against — a watcher that joins a moment late still sees it), while
+the durable `log.jsonl` — the never-pruned history — is followed
+from its END, the tail's own rule; history is `diagnose egress`'s
+job. New runs join as their brokers start,
+swept ones drop, and a pid filter (`--run`) narrows the per-run
+sources (by directory — the launcher's pid, see the amendment
+below) and the durable lines. Read-only, and that is the
+contract: it creates nothing, starts no process beyond itself —
+no daemon, no listener, no poll of the broker (E1's per-run rule
+holds; the broker's own flush-per-line, E4, is what makes tailing
+work) — so it works on the same host state `diagnose` does.
+An interrupt ends it the way it ends `tail -f` — the signal's own
+exit. `--verbose` prints the raw JSONL line
+beside the pretty one; `--dry-run` is a plain no-op print (the
+`status`/D29 precedent); `--verbose` is accepted in both
+positions like on `diagnose` (D10's flag-position rule for the
+group). In `mysbx-once` it is ALLOWED (D22): it reads the HOST
+sidecar, the `doctor`/`diagnose` precedent.
+
+**Backend scope:** both halves ride the broker, so they hold on
+every brokered backend (bubblewrap, nono, podman-gvisor, krun,
+microvm-qemu, microvm-ch); `podman-krun` has no broker lane by
+design and neither half applies there.
+
+**PR-119 amendments (bd myconfig-z5we).** The `--run` filter
+names the LAUNCHER's pid — the run directory's name, `diagnose`'s
+key — while a decision line's `pid` field is the BROKER's pid (a
+different process, E4). The per-run sources are therefore filtered
+by their directory alone and the per-line filter belongs to
+`log.jsonl` only (its lines interleave every run's); the old code
+ran the line filter on the per-run sources too and `--run` printed
+nothing for the very run it named (finding 12). And a swept run's
+consolidation into `log.jsonl` (E7) re-feeds lines the watcher
+already printed from the live file: the watcher remembers the last
+few thousand printed lines by their exact bytes — the sweep's own
+dedupe key — and prints each line once, never twice; each poll
+reads only the bytes beyond its per-source offset (a seek), never
+the never-pruned history again (finding 13).
+
+**PR-119 round-2 amendments (bd myconfig-mb1p).** The dedupe
+memory is scoped (findings H and I): only lines read from
+`log.jsonl` are checked against it — two identical CONNECTs of a
+live run within one whole-second timestamp are two decisions, and
+the old cross-source check ate the second — and the memory holds
+the PER-RUN prints (what the sweep re-feeds). The tailed sources
+now track their file's `(dev, inode)`: a source no longer in the
+candidate set is dropped with its handle closed (a swept run used
+to leak one descriptor and pin its deleted inode), and a poll that
+finds a different identity on disk — a later run REUSING the swept
+pid's directory — re-opens and re-tails the new file instead of
+staying silent on the old inode.
+### D34: `mysbx check` — the merged-config printout and the static invariants (bd myconfig-nj1s)
+
+`mysbx check` is the pure verb of the transparency workstream
+(docs/ideas/merged-config-transparency.md): it prints the merged
+effective configuration — both TOML layers after the D29
+parent-chain fold and the merge, every path resolved per config.md
+D8 — in a stable `key: value` grammar, plus the statically
+decidable boundary invariants, and exits by what it found:
+
+- `0` — the invariants hold (or are undecidable, which the output
+  names in its `scope:` line)
+- `1` — a static invariant is violated: a `violation:` line per
+  finding, each naming the design rule it breaks (a *finding*, not
+  an infrastructure error — the config loaded fine, it is merely
+  wrong; doctor's FAIL convention, exit 1)
+- `2` — a wrong command line
+- `70` — the repo or the layers could not be resolved/loaded/merged
+  at all (the run-refusal classes, the same failures a run prints,
+  now with hint IDs)
+
+**Host-side like `status` (D19):** the repo comes from the cwd, no
+sandbox starts, nothing is written. `--verbose` is refused (no run
+to report on), `--dry-run` is accepted as a plain print, and the
+run-scoped flags are refused by the shared arm — `check` sits in
+its verb list. Once-mode refuses the verb like `status`
+(the sidecar it would check is the temp root's, not the host's).
+
+**The invariant set is the statically decidable half** of what a
+run's argv builder enforces: the D20/D21/D34 network-profile
+pairing legality, D28 credential-shaped `[env]`/`[nix]` names under
+the brokered profiles, the D8 dest analysis that needs no live
+run (protected dests, `state-dirs` nesting, egress-dir coverage),
+and the D7 policy-file exposure of a writable configured mount.
+The per-run guards (hidden mounts over the session clone,
+symlinkable dests over the repo bind, the waypipe socket, the
+backend's own gates) are deliberately NOT attempted: `check` states
+that scope instead of guessing. The open question of the idea file
+— whether `check` also verifies the Nix-generated user layer
+against the Nix options — is answered NO: the generated file is
+read as a TOML layer like every other, and the Nix options are host
+state `check` must not depend on (the verb stays pure and
+host-independent).
+
+**The printout is a test fixture** (the idea file's contract): the
+integration suite asserts the effective-config lines of a known
+layer fixture byte for byte, so a layer-merge regression shows up
+as a `check` diff — the repo's refactor-verification workflow uses
+it as its snapshot query.
+
+**PR-119 amendments (bd myconfig-z5we).** The dest analysis is no
+longer a hand-written mirror of the builder's protected table — it
+asks the argv builder itself (`bwrap::check_dest`), so `check` and
+the run can never disagree about what a protected dest is (finding
+8; the old mirror refused every `/mysbx-home/...` dotfile mount a
+run accepts). The `state-dirs` nesting check runs over the
+EFFECTIVE state dirs — the merged table plus the implicit `.ssh`
+entry a run always has (finding 10). The D28 credential-name check
+fires exactly when the merged network is `proxy-only` — the one
+profile whose forwarded env the broker carries — and covers the
+`[nix]` credential names (`access-tokens`, `netrc-file`), not just
+`[env]` (finding 9). The printout also names the D37 writable-grant
+state — the effective `masked`, `protected` and `deny-paths`
+tables — and the D37 VM-backend refusal (seeded masked/protected
+defaults on `krun`/`microvm-qemu`/`microvm-ch`) is a `check`
+violation, mirroring the run-side gate (finding 7): a config a run
+would refuse must not pass `check`.
+
+**PR-119 round-2 amendments (bd myconfig-mb1p).** The dest analysis
+is backend-aware like the builder's (finding G): `check` reads the
+merged backend and passes the layered-nono flag to the same
+`check_dest` the argv builder consults, so a `nono` config's
+`/mysbx-nono` dests are judged by the rule that will enforce them.
+The D37 gate states the seed exemption too (finding D): hygiene
+sets that are the user layer's seeded defaults (the
+`hygiene-default` marker) on a VM backend are a `note:` line — the
+run proceeds with a printed skip — while an explicit entry keeps
+its `violation:` line.
+
+### D35: Stable hint IDs on every exit-70 refusal; `doctor --fix` (bd myconfig-nj1s)
+
+**Hint IDs.** Every exit-70 refusal prints a stable, add-only hint
+ID after its diagnosis — `mysbx: hint: hint.<kebab-words>` — a
+greppable token docs, issues and `doctor --fix` cross-reference.
+The registry (`src/hints.rs`, one row per refusal class, one ID
+per *problem* not per call site) is the source of truth and is
+add-only: an ID is a published interface, never renamed, never
+re-purposed, never removed. The registry grammar (`hint.` +
+lowercase kebab), uniqueness and the usage.txt documentation table
+are pinned by unit tests — the D5 pairing pattern: an ID added
+without its docs row fails the suite. A `--result` run collects
+the IDs of its refusals in the result file's `hints` array
+(first-seen order, deduplicated), so a batch driver reads the
+machine-facing half of the same registry. The refusal prose stays
+exactly what it was; the ID line is pure addition.
+
+**`doctor --fix`.** `mysbx doctor --fix` appends the known repair
+for the top refusal classes as explicit `fix:` lines naming the
+exact next verb: the missing sidecar → `mysbx init`; the missing
+backend binary → the Nix option that provides it; the unset
+`$XDG_RUNTIME_DIR` → a session manager, no mysbx verb; the Landlock
+ABI floor → stated as a kernel property, no fix on this host.
+Fixes are always explicit verbs, never implicit writes (config.md
+D13's doctrine): doctor stays read-only, the verb is the
+operator's to type.
+
+**PR-119 amendments (bd myconfig-z5we).** A fix verb is carried BY
+the check that reports the failure (`Check::fix`), set where the
+check is built — not matched later on the check's name prose
+(finding 11): one check name ("runtime root", "Landlock") covers
+several distinct failures whose repairs differ, and the old
+name-substring table printed the same verb for all of them. The
+every-hint-ID-emitted census is closed the same way: the errors
+that have their own registry row (the merge errors' `HomeExposed`,
+`EnvOverride`, `NetworkUpgrade`, `HostServiceConflict`; the argv
+builder's `MultiplexerUnavailable`, the git-trust pair) are mapped
+to it by an error→hint function at their print sites — no registered
+row may stay unemitted. And a `--result` run that is REFUSED before
+the backend starts (no backend configured, a failed merge, a
+refused argv build) still writes its `result.json`: state
+`infrastructure-error`, the refusal's hint IDs, an `error` saying
+the backend never started — a batch driver polling the file must
+be able to tell a refused run from a machine that never started
+one. The spawn-side failure keeps its own, richer record; the
+refusal record is a fallback, never an overwrite.
+
+**The sysctl readiness gate** rides the same workstream (the idea
+file's piece 4) and is a WARNING, never a refusal — NixOS hosts set
+most of these, and the Landlock floor stays the fail-closed refusal
+it already is. `doctor` reports `kernel.kptr_restrict`,
+`kernel.dmesg_restrict`, `kernel.perf_event_paranoid`,
+`kernel.unprivileged_bpf_disabled` and `kernel.yama.ptrace_scope`
+with current/safe/why on the host-kernel backends (`bubblewrap`,
+`nono` — the registry's `always_on` pair), and a REAL run on
+those backends warns once per out-of-range sysctl before anything
+the payload prints — one `name = value — safe is N: why` line per
+sysctl. The warning sits after the `--dry-run` return: a dry
+run's contract is the argv alone, byte-identical (D9), and the
+host-adaptive test (`a_real_run_warns_the_sysctl_gate…`) holds on
+a hardened host (no warnings) and a permissive one alike.
+Informational on `podman-gvisor` (Sentry's own kernel surface),
+irrelevant on the VM backends (a guest kernel).
 
 ## Non-goals
 

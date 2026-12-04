@@ -26,6 +26,21 @@ default-agent = "pi"
 # untracked secrets (`.env`, git-crypt files) stay out of the sandbox.
 must-use-session = true
 
+# Writable-grant hygiene (config.md D37): workspace-relative paths
+# narrowed inside the sandbox by launch-time binds. `masked` = bound
+# to /dev/null or an empty ro dir, materialized WHETHER OR NOT the
+# path exists; `protected` = ro-bound when present, empty-materialized
+# when absent. Both layers declare; the lists concatenate (a sidecar
+# may only ADD, never remove). Bind-mount backends enforce them; the
+# virtiofs VM backends refuse the run.
+masked = [".env", ".cargo/credentials.toml"]
+protected = [".git/config", ".git/hooks", ".mcp.json"]
+# The provenance marker of the hygiene keys (PR-119 round-2 D): true
+# only when the sets are the Nix host's seeded defaults. This asset
+# spells explicit values, so it uses the marker in its FALSE
+# spelling — every key must appear in the full asset.
+hygiene-default = false
+
 network = true
 
 # Nested virtualization (config.md D27): hand a `microvm-qemu` run
@@ -89,6 +104,10 @@ store = "host"
 [[mounts]]
 path = "/home/user/.config/pi"
 mode = "ro"
+# deny-paths (config.md D37): HOST subpaths inside this row's mount,
+# bound to /dev/null after the mount — the missing expression between
+# "mount all" and "refuse". Entries must sit inside the row's `path`.
+deny-paths = ["/home/user/.config/pi/credentials"]
 
 [[mounts]]
 path = "/home/user/.cache/mysbx/project"

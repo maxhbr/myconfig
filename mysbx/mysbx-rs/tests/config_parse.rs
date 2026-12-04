@@ -84,6 +84,7 @@ fn every_asset_is_exercised() {
         "invalid/schema-profile-once.toml",
         "invalid/schema-profile-wrong-type.toml",
         "invalid/schema-must-use-session-wrong-type.toml",
+        "invalid/schema-masked-absolute.toml",
         "invalid/syntax-duplicate-key.toml",
         "invalid/syntax-missing-value.toml",
         "invalid/syntax-unterminated-string.toml",
@@ -198,11 +199,21 @@ fn full_config() {
     assert_eq!(c.display, Some(Display::Waypipe));
     // must-use-session (D35): this layer demands clone mode.
     assert_eq!(c.must_use_session, Some(true));
+    // masked/protected (D37): workspace-relative entries, stored
+    // verbatim — the argv builders materialize the binds at launch.
+    assert_eq!(c.masked, vec![".env", ".cargo/credentials.toml"]);
+    assert_eq!(c.protected, vec![".git/config", ".git/hooks", ".mcp.json"]);
 
     assert_eq!(c.mounts.len(), 2);
     assert_eq!(c.mounts[0].path, "/home/user/.config/pi");
     assert_eq!(c.mounts[0].dest, None);
     assert_eq!(c.mounts[0].mode, Mode::Ro);
+    // deny-paths (D37): the per-row subtree veto, stored in the D8
+    // spellings for the merge to canonicalize against the row.
+    assert_eq!(
+        c.mounts[0].deny_paths,
+        vec!["/home/user/.config/pi/credentials"]
+    );
     assert_eq!(c.mounts[1].path, "/home/user/.cache/mysbx/project");
     assert_eq!(c.mounts[1].dest.as_deref(), Some("/home/user/.cache"));
     assert_eq!(c.mounts[1].mode, Mode::Rw);
@@ -381,6 +392,10 @@ fn invalid_schema_is_reported_with_the_offending_key() {
             "only the `~/` prefix is supported",
         ),
         ("invalid/schema-state-dirs-climbing.toml", "sandbox home"),
+        (
+            "invalid/schema-masked-absolute.toml",
+            "must be a relative path below the workspace",
+        ),
         (
             "invalid/schema-nix-env-nix-config.toml",
             "write `[nix]` settings instead of setting the variable",

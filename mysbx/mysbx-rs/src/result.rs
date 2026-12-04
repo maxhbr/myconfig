@@ -103,6 +103,10 @@ impl State {
 /// - `timed-out`: `timeoutSec` (the exhausted budget)
 /// - `cancelled`: `cancelledBy` (the signal mysbx received)
 /// - `infrastructure-error`: `error` (the `mysbx: ` diagnosis)
+/// - `hints`: the stable hint IDs (bd myconfig-nj1s, cli.md D8) of
+///   the refusals this run met — collected from the same registry
+///   the refusal lines print, first-seen order, deduplicated;
+///   absent when the run met none
 /// - `timeoutSec` is also present on a cancelled run that had a
 ///   budget — it was given, so it is recorded.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -124,6 +128,14 @@ pub struct Record {
     pub payload_signal: Option<String>,
     /// The `mysbx: ` diagnosis of an infrastructure error.
     pub error: Option<String>,
+    /// The stable hint IDs (src/hints.rs) of the refusals this run
+    /// met — the machine-facing half of the `mysbx: hint: …` lines
+    /// the refusals printed on stderr. Collected process-wide by
+    /// `hints::print`/`hints::record` and taken by the `--result`
+    /// writer, so every exit-70 path that prints an ID lands here
+    /// without a return-type change through the whole pipeline.
+    /// Empty (rendered as an absent key) on a clean run.
+    pub hints: Vec<String>,
 }
 
 impl Record {
@@ -133,6 +145,35 @@ impl Record {
     pub fn exit_code(&self) -> i32 {
         self.state.exit_code()
     }
+}
+
+/// Whether THIS process already wrote a `result.json` (PR-119
+/// finding 11): the `sandbox` wrapper funnels every exit-70 early
+/// refusal of the pipeline through a best-effort recording, and it
+/// must not overwrite the record a deeper layer already wrote — the
+/// spawn-side failure path records its own, richer one. Set by the
+/// `record_result` writer, so there is exactly one place to keep in
+/// sync. Process-global like the hints it collects.
+static RECORDED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Whether a record was written since the last [`reset_recorded`] —
+/// the wrapper's gate.
+pub fn recorded() -> bool {
+    RECORDED.load(std::sync::atomic::Ordering::SeqCst)
+}
+
+/// Start of a run: no record yet. The `sandbox` entry point calls
+/// this before the pipeline, so a previous test's or a nested
+/// invocation's record cannot suppress this run's refusal record.
+pub fn reset_recorded() {
+    RECORDED.store(false, std::sync::atomic::Ordering::SeqCst)
+}
+
+/// The writer's half of [`recorded`] — called by the lib's
+/// `record_result`, the single funnel every record write passes
+/// through.
+pub fn mark_recorded() {
+    RECORDED.store(true, std::sync::atomic::Ordering::SeqCst)
 }
 
 /// Render `r` as the `result.json` text: pretty-printed with two
@@ -182,6 +223,16 @@ pub fn render(r: &Record) -> String {
     }
     if let Some(error) = &r.error {
         s(format!("  \"error\": {}", quote(error)));
+    }
+    if !r.hints.is_empty() {
+        s(format!(
+            "  \"hints\": [{}]",
+            r.hints
+                .iter()
+                .map(|h| quote(h))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ));
     }
     format!("{{\n{}\n}}\n", fields.join(",\n"))
 }
@@ -295,6 +346,7 @@ mod tests {
             payload_exit: Some(0),
             payload_signal: None,
             error: None,
+            hints: Vec::new(),
         }
     }
 

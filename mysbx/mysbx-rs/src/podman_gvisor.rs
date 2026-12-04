@@ -963,6 +963,51 @@ pub fn podman_run_argv(
             }
         };
 
+    // 5a-bis. the writable-grant hygiene binds (config.md D37): the
+    // same masks/protects the bwrap backend emits, computed by the
+    // SAME helper (`workspace_grant_layout`) so the two argv
+    // builders cannot drift — a `--mount type=bind` of
+    // `/dev/null` for a file entry, an empty read-only tmpfs for a
+    // directory one, the existing path ro-bound for a present
+    // `protected` entry. Emitted AFTER the workspace bind, like
+    // bwrap's, protects before masks — argv order wins, mask beats
+    // protect in both directions (PR-119 round-2 C). The same
+    // helper skips absent entries (PR-119 round-2 A/B: under the
+    // rw workspace bind the mountpoint creation lands on the host
+    // checkout — "podman creates the parent chain
+    // namespace-locally" was the wrong assumption round 1 made
+    // here; the container's view of the bind IS the host tree), and
+    // the tmpfs is `ro` at creation (`--mount type=tmpfs,ro`), the
+    // fix for bwrap's finding-4 writable-tmpfs gap spelled in this
+    // backend's own idiom. A linked worktree's `.git/<rest>` entries
+    // map onto the git dirs bound above (`bound_git_dirs`).
+    let bound_git_dirs: &[PathBuf] = match params.workspace {
+        Workspace::Clone { .. } => &[],
+        _ => &repo.git_dirs,
+    };
+    for entry in
+        crate::bwrap::workspace_grant_layout(cfg, &workspace_dest, &workspace_src, bound_git_dirs)
+            .map_err(|e| Error::GrantHygiene {
+            message: e.to_string(),
+        })?
+    {
+        if let Some(protected) = check_dest(&entry.dest) {
+            return Err(Error::ProtectedDest {
+                dest: entry.dest,
+                protected,
+            });
+        }
+        match entry.source {
+            crate::bwrap::GrantSource::Null => {
+                bind_mount(&mut argv, "/dev/null", &entry.dest, false)
+            }
+            crate::bwrap::GrantSource::EmptyDir => mask_tmpfs_mount(&mut argv, &entry.dest),
+            crate::bwrap::GrantSource::ExistingReadOnly { src } => {
+                bind_mount(&mut argv, &src, &entry.dest, false)
+            }
+        }
+    }
+
     // 5a. state-dirs binds (config.md D15) — plus the implicit `.ssh`
     // entry of the unconditional sandbox keypair (docs/design/config.md D22): the
     // generated keypair lands at `/mysbx-home/.ssh` in the container,
@@ -1133,6 +1178,33 @@ pub fn podman_run_argv(
             m.dest.as_deref().unwrap_or(&m.path),
             !ro,
         );
+        // The row's `deny-paths` vetoes (config.md D37), the podman
+        // spelling: a `--mount type=bind,src=/dev/null` AFTER the
+        // row (podman applies binds in argument order like bwrap),
+        // an empty tmpfs for a directory-shaped entry — the same
+        // materialization the bwrap backend emits, computed by the
+        // same helper so the two argv builders cannot drift.
+        let mount_dest = m.dest.as_deref().unwrap_or(&m.path);
+        for denied in &m.deny_paths {
+            let rest = denied.strip_prefix(&m.path).unwrap_or(denied.as_str());
+            let in_sandbox = if rest.is_empty() {
+                mount_dest.to_string()
+            } else {
+                format!(
+                    "{}/{}",
+                    mount_dest.trim_end_matches('/'),
+                    rest.trim_start_matches('/')
+                )
+            };
+            let dir_shaped = std::fs::symlink_metadata(denied)
+                .map(|md| md.is_dir())
+                .unwrap_or(false);
+            if dir_shaped {
+                tmpfs_mount(&mut argv, &in_sandbox);
+            } else {
+                bind_mount(&mut argv, "/dev/null", &in_sandbox, false);
+            }
+        }
     }
 
     // 6b. the guest-root git trust bind (bd myconfig-zj2): the
@@ -1673,6 +1745,17 @@ fn tmpfs_mount(argv: &mut Vec<String>, dest: &str) {
     argv.extend(["--mount".into(), format!("type=tmpfs,dst={dest}")]);
 }
 
+/// The writable-grant hygiene tmpfs (config.md D37, PR-119 finding
+/// 4): READ-ONLY at creation — a mask directory must be unreadable
+/// AND un-creatable, and a writable in-memory directory lets the
+/// payload plant decoy files at the masked path for the length of
+/// the session. The same idiom as [`tmpfs_mount`] plus `ro`, kept
+/// separate so the writable tmpfses of the base/state section stay
+/// untouched.
+fn mask_tmpfs_mount(argv: &mut Vec<String>, dest: &str) {
+    argv.extend(["--mount".into(), format!("type=tmpfs,dst={dest},ro")]);
+}
+
 /// Normalize a path string: resolve `..` components lexically.
 fn normalize(path: &str) -> PathBuf {
     let mut components = Vec::new();
@@ -1997,11 +2080,37 @@ pub enum Error {
     /// nothing consumes. Refused — never accepted and silently
     /// mounted.
     KrunScratchOnGvisor,
+    /// A `masked`/`protected` workspace entry resolves through a
+    /// symlink under the workspace source (config.md D37, PR-119
+    /// finding 1) — the shared `workspace_grant_layout` refused it;
+    /// the message is the bwrap diagnosis, verbatim, so the two
+    /// builders cannot drift in what they say about the same
+    /// configuration.
+    GrantHygiene { message: String },
+}
+
+impl Error {
+    /// The hint ID of one podman argv-builder refusal (PR-119
+    /// round-2 F): the variants that have their own registry row get
+    /// it; everything else stays the `mount-invalid` class the call
+    /// sites always printed. The bwrap twin is
+    /// `crate::hint_for_bwrap_error` — the two enums differ, the
+    /// registry rows they map to do not.
+    pub fn hint(&self) -> &'static str {
+        match self {
+            Error::MultiplexerUnavailable { .. } => crate::hints::MULTIPLEXER_UNAVAILABLE,
+            Error::PolicyFileWritable { .. } => crate::hints::POLICY_FILE_WRITABLE,
+            Error::GitDirNotApproved { .. } => crate::hints::GIT_TRUST_INVALID,
+            Error::EgressChannelMissing => crate::hints::EGRESS_CHANNEL_MISSING,
+            _ => crate::hints::MOUNT_INVALID,
+        }
+    }
 }
 
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Error::GrantHygiene { message } => f.write_str(&message),
             Error::ProtectedDest { dest, protected } => write!(
                 f,
                 "mount dest {dest} would shadow or overwrite the protected \

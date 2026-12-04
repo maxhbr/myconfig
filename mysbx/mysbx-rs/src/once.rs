@@ -84,6 +84,7 @@ pub const REFUSED: &[&str] = &[
     "init",
     "edit",
     "status",
+    "check",
     "session",
     "worktree",
     "fetch",
@@ -102,6 +103,7 @@ pub fn refuse(what: &str) -> i32 {
     eprintln!(
         "  once-mode runs a sandbox and tears it down — use plain `mysbx` for the persistent forms"
     );
+    crate::hints::print(crate::hints::INFRASTRUCTURE);
     crate::EXIT_INFRASTRUCTURE
 }
 

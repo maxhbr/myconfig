@@ -67,6 +67,9 @@ fn base(network: bool) -> Merged {
         profile: None,
         default_agent: None,
         must_use_session: false,
+        masked: Vec::new(),
+        protected: Vec::new(),
+        hygiene_default: false,
         multiplexer: Multiplexer::None,
         display: mysbx::config::Display::Off,
     }
@@ -78,6 +81,7 @@ fn make_mount(path: &str, dest: Option<&str>, mode: Mode) -> Mount {
         path: path.to_string(),
         dest: dest.map(|d| d.to_string()),
         mode,
+        deny_paths: Vec::new(),
     }
 }
 

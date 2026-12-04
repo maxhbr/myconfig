@@ -880,6 +880,151 @@ fn a_connect_to_a_denied_target_is_refused_and_logged_as_deny() {
 }
 
 #[test]
+fn a_denied_connect_is_answered_with_the_teaching_line_not_a_silent_close() {
+    // bd myconfig-whpt: the deny path ANSWERS the payload — a 403
+    // whose one-line body names the refused target and points at
+    // `mysbx diagnose egress` and the sidecar's allow-domains /
+    // [[host-services]] keys — instead of closing silently. The body
+    // is the same teaching hint the log's `deny` `why` carries
+    // (egress.md E4's `why` vocabulary), so the payload and the
+    // operator read one sentence, and the log line stays the record
+    // the report re-renders. The response grants nothing: the
+    // connection closes after it either way.
+    let dir = run_dir("deny-teaching");
+    let addr = upstream_fixture();
+    let (child, socket) = spawn_ready_with(
+        &dir,
+        &addr,
+        &[
+            "--allow-domain",
+            "github.com",
+            "--allow-connect-port",
+            "443",
+        ],
+    );
+    let mut client = std::os::unix::net::UnixStream::connect(&socket).expect("connect");
+    client
+        .write_all(b"CONNECT example.com:443 HTTP/1.1\r\n\r\n")
+        .expect("write CONNECT");
+    let answer = read_line_until_double_crlf(&mut client);
+    // The body follows the headers: read to EOF (the deny path closes
+    // the connection after the answer, so EOF is the body's end).
+    let mut body_rest = String::new();
+    let _ = client.read_to_string(&mut body_rest);
+    let answer = format!("{answer}{body_rest}");
+    let _ = client.shutdown(std::net::Shutdown::Both);
+    let mut child = child;
+    let _ = child.kill();
+    let _ = child.wait();
+    let log = std::fs::read_to_string(log_in(&dir)).expect("read the decision log");
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(
+        answer.starts_with("HTTP/1.1 403"),
+        "the denial is answered, not silent: {answer}"
+    );
+    // The body names the refused target and the two keys a fix lives
+    // in, and points at the read-back verb — one line, plain text.
+    assert!(
+        answer.contains("Content-Type: text/plain"),
+        "the body is a plain-text line: {answer}"
+    );
+    assert!(
+        answer.contains("example.com:443"),
+        "the body names the refused target: {answer}"
+    );
+    assert!(
+        answer.contains("allow-domains") && answer.contains("[[host-services]]"),
+        "the body names the policy's edit surfaces: {answer}"
+    );
+    assert!(
+        answer.contains("mysbx diagnose egress"),
+        "the body points at the read-back verb: {answer}"
+    );
+    // The response is one body line: the headers end, one line
+    // follows, nothing else. A multi-line answer would teach less
+    // and stall a client that reads to EOF before parsing.
+    let body = answer.split("\r\n\r\n").nth(1).unwrap_or("");
+    assert_eq!(body.lines().count(), 1, "one line: {body}");
+    // The log's `deny` `why` carries the same hint, so the report
+    // re-renders exactly what the payload saw.
+    assert!(
+        log.contains("mysbx: egress denied: example.com:443"),
+        "the deny why carries the teaching hint: {log}"
+    );
+}
+
+#[test]
+fn the_teaching_hint_names_the_target_of_the_lane_that_refused() {
+    // The shared hint is target-specific: the no-lane denial (a
+    // plain phase-B broker) and the row's wrong-port denial name
+    // THEIR target, the one the payload asked for — not a generic
+    // sentence. The row lane's denial is the E15 conjunction; the
+    // no-lane one is E8's phase-B compatibility; both teach with the
+    // same vocabulary.
+    // (1) The row's wrong port.
+    let dir = run_dir("deny-teaching-row");
+    let model = upstream_fixture();
+    let service = host_service_fixture();
+    let port = fixture_port(&service);
+    let wrong = if port == 8123 { 8124 } else { 8123 };
+    let (child, socket) = spawn_ready_with(
+        &dir,
+        &model,
+        &[&format!("--host-service=my-mcp=127.0.0.1:{port}")],
+    );
+    let mut client = std::os::unix::net::UnixStream::connect(&socket).expect("connect");
+    client
+        .write_all(format!("CONNECT my-mcp:{wrong} HTTP/1.1\r\n\r\n").as_bytes())
+        .expect("write CONNECT");
+    let answer = read_line_until_double_crlf(&mut client);
+    let mut body_rest = String::new();
+    let _ = client.read_to_string(&mut body_rest);
+    let answer = format!("{answer}{body_rest}");
+    let _ = client.shutdown(std::net::Shutdown::Both);
+    let mut child = child;
+    let _ = child.kill();
+    let _ = child.wait();
+    let log = std::fs::read_to_string(log_in(&dir)).expect("read the decision log");
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(
+        answer.contains(&format!("my-mcp:{wrong}")),
+        "the row denial names the refused target: {answer}"
+    );
+    assert!(
+        log.contains(&format!("mysbx: egress denied: my-mcp:{wrong}")),
+        "the row deny why carries the hint: {log}"
+    );
+    // (2) No lane at all: the plain phase-B broker's CONNECT refusal
+    // teaches too — the argv lost its lane flags, but the payload
+    // still learns where the policy lives.
+    let dir = run_dir("deny-teaching-nolane");
+    let model = upstream_fixture();
+    let (child, socket) = spawn_ready(&dir, &model);
+    let mut client = std::os::unix::net::UnixStream::connect(&socket).expect("connect");
+    client
+        .write_all(b"CONNECT github.com:443 HTTP/1.1\r\n\r\n")
+        .expect("write CONNECT");
+    let answer = read_line_until_double_crlf(&mut client);
+    let mut body_rest = String::new();
+    let _ = client.read_to_string(&mut body_rest);
+    let answer = format!("{answer}{body_rest}");
+    let _ = client.shutdown(std::net::Shutdown::Both);
+    let mut child = child;
+    let _ = child.kill();
+    let _ = child.wait();
+    let log = std::fs::read_to_string(log_in(&dir)).expect("read the decision log");
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(
+        answer.contains("github.com:443") && answer.contains("mysbx diagnose egress"),
+        "the no-lane denial teaches too: {answer}"
+    );
+    assert!(
+        log.contains("mysbx: egress denied: github.com:443"),
+        "the no-lane deny why carries the hint: {log}"
+    );
+}
+
+#[test]
 fn a_connect_without_a_table_is_refused_not_tunneled() {
     // E8's phase-B compatibility: the plain broker (no table flags)
     // serves no CONNECT lane at all — the model lane is the whole

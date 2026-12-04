@@ -3027,7 +3027,7 @@ in
           grep -q -- "-a $sub" "$onceInstalled" \
             || fail "no once completion for subcommand: $sub"
         done
-        for refused in init edit status session worktree fetch merge push diff attach ssh-pubkey; do
+        for refused in init edit status check session worktree fetch merge push diff attach ssh-pubkey; do
           if grep -q -- "-a $refused" "$onceInstalled"; then
             fail "once completion offers the refused verb: $refused"
           fi

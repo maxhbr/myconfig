@@ -80,6 +80,9 @@ fn base(network: bool) -> Merged {
         profile: None,
         default_agent: None,
         must_use_session: false,
+        masked: Vec::new(),
+        protected: Vec::new(),
+        hygiene_default: false,
         multiplexer: Multiplexer::None,
         display: Display::Off,
     }
@@ -91,6 +94,7 @@ fn make_mount(path: &str, dest: Option<&str>, mode: Mode) -> Mount {
         path: path.to_string(),
         dest: dest.map(|d| d.to_string()),
         mode,
+        deny_paths: Vec::new(),
     }
 }
 
@@ -104,6 +108,7 @@ fn make_file_mount(path: &str, dest: Option<&str>, mode: Mode) -> Mount {
         path: path.to_string(),
         dest: dest.map(|d| d.to_string()),
         mode,
+        deny_paths: Vec::new(),
     }
 }
 
@@ -495,6 +500,36 @@ fn golden_state_dirs() {
     )
     .unwrap();
     assert_golden("state-dirs.txt", &argv);
+}
+
+#[test]
+fn golden_grant_hygiene() {
+    // config.md D37: the masked/protected binds sit right after the
+    // workspace bind (4a-bis), the per-row deny-paths vetoes right
+    // after their mount (5b) — argv order is the enforcement. The
+    // synthetic entries here do not exist on the host, so — PR-119
+    // round-2 A — every one of them is SKIPPED: absent entries are
+    // never materialized (the stubs wrote the host checkout); only
+    // the deny-paths veto of the mount row remains.
+    let mut cfg = base(true);
+    cfg.masked = vec![".env".into(), ".aws/".into()];
+    cfg.protected = vec![".mcp.json".into()];
+    cfg.mounts.push(Mount {
+        file: false,
+        path: "/synth/data/configs".into(),
+        dest: None,
+        mode: Mode::Ro,
+        deny_paths: vec!["/synth/data/configs/credentials".into()],
+    });
+    let argv = bwrap_argv(
+        &cfg,
+        &synth_repo(),
+        &Payload::Shell,
+        &host_env(&[]),
+        &params(),
+    )
+    .unwrap();
+    assert_golden("grant-hygiene.txt", &argv);
 }
 
 #[test]
@@ -1346,6 +1381,9 @@ fn golden_both_layers_contribute_mounts() {
         profile: None,
         default_agent: None,
         must_use_session: false,
+        masked: Vec::new(),
+        protected: Vec::new(),
+        hygiene_default: false,
         multiplexer: Multiplexer::None,
         display: Display::Off,
     };
@@ -1742,6 +1780,9 @@ fn mount_order_is_preserved() {
         profile: None,
         default_agent: None,
         must_use_session: false,
+        masked: Vec::new(),
+        protected: Vec::new(),
+        hygiene_default: false,
         multiplexer: Multiplexer::None,
         display: Display::Off,
     };
@@ -4321,6 +4362,9 @@ fn podman_base(network: bool) -> Merged {
         profile: None,
         default_agent: None,
         must_use_session: false,
+        masked: Vec::new(),
+        protected: Vec::new(),
+        hygiene_default: false,
         multiplexer: Multiplexer::None,
         display: Display::Off,
     }
@@ -4799,6 +4843,35 @@ fn podman_golden_state_dirs() {
 }
 
 #[test]
+fn podman_golden_grant_hygiene() {
+    // The podman spelling of D37: `--mount type=bind` of /dev/null
+    // (or an empty tmpfs for a directory entry) after the workspace
+    // bind, and a per-row veto after its mount — computed by the
+    // same helper as bwrap's, so the two argvs cannot drift. The
+    // synthetic entries do not exist on the host, so they are
+    // SKIPPED (PR-119 round-2 A): only the deny-paths veto remains.
+    let mut cfg = podman_base(true);
+    cfg.masked = vec![".env".into(), ".aws/".into()];
+    cfg.protected = vec![".mcp.json".into()];
+    cfg.mounts.push(Mount {
+        file: false,
+        path: "/synth/data/configs".into(),
+        dest: None,
+        mode: Mode::Ro,
+        deny_paths: vec!["/synth/data/configs/credentials".into()],
+    });
+    let argv = podman_run_argv(
+        &cfg,
+        &synth_repo(),
+        &Payload::Shell,
+        &host_env(&[]),
+        &podman_params(),
+    )
+    .unwrap();
+    assert_golden("podman-grant-hygiene.txt", &argv);
+}
+
+#[test]
 fn podman_golden_env_entry() {
     let mut cfg = podman_base(true);
     cfg.env.insert("EDITOR".into(), "repo-nvim".into());
@@ -5019,6 +5092,9 @@ fn podman_mount_order_is_preserved() {
         profile: None,
         default_agent: None,
         must_use_session: false,
+        masked: Vec::new(),
+        protected: Vec::new(),
+        hygiene_default: false,
         multiplexer: Multiplexer::None,
         display: Display::Off,
     };
@@ -6237,6 +6313,9 @@ fn nono_base(network: bool) -> Merged {
         profile: None,
         default_agent: None,
         must_use_session: false,
+        masked: Vec::new(),
+        protected: Vec::new(),
+        hygiene_default: false,
         multiplexer: Multiplexer::None,
         display: Display::Off,
     }

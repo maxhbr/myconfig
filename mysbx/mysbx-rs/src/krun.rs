@@ -394,6 +394,13 @@ pub enum Error {
     /// boundary, no pids controller is wired for it — the same
     /// refusal as the podman-krun variant (backends.md D2).
     PidsLimit { pids: u32 },
+    /// The writable-grant hygiene keys (`masked`/`protected`/
+    /// `deny-paths`, config.md D37) on a virtiofs VM backend: the
+    /// shares cannot express subtree masking, so the narrowing
+    /// would be silently unenforced — refused, the D34 rule. The
+    /// pipeline's step-4-ter gate refuses first with the richer
+    /// message; this variant is the builders' fail-closed twin.
+    GrantHygieneRefused,
     /// A `cpus`/`memory` value the VM cannot express (fractional
     /// vCPUs, sub-128-MiB memory) — reused from the podman-krun
     /// parser, whose variants carry the raw value and the expected
@@ -455,6 +462,19 @@ pub enum Error {
     KrunMuxSocketDest { dest: String },
 }
 
+impl Error {
+    /// The hint ID of one krun argv-builder refusal (PR-119 round-2
+    /// F): the same rule as the podman twin — the variants with
+    /// their own registry row get it, everything else stays the
+    /// `mount-invalid` class the call sites always printed.
+    pub fn hint(&self) -> &'static str {
+        match self {
+            Error::MultiplexerUnavailable { .. } => crate::hints::MULTIPLEXER_UNAVAILABLE,
+            _ => crate::hints::MOUNT_INVALID,
+        }
+    }
+}
+
 impl std::fmt::Display for Error {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
@@ -477,6 +497,12 @@ impl std::fmt::Display for Error {
             Error::PidsLimit { pids } => write!(
                 f,
                 "pids-limit = {pids} cannot be enforced: a krun run is a whole microVM, no pids controller is wired for it"
+            ),
+            Error::GrantHygieneRefused => write!(
+                f,
+                "masked/protected/deny-paths cannot be enforced: a virtiofs share \
+                 cannot express subtree masking (docs/design/config.md D37) — the \
+                 run is refused, never silently unenforced"
             ),
             Error::KrunLimit { key, raw, why } => {
                 write!(f, "{key} = `{raw}` is not {why}")
@@ -1132,6 +1158,19 @@ pub(crate) fn spec_of(
     // expression — refused, never dropped silently.
     if let Some(pids) = cfg.pids_limit {
         return Err(Error::PidsLimit { pids });
+    }
+    // The writable-grant hygiene keys (config.md D37, bd
+    // myconfig-f852): defense in depth next to the pipeline's
+    // step-4-ter gate — the VM backends share their trees over
+    // virtiofs, where no per-subpath bind can be expressed, so the
+    // keys are REFUSED here too, never silently dropped. A builder
+    // reached with hygiene keys set is a pipeline bug; failing
+    // closed is the only honest behavior.
+    if !cfg.masked.is_empty()
+        || !cfg.protected.is_empty()
+        || cfg.mounts.iter().any(|m| !m.deny_paths.is_empty())
+    {
+        return Err(Error::GrantHygieneRefused);
     }
     let cpus = match &params.cpus {
         Some(raw) => parse_krun_cpus(raw).map_err(krun_limit("cpus"))?,

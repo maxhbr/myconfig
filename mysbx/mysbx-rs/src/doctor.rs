@@ -40,7 +40,7 @@ use std::process::{Command, Stdio};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
-const USAGE_DOCTOR: &str = "usage: mysbx doctor [BACKEND...]";
+const USAGE_DOCTOR: &str = "usage: mysbx doctor [--fix] [BACKEND...]";
 
 /// The backends the doctor knows, the same set the run pipeline
 /// accepts — RE-EXPORTED from the registry (`backends::NAMES`, bd
@@ -85,6 +85,7 @@ pub fn refuse_disabled(backend: &str) -> i32 {
         enable_option(backend).unwrap_or("(no option)"),
         enabled_backends().join(", ")
     );
+    crate::hints::print(crate::hints::BACKEND_DISABLED);
     crate::EXIT_INFRASTRUCTURE
 }
 
@@ -117,6 +118,14 @@ pub struct Check {
     pub name: String,
     pub detail: String,
     pub hint: Option<String>,
+    /// The exact next verb of `doctor --fix` (PR-119 finding 11,
+    /// bd myconfig-4g4s): carried BY THE CHECK, not matched later on
+    /// the check NAME — one check name ("runtime root", "Landlock")
+    /// covers several distinct failures whose repairs differ, so a
+    /// name-substring table printed the same fix for all of them.
+    /// `None` on every check without a known repair; the
+    /// `known_fixes` table below is gone.
+    pub fix: Option<String>,
 }
 
 impl Check {
@@ -126,6 +135,7 @@ impl Check {
             name: name.to_owned(),
             detail: detail.into(),
             hint: None,
+            fix: None,
         }
     }
 
@@ -135,6 +145,7 @@ impl Check {
             name: name.to_owned(),
             detail: detail.into(),
             hint: Some(hint.into()),
+            fix: None,
         }
     }
 
@@ -145,6 +156,7 @@ impl Check {
             name: name.to_owned(),
             detail: format!("not run (depends on: {})", blockers.join(", ")),
             hint: None,
+            fix: None,
         }
     }
 
@@ -154,7 +166,16 @@ impl Check {
             name: name.to_owned(),
             detail: detail.into(),
             hint: Some(hint.into()),
+            fix: None,
         }
+    }
+
+    /// Attach the `doctor --fix` verb (the struct's own doc): the
+    /// builder of the check names the repair, so the fix can never
+    /// disagree with the failure it belongs to.
+    pub fn with_fix(mut self, fix: impl Into<String>) -> Check {
+        self.fix = Some(fix.into());
+        self
     }
 
     /// The output line: `OK   name: detail`, `FAIL name: detail — hint`.
@@ -588,12 +609,21 @@ pub fn landlock_check(abi: Option<i64>, needs_port_rules: bool) -> Check {
             "this run asks nono for a port grant (`--allow-connect-port`, from \
              network = \"proxy-only\" or an allowlist's connect-ports), which needs \
              Landlock V4+; boot a newer kernel, or use the bubblewrap backend",
+        )
+        .with_fix(
+            "no fix on this host: this kernel predates Landlock ABI v4 — boot a newer kernel, \
+             or drop the port grant / use the bubblewrap backend",
         ),
         None => Check::fail(
             "Landlock",
             "not available in this kernel",
             "nono needs Landlock: boot a kernel with CONFIG_SECURITY_LANDLOCK and `landlock` \
              in the `lsm=` list, or use the bubblewrap backend",
+        )
+        .with_fix(
+            "no fix on this host: the kernel has no Landlock — boot a kernel with \
+             CONFIG_SECURITY_LANDLOCK and `landlock` in the `lsm=` list, or use the \
+             bubblewrap backend",
         ),
     }
 }
@@ -1005,11 +1035,19 @@ fn binary_check(
             Some(path)
         }
         None => {
-            checks.push(Check::fail(
-                name,
-                format!("`{value}` is not an executable file ({pin} or PATH)"),
-                hint,
-            ));
+            checks.push(
+                Check::fail(
+                    name,
+                    format!("`{value}` is not an executable file ({pin} or PATH)"),
+                    hint,
+                )
+                // The backend binaries are wrapper pins: the Nix
+                // option names the module that provides them.
+                .with_fix(format!(
+                    "install {}, or enable the Nix option that pins {pin}",
+                    fallback
+                )),
+            );
             None
         }
     }
@@ -1940,8 +1978,102 @@ fn dtach_check() -> Check {
             "dtach",
             "no usable dtach found (MYSBX_DTACH or PATH)",
             "the Nix wrapper pins MYSBX_DTACH (pkgs.dtach in default.nix); only --detach, --detachable and attach need it",
-        ),
+        )
+        .with_fix("install dtach, or enable the Nix option that pins MYSBX_DTACH"),
     }
+}
+
+/// The host-kernel sysctl readiness gate (bd myconfig-nj1s, the
+/// idea file's piece 4): what the host-kernel backends silently
+/// rely on. A doctor check — WARN when out of range, never a
+/// refusal (NixOS hosts set most of these; the Landlock floor
+/// stays the fail-closed refusal it already is). Each row: the
+/// sysctl, the value this sandbox model considers safe, and the
+/// WHY — read from `/proc/sys`, so no `sysctl` binary is needed.
+/// An unreadable path (a container host, a stripped procfs) is
+/// skipped, never guessed.
+fn sysctl_checks() -> Vec<Check> {
+    /// (path, what, safe, why)
+    const TABLE: &[(&str, &str, &str, &str)] = &[
+        (
+            "/proc/sys/kernel/kptr_restrict",
+            "kptr_restrict",
+            ">= 1",
+            "0 leaks kernel pointers (addresses of kernel objects) to \
+             unprivileged users — a sandbox escape helper",
+        ),
+        (
+            "/proc/sys/kernel/dmesg_restrict",
+            "dmesg_restrict",
+            ">= 1",
+            "0 lets unprivileged users read the kernel ring buffer — \
+             kernel addresses and host secrets leak into the sandbox",
+        ),
+        (
+            "/proc/sys/kernel/perf_event_paranoid",
+            "perf_event_paranoid",
+            ">= 2",
+            "< 2 lets unprivileged users profile the kernel and other \
+             processes — a side-channel into host memory",
+        ),
+        (
+            "/proc/sys/kernel/unprivileged_bpf_disabled",
+            "unprivileged_bpf_disabled",
+            ">= 1",
+            "0 lets unprivileged users load BPF programs — a wide \
+             kernel-attack surface the sandbox cannot fence",
+        ),
+        (
+            "/proc/sys/kernel/yama/ptrace_scope",
+            "yama.ptrace_scope",
+            ">= 1",
+            "0 lets unprivileged users ptrace any same-uid process — \
+             a sandbox payload could trace the host-side mysbx",
+        ),
+    ];
+    let mut out = Vec::new();
+    for (path, what, safe, why) in TABLE {
+        let value = std::fs::read_to_string(path)
+            .ok()
+            .map(|v| v.trim().to_owned());
+        match value {
+            None => out.push(Check::skip(&format!("sysctl {what}"), &["/proc/sys"])),
+            Some(v) => {
+                let n: i64 = v.parse().unwrap_or(-1);
+                let ok = match *what {
+                    "perf_event_paranoid" => n >= 2,
+                    _ => n >= 1,
+                };
+                if ok {
+                    out.push(Check::ok(
+                        &format!("sysctl {what}"),
+                        format!("{v} (safe: {safe})"),
+                    ));
+                } else {
+                    out.push(Check::warn(
+                        &format!("sysctl {what}"),
+                        format!("{what} = {v} — safe is {safe}: {why}"),
+                        "a NixOS host sets this (boot.sysctl / security.lockKernelModules class options); the run proceeds — this is readiness, not a refusal",
+                    ));
+                }
+            }
+        }
+    }
+    out
+}
+
+/// The startup-WARNING half of the sysctl gate (bd myconfig-nj1s,
+/// the idea file's piece 4): one line per out-of-range sysctl of
+/// [`sysctl_checks`]'s table, `name: value (safe: …) — why`, or
+/// empty when the host is within range (or `/proc/sys` is
+/// unreadable — the same skip the doctor check takes). Public so
+/// the run pipeline's host-kernel backends warn identically.
+pub fn sysctl_warnings() -> Vec<String> {
+    sysctl_checks()
+        .into_iter()
+        .filter(|c| c.level == Level::Warn)
+        .map(|c| c.detail)
+        .collect()
 }
 
 /// The runtime-root check (detach.md B9): `$XDG_RUNTIME_DIR` is set,
@@ -1956,6 +2088,9 @@ fn runtime_root_check() -> Check {
                 "runtime root",
                 "$XDG_RUNTIME_DIR is not set",
                 "the detached-run registry lives in $XDG_RUNTIME_DIR/mysbx; only --detach, --detachable and attach need it (detach.md B3)",
+            )
+            .with_fix(
+                "log in through a session manager that sets $XDG_RUNTIME_DIR (systemd, elogind)",
             );
         }
         Err(crate::detach::Error::RuntimeDirRelative(p)) => {
@@ -1963,14 +2098,16 @@ fn runtime_root_check() -> Check {
                 "runtime root",
                 format!("$XDG_RUNTIME_DIR is relative: {}", p.display()),
                 "the runtime root must name the per-user tmpfs, not a relative path (detach.md B3)",
-            );
+            )
+            .with_fix("set $XDG_RUNTIME_DIR to the absolute path of the per-user tmpfs");
         }
         Err(_) => {
             return Check::warn(
                 "runtime root",
                 "$XDG_RUNTIME_DIR is not usable",
                 "the detached-run registry lives in $XDG_RUNTIME_DIR/mysbx (detach.md B3)",
-            );
+            )
+            .with_fix("inspect $XDG_RUNTIME_DIR — the detached-run registry needs it usable");
         }
     };
     use std::os::unix::fs::MetadataExt;
@@ -1981,7 +2118,8 @@ fn runtime_root_check() -> Check {
                 "runtime root",
                 format!("{} does not exist: {e}", root.display()),
                 "a session manager sets $XDG_RUNTIME_DIR; only --detach, --detachable and attach need it",
-            );
+            )
+            .with_fix("log in through a session manager that creates the per-user tmpfs");
         }
     };
     let euid = unsafe { crate::libc_geteuid() };
@@ -1994,7 +2132,11 @@ fn runtime_root_check() -> Check {
                 md.uid()
             ),
             "the runtime root must be owned by the current user (detach.md B3)",
-        );
+        )
+        .with_fix(format!(
+            "chown {} to the current user, or re-login so the session manager owns it",
+            root.display()
+        ));
     }
     if md.mode() & 0o077 != 0 {
         return Check::warn(
@@ -2005,7 +2147,8 @@ fn runtime_root_check() -> Check {
                 md.mode() & 0o777
             ),
             "the runtime root must be private (mode 0700, detach.md B3)",
-        );
+        )
+        .with_fix(format!("chmod 0700 {}", root.display()));
     }
     Check::ok("runtime root", root.display().to_string())
 }
@@ -2040,7 +2183,13 @@ fn effective_config() -> Result<(merge::Merged, Check), String> {
                 let merged =
                     merge::merge(user.config, Config::default(), &user.top, &user.top, home)
                         .map_err(|e| e.to_string())?;
-                (merged, "once-mode: sidecar ignored, user layer only")
+                (
+                    merged,
+                    Check::ok(
+                        "configuration",
+                        "once-mode: sidecar ignored, user layer only",
+                    ),
+                )
             } else {
                 let layers = merge::load_layers(home, xdg.as_deref(), &repo.sidecar)
                     .map_err(|e| e.to_string())?;
@@ -2057,10 +2206,30 @@ fn effective_config() -> Result<(merge::Merged, Check), String> {
                 } else {
                     "sidecar not inited, user layer only"
                 };
-                (merged, state)
+                // The top refusal class of the idea file's `--fix`
+                // list (bd myconfig-nj1s): a repo without the sidecar
+                // config is the exact `hint.init-required` refusal a
+                // run prints — doctor names the fix verb instead of
+                // hiding the state inside the scope line.
+                let check = if repo.sidecar.join("config.toml").is_file() {
+                    Check::ok(
+                        "configuration",
+                        format!("repo {} ({state})", repo.root.display()),
+                    )
+                } else {
+                    Check::warn(
+                        "configuration",
+                        format!(
+                            "repo {} — the sidecar is not inited; a run would be refused",
+                            repo.root.display()
+                        ),
+                        "run: mysbx init (cli.md D13, hint.init-required)",
+                    )
+                    .with_fix("mysbx init")
+                };
+                (merged, check)
             };
-            let scope = format!("repo {} ({state})", repo.root.display());
-            Ok((merged, Check::ok("configuration", scope)))
+            Ok((merged, state))
         }
         Err(err) => {
             // No repo: the user layer with its parent chain, plus the
@@ -2091,6 +2260,13 @@ fn effective_config() -> Result<(merge::Merged, Check), String> {
 /// configured one; see the module doc for output and exit codes.
 pub fn run(args: &[String]) -> i32 {
     let mut named: Vec<String> = Vec::new();
+    // `doctor --fix` (bd myconfig-nj1s, the idea file's piece 3): the
+    // known repair for a FAIL/WARN joins its hint as an explicit
+    // `fix:` line — always the exact next verb, never an implicit
+    // write (config.md D13's doctrine; doctor stays read-only, the
+    // verb is the operator's to type). Fixes live in the shared
+    // table below so `render` and the section checks cannot drift.
+    let mut fix = false;
     for arg in args {
         match arg.as_str() {
             "-h" | "--help" => {
@@ -2101,6 +2277,7 @@ pub fn run(args: &[String]) -> i32 {
                 );
                 return 0;
             }
+            "--fix" => fix = true,
             option if option.starts_with('-') => {
                 eprintln!("mysbx doctor: unknown option: {option}");
                 eprintln!("{USAGE_DOCTOR}");
@@ -2214,6 +2391,12 @@ pub fn run(args: &[String]) -> i32 {
         match backend.as_str() {
             "bubblewrap" => {
                 bwrap_checks(&mut checks, merged.network.is_shared());
+                // The sysctl readiness gate (bd myconfig-nj1s): the
+                // host-kernel tier — meaningful only where the sandbox
+                // runs on the host kernel (bubblewrap, nono);
+                // informational on podman-gvisor (Sentry), irrelevant
+                // on the VM backends (guest kernel).
+                checks.extend(sysctl_checks());
                 // The brokered channel (D20; the public profile since
                 // bd myconfig-fvi): probe it only when the merged
                 // network rides the broker, so a shared/none
@@ -2225,6 +2408,7 @@ pub fn run(args: &[String]) -> i32 {
             }
             "nono" => {
                 bwrap_checks(&mut checks, merged.network.is_shared());
+                checks.extend(sysctl_checks());
                 nono_checks(&mut checks, &merged);
                 // The brokered channel (D20, bd myconfig-vpi9.1;
                 // the public profile since bd myconfig-fvi): the
@@ -2293,11 +2477,50 @@ pub fn run(args: &[String]) -> i32 {
     for line in &lines {
         println!("{line}");
     }
+    // `--fix` (bd myconfig-nj1s): the known repair for the top
+    // refusal classes, as explicit `fix:` lines after the summary —
+    // the exact next verb, never an implicit write (config.md D13:
+    // doctor stays read-only, the verb is the operator's to type).
+    // The fix table maps a check to its verb; the four classes the
+    // idea file names: the missing sidecar, the missing backend
+    // binary, the unset runtime root — and the Landlock ABI floor,
+    // which has NO fix on this host (a kernel property), so it is
+    // stated as such. Checks outside the table keep their hint.
+    if fix {
+        let fixes = known_fixes(&sections);
+        if !fixes.is_empty() {
+            println!("fixes (mysbx doctor --fix — explicit verbs, nothing is written):");
+            for (name, verb) in &fixes {
+                println!("  fix {name}: {verb}");
+            }
+        }
+    }
     if problems > 0 {
         1
     } else {
         0
     }
+}
+
+/// The known-fix classes of `doctor --fix` (bd myconfig-nj1s, PR-119
+/// finding 11): each check that HAS a repair carries it in
+/// [`Check::fix`], set where the check is BUILT — the fix can never
+/// disagree with the failure it names, and a check rename can never
+/// silently drop it. This collector only gathers them for the
+/// `fixes:` table. `render` prints the table only under `--fix`, so
+/// the default doctor output stays byte-stable.
+fn known_fixes(sections: &[Section]) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    for section in sections {
+        for check in &section.checks {
+            if matches!(check.level, Level::Warn | Level::Fail) {
+                if let Some(fix) = &check.fix {
+                    out.push((check.name.clone(), fix.clone()));
+                }
+            }
+        }
+    }
+    out
 }
 
 #[cfg(test)]
@@ -2863,6 +3086,43 @@ mod tests {
         assert_eq!(userns_check(None), None);
         assert_eq!(userns_check(Some("63432\n")).unwrap().level, Level::Ok);
         assert_eq!(userns_check(Some("0\n")).unwrap().level, Level::Warn);
+    }
+
+    #[test]
+    fn the_two_landlock_failures_carry_distinct_fixes() {
+        // PR-119 finding 11: one check name ("Landlock") covers two
+        // distinct failures — the old name-substring fix table
+        // printed the same verb for both. The fix now travels with
+        // the check, so the port-rule floor and the missing-Landlock
+        // case each name their own repair (and `known_fixes` gathers
+        // exactly what the checks carry — nothing matched on prose).
+        let floor = landlock_check(Some(3), true);
+        let missing = landlock_check(None, true);
+        assert_eq!(floor.fix.as_deref().unwrap(), "no fix on this host: this kernel predates Landlock ABI v4 — boot a newer kernel, or drop the port grant / use the bubblewrap backend");
+        assert_eq!(missing.fix.as_deref().unwrap(), "no fix on this host: the kernel has no Landlock — boot a kernel with CONFIG_SECURITY_LANDLOCK and `landlock` in the `lsm=` list, or use the bubblewrap backend");
+        let ok = landlock_check(Some(4), true);
+        assert_eq!(ok.fix, None, "an OK check claims no fix");
+    }
+
+    #[test]
+    fn known_fixes_gathers_what_the_checks_carry() {
+        // The collector is a gatherer now (PR-119 finding 11): it
+        // returns exactly the checks that set [`Check::fix`] —
+        // a check whose fix is `None` never appears, a renamed
+        // check keeps its fix (it travels with the struct).
+        let sections = vec![Section {
+            title: "t".into(),
+            checks: vec![
+                Check::ok("fine", "x"),
+                Check::warn("no-verb", "x", "y"),
+                Check::fail("init-required", "not inited", "hint.init-required")
+                    .with_fix("mysbx init"),
+            ],
+        }];
+        assert_eq!(
+            known_fixes(&sections),
+            vec![("init-required".to_string(), "mysbx init".to_string())]
+        );
     }
 
     #[test]

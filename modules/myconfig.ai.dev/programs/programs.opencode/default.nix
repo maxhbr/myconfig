@@ -124,6 +124,16 @@ let
       name = "opencode-sandbox-config";
       homeDirectory = hmHomeDirectory;
       extraFiles = mysbxOpencodeSkillsBundle;
+      # Per-kind excluded files (config.md D37, bd myconfig-f852):
+      # `service.json` is host-side service state (the background
+      # service's registration — url, port, password, pid), never
+      # configuration. Home Manager does not deploy it today, but a
+      # stray `home.file` entry under `.config/opencode` would
+      # otherwise be copied into the mounted tree and the sandbox
+      # would meet a stale registration as read-only config. The
+      # filter is store-tree-build-time: nothing else changes, the
+      # mounts stay what `childSubtrees` computed.
+      exclude = [ ".config/opencode/service.json" ];
     }).mounts;
 
   # opencode's model catalog entry for one model: its display name plus, when

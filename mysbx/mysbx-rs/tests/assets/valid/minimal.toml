@@ -56,6 +56,22 @@
 #
 # must-use-session = true
 #
+# Writable-grant hygiene (D37): narrow what the writable workspace
+# grant actually exposes. `masked` — PRESENT workspace-relative paths
+# bound to /dev/null (files) or an empty ro dir (directories); an
+# absent entry is skipped, never materialized on the host.
+# `protected` — present paths ro-bound, absent ones skipped. A
+# sidecar may only ADD entries; it never removes what the user layer
+# declared. Bind-mount backends enforce both; the virtiofs VM
+# backends (krun, microvm-qemu, microvm-ch) refuse a run that
+# declares either — except the SEEDED defaults of the host's
+# generated user layer, which travel with `hygiene-default = true`
+# and are skipped on a VM run instead of refusing it.
+#
+# masked = [".env", ".npmrc"]
+# protected = [".git/config", ".mcp.json"]
+# hygiene-default = false
+#
 # The network allowlist (D21): backend-agnostic, enforced by `nono` and
 # refused by a backend that cannot enforce it.
 #
@@ -79,6 +95,13 @@
 # path = "/home/user/.config/git"
 # dest = "/mysbx-home/.config/git"
 # mode = "ro"
+#
+# deny-paths (D37): HOST subpaths inside this row's mount, bound to
+# /dev/null AFTER the mount itself — the missing expression between
+# "mount everything" and "refuse the mount". Entries use the D8
+# spellings and must sit inside the row's `path`.
+#
+# deny-paths = ["/home/user/.config/git/credentials"]
 #
 # State directories (D15) persist across runs: each entry is backed by
 # <repo>.mysbx/state/<entry> and bound rw at /mysbx-home/<entry>.

@@ -1088,6 +1088,210 @@ fn a_must_use_session_sidecar_refuses_a_live_run_and_admits_a_session_run() {
 }
 
 #[test]
+fn hygiene_keys_on_a_vm_backend_are_refused_before_anything_runs() {
+    // config.md D37 (bd myconfig-f852): `masked`/`protected`/`deny-
+    // paths` are bind-mount keys; the direct VM backends share
+    // their trees over virtiofs and cannot express them, so the
+    // pipeline REFUSES (exit 70) before the session clone and
+    // before the `--dry-run` return — a dry run audits the
+    // refusal. `krun` stands in for all three VM backends (they
+    // share the spec and the builder gate).
+    let Some((inv, repo, sidecar)) = krun_fixture("hygiene-krun-masked", &[]) else {
+        return; // no placeable krun fixture root here
+    };
+    std::fs::write(
+        sidecar.join("config.toml"),
+        "backend = \"krun\"\nmasked = [\".env\"]\n",
+    )
+    .unwrap();
+    let mut cmd = spawn_with_args(&inv, &["--dry-run"]);
+    cmd.env("MYSBX_KRUN_LAUNCHER", "/does/not/matter/dry-run");
+    let (code, stdout, stderr) = run_command(cmd);
+    assert_eq!(code, mysbx::EXIT_INFRASTRUCTURE, "stdout: {stdout}");
+    assert!(
+        stderr.contains("`masked`"),
+        "the refusal names the key: {stderr}"
+    );
+    assert!(stderr.contains("D37"), "{stderr}");
+    // The refusal sits before the clone: no session tree may exist.
+    let worktrees = repo.parent().unwrap().join("repo__worktrees");
+    assert!(!worktrees.exists(), "a refused run creates no clone");
+
+    // `protected` alone refuses identically…
+    let Some((inv, _, sidecar)) = krun_fixture("hygiene-krun-protected", &[]) else {
+        return;
+    };
+    std::fs::write(
+        sidecar.join("config.toml"),
+        "backend = \"krun\"\nprotected = [\".mcp.json\"]\n",
+    )
+    .unwrap();
+    let mut cmd = spawn_with_args(&inv, &["--dry-run"]);
+    cmd.env("MYSBX_KRUN_LAUNCHER", "/does/not/matter/dry-run");
+    let (code, _, stderr) = run_command(cmd);
+    assert_eq!(code, mysbx::EXIT_INFRASTRUCTURE, "stderr: {stderr}");
+    assert!(stderr.contains("`protected`"), "{stderr}");
+
+    // …and so does a `deny-paths` row. The mount source and the
+    // denied path must EXIST (the merge canonicalizes both), so the
+    // fixture grants a real directory under the repo's parent.
+    let Some((inv, _, sidecar)) = krun_fixture("hygiene-krun-deny", &[]) else {
+        return;
+    };
+    let granted = sidecar.parent().unwrap().join("granted");
+    std::fs::create_dir_all(&granted).unwrap();
+    std::fs::write(granted.join("token"), "secret\n").unwrap();
+    std::fs::write(
+        sidecar.join("config.toml"),
+        format!(
+            "backend = \"krun\"\n[[mounts]]\npath = \"{}\"\nmode = \"ro\"\ndeny-paths = [\"{}/token\"]\n",
+            granted.display(),
+            granted.display()
+        ),
+    )
+    .unwrap();
+    let mut cmd = spawn_with_args(&inv, &["--dry-run"]);
+    cmd.env("MYSBX_KRUN_LAUNCHER", "/does/not/matter/dry-run");
+    let (code, _, stderr) = run_command(cmd);
+    assert_eq!(code, mysbx::EXIT_INFRASTRUCTURE, "stderr: {stderr}");
+    assert!(stderr.contains("`deny-paths`"), "{stderr}");
+
+    // The exemption of the record: a krun config that declares
+    // NOTHING proceeds — the gate fires on the keys, not on the
+    // backend (the doctor-tier hosts keep running VM backends
+    // with an empty template). A dry run needs the launcher pin
+    // (the argv builder checks it), so the stub path stays.
+    let Some((inv, _, sidecar)) = krun_fixture("hygiene-krun-empty", &[]) else {
+        return;
+    };
+    std::fs::write(sidecar.join("config.toml"), "backend = \"krun\"\n").unwrap();
+    let rootfs = sidecar.join("rootfs-stub");
+    std::fs::create_dir_all(rootfs.join("bin")).unwrap();
+    std::fs::write(rootfs.join("bin/mysbx-init"), "#!/bin/sh\n").unwrap();
+    let mut cmd = spawn_with_args(&inv, &["--dry-run"]);
+    cmd.env("MYSBX_KRUN_LAUNCHER", "/does/not/matter/dry-run")
+        .env("MYSBX_KRUN_ROOTFS", rootfs.to_str().unwrap());
+    let (code, _, stderr) = run_command(cmd);
+    assert_eq!(code, 0, "an empty declaration proceeds: {stderr}");
+
+    // And the same `masked` on bubblewrap is NOT refused by the
+    // gate — the gate is per-backend, the builder enforces there.
+    let (inv, _, sidecar) = fixture("hygiene-bwrap-masked", &["--dry-run"]);
+    std::fs::write(
+        sidecar.join("config.toml"),
+        "backend = \"bubblewrap\"\nmasked = [\".env\"]\n",
+    )
+    .unwrap();
+    let (code, _, stderr) = run_binary(&inv);
+    assert_eq!(code, 0, "bubblewrap enforces the mask: {stderr}");
+}
+
+#[test]
+fn seeded_hygiene_defaults_proceed_on_a_vm_backend_but_explicit_do_not() {
+    // PR-119 round-2 D: the Nix generator seeds the curated D37
+    // defaults into the USER layer together with the
+    // `hygiene-default = true` provenance marker. A VM backend
+    // chosen by FLAG or by the SIDECAR then proceeds — the seed is
+    // the host machinery's, not the repository's decision — while
+    // the same lists WITHOUT the marker (a hand-written explicit
+    // value) still refuse, and a sidecar entry that clears the
+    // marker refuses too. `krun` stands in for all three VM
+    // backends; `--dry-run` audits every branch without a VM.
+    let Some((inv, _, sidecar)) = krun_fixture("hygiene-seed-krun", &[]) else {
+        return; // no placeable krun fixture root here
+    };
+    std::fs::create_dir_all(inv.xdg.join("mysbx")).unwrap();
+    // The generator's output shape: the defaults, plus the marker.
+    std::fs::write(
+        inv.xdg.join("mysbx").join("config.toml"),
+        concat!(
+            "masked = [\".env\"]\n",
+            "protected = [\".mcp.json\"]\n",
+            "hygiene-default = true\n",
+        ),
+    )
+    .unwrap();
+    std::fs::write(sidecar.join("config.toml"), "backend = \"krun\"\n").unwrap();
+    let rootfs = sidecar.join("rootfs-stub");
+    std::fs::create_dir_all(rootfs.join("bin")).unwrap();
+    std::fs::write(rootfs.join("bin/mysbx-init"), "#!/bin/sh\n").unwrap();
+    let mut cmd = spawn_with_args(&inv, &["--dry-run"]);
+    cmd.env("MYSBX_KRUN_LAUNCHER", "/does/not/matter/dry-run")
+        .env("MYSBX_KRUN_ROOTFS", rootfs.to_str().unwrap());
+    let (code, stdout, stderr) = run_command(cmd);
+    assert_eq!(
+        code, 0,
+        "the seed is skipped, the run proceeds: {stdout} {stderr}"
+    );
+    assert!(
+        stderr.contains("seeded host defaults"),
+        "the skip is STATED, not silent: {stderr}"
+    );
+    // The argv the dry run prints carries NO hygiene bind and no
+    // refusal — the sets were dropped for this run.
+    assert!(!stdout.contains("/dev/null"), "{stdout}");
+
+    // The same lists WITHOUT the marker: explicit, refused.
+    let Some((inv, _, sidecar)) = krun_fixture("hygiene-explicit-krun", &[]) else {
+        return;
+    };
+    std::fs::create_dir_all(inv.xdg.join("mysbx")).unwrap();
+    std::fs::write(
+        inv.xdg.join("mysbx").join("config.toml"),
+        "masked = [\".env\"]\n",
+    )
+    .unwrap();
+    std::fs::write(sidecar.join("config.toml"), "backend = \"krun\"\n").unwrap();
+    let mut cmd = spawn_with_args(&inv, &["--dry-run"]);
+    cmd.env("MYSBX_KRUN_LAUNCHER", "/does/not/matter/dry-run");
+    let (code, _, stderr) = run_command(cmd);
+    assert_eq!(code, mysbx::EXIT_INFRASTRUCTURE, "{stderr}");
+    assert!(stderr.contains("`masked`"), "{stderr}");
+
+    // A seeded user layer PLUS a sidecar entry: the marker is
+    // cleared — the repo's own narrowing is explicit, refused.
+    let Some((inv, _, sidecar)) = krun_fixture("hygiene-seed-sidecar-krun", &[]) else {
+        return;
+    };
+    std::fs::create_dir_all(inv.xdg.join("mysbx")).unwrap();
+    std::fs::write(
+        inv.xdg.join("mysbx").join("config.toml"),
+        "masked = [\".env\"]\nhygiene-default = true\n",
+    )
+    .unwrap();
+    std::fs::write(
+        sidecar.join("config.toml"),
+        "backend = \"krun\"\nmasked = [\".npmrc\"]\n",
+    )
+    .unwrap();
+    let mut cmd = spawn_with_args(&inv, &["--dry-run"]);
+    cmd.env("MYSBX_KRUN_LAUNCHER", "/does/not/matter/dry-run");
+    let (code, _, stderr) = run_command(cmd);
+    assert_eq!(code, mysbx::EXIT_INFRASTRUCTURE, "{stderr}");
+    assert!(stderr.contains("`masked`"), "{stderr}");
+
+    // The same seed on the BUBBLEWRAP host backend is NOT skipped:
+    // the marker exempts nothing where the keys hold — the argv
+    // still carries the hygiene bind of a PRESENT entry (an absent
+    // one is skipped per round-2 A, so create it first).
+    let (inv, repo, sidecar) = fixture("hygiene-seed-bwrap", &["--dry-run"]);
+    std::fs::create_dir_all(inv.xdg.join("mysbx")).unwrap();
+    std::fs::write(
+        inv.xdg.join("mysbx").join("config.toml"),
+        "backend = \"bubblewrap\"\nmasked = [\".env\"]\nhygiene-default = true\n",
+    )
+    .unwrap();
+    std::fs::write(repo.join(".env"), "TOKEN=x\n").unwrap();
+    let (code, stdout, stderr) = run_binary(&inv);
+    assert_eq!(code, 0, "{stderr}");
+    assert!(
+        stdout.contains(&format!("{}/.env", repo.display())),
+        "the seed still binds on the backend that can express it: {stdout}"
+    );
+    let _ = sidecar;
+}
+
+#[test]
 fn a_must_use_session_demand_admits_a_dry_run_of_a_session_run() {
     // The positive half: with the demand set, `--session NAME
     // --dry-run` passes the gate and reaches the argv print — the
@@ -7256,6 +7460,254 @@ fn the_result_file_is_replaced_not_appended() {
 }
 
 #[test]
+fn a_refused_result_run_still_writes_the_refusal_record() {
+    // PR-119 finding 11: the early refusals of the pipeline — here no
+    // backend configured — exit 70 BEFORE any backend exists, and
+    // `run_with_result` is never reached, so before the fix a
+    // `--result` run of them wrote NO file: a driver polling
+    // `result.json` could not tell a refused run from a machine that
+    // never started one. The record names the refusal (state
+    // `infrastructure-error`, the refusal's hint IDs, an `error`
+    // saying the backend never started) and points at the file on
+    // stderr like every other result.
+    let (inv, _, sidecar) = fixture("result-refused-nobackend", &[]);
+    let (code, stdout, stderr) = run_binary_with(&inv, &["run", "--result", "--", "ls"]);
+    assert_eq!(code, mysbx::EXIT_INFRASTRUCTURE, "stderr: {stderr}");
+    let result = read_result(&sidecar);
+    assert!(
+        result.contains("\"state\": \"infrastructure-error\""),
+        "the refusal must be recorded: {result}"
+    );
+    assert!(
+        result.contains("refused before the backend started"),
+        "{result}"
+    );
+    assert!(result.contains("\"exitCode\": 70"), "{result}");
+    // stdout stays the payload's (D9); the pointer is stderr's.
+    assert!(
+        stderr.contains(&format!(
+            "result: {}",
+            sidecar.join(mysbx::result::FILE_NAME).display()
+        )),
+        "stderr must point at the result file: {stderr}"
+    );
+}
+
+#[test]
+fn the_spawn_side_record_wins_over_the_wrapper_refusal_record() {
+    // The dead-backend spawn failure writes its own, richer record
+    // (the real error) inside `run_with_result`; the finding-11
+    // wrapper must not overwrite it with its refusal sketch. The
+    // distinguishing mark: the spawn-side error says "cannot exec
+    // the backend", the wrapper's says "refused before".
+    let (inv, _, sidecar) = fixture_with_backend("result-refused-spawn", &[]);
+    let mut cmd = spawn_with_args(
+        &inv,
+        &[
+            "run",
+            "--result",
+            "--",
+            "/nonexistent/mysbx-bwrap",
+            "payload",
+        ],
+    );
+    cmd.env("MYSBX_BWRAP", "/nonexistent/mysbx-bwrap");
+    let out = cmd.output().expect("failed to spawn mysbx");
+    assert_eq!(out.status.code(), Some(mysbx::EXIT_INFRASTRUCTURE));
+    let result = read_result(&sidecar);
+    assert!(result.contains("cannot exec the backend"), "{result}");
+    assert!(
+        !result.contains("refused before the backend started"),
+        "the spawn-side record must survive: {result}"
+    );
+}
+
+#[test]
+fn a_refused_result_dry_run_writes_no_record() {
+    // PR-119 round-2 E: D9 says a dry run CREATES NOTHING — the
+    // finding-11 wrapper wrote its refusal record even for
+    // `--dry-run --result`. The record is a run artifact; a dry run
+    // is an audit print.
+    let (inv, _, sidecar) = fixture("result-refused-dry", &[]);
+    let (code, _, _) = run_binary_with(&inv, &["run", "--dry-run", "--result", "--", "ls"]);
+    assert_eq!(code, mysbx::EXIT_INFRASTRUCTURE, "no backend configured");
+    assert!(
+        !sidecar.join(mysbx::result::FILE_NAME).exists(),
+        "a dry run creates no result record"
+    );
+}
+
+#[test]
+fn a_refused_result_session_run_writes_the_sessions_clone_record() {
+    // PR-119 round-2 E: with `--session NAME` the record belongs to
+    // the SESSION (`clones/NAME.json`, workspace.md D5), not the
+    // live `result.json` — the wrapper overwrote the live file a
+    // driver was polling for another run.
+    let Some((inv, _, sidecar)) = git_session_fixture(
+        "result-refused-session",
+        &["--session", "fix-1", "run", "--result", "--", "ls"],
+    ) else {
+        return; // no git on PATH: skip, like the other session tests
+    };
+    // bwrap is absent here, so the refusal is the backend-exec
+    // failure — the wrapper's record carries whatever the actual
+    // refusal was. What this test pins is the TARGET: the record
+    // lands in the session's `clones/fix-1.json`, and the LIVE
+    // `result.json` a driver of other runs polls stays untouched.
+    let (code, _, stderr) = run_binary(&inv);
+    assert_eq!(code, mysbx::EXIT_INFRASTRUCTURE, "{stderr}");
+    let session_record = sidecar.join("clones").join("fix-1.json");
+    assert!(
+        session_record.exists(),
+        "the session's clone record must exist: {stderr}"
+    );
+    let record = std::fs::read_to_string(&session_record).unwrap();
+    assert!(
+        record.contains("\"state\": \"infrastructure-error\""),
+        "{record}"
+    );
+    assert!(
+        !sidecar.join(mysbx::result::FILE_NAME).exists(),
+        "the live result.json must not be touched by a session run"
+    );
+}
+
+#[test]
+fn a_session_refused_before_its_first_clone_still_writes_its_record() {
+    // The `--rw` refusal of a clone run fires before the session
+    // clone exists, so `<sidecar>/clones/` is absent: the record must
+    // still land in `clones/NAME.json`.
+    let Some((inv, _, sidecar)) = git_session_fixture(
+        "result-refused-session-preclone",
+        &[
+            "--session",
+            "fix-1",
+            "--rw",
+            "/synth",
+            "run",
+            "--result",
+            "--",
+            "ls",
+        ],
+    ) else {
+        return; // no git on PATH: skip, like the other session tests
+    };
+    assert!(!sidecar.join("clones").exists());
+    let (code, _, stderr) = run_binary(&inv);
+    assert_eq!(code, mysbx::EXIT_INFRASTRUCTURE, "{stderr}");
+    assert!(
+        stderr.contains("--rw is refused in a clone run"),
+        "{stderr}"
+    );
+    let session_record = sidecar.join("clones").join("fix-1.json");
+    let record = std::fs::read_to_string(&session_record)
+        .unwrap_or_else(|e| panic!("{}: {e}\n{stderr}", session_record.display()));
+    assert!(
+        record.contains("\"state\": \"infrastructure-error\""),
+        "{record}"
+    );
+    assert!(
+        !sidecar.join("clones").join("fix-1").exists(),
+        "the refusal must not create the clone"
+    );
+}
+
+#[test]
+fn an_absent_protected_entry_created_by_the_payload_is_warned_about() {
+    // config.md D37: an absent protected entry is not bound, so the
+    // payload can create it in the rw workspace. A waited run warns
+    // after the payload; the next launch warns about what appeared
+    // since the previous launch's record.
+    let (inv, repo, sidecar) = fixture_with_backend("hygiene-absent-created", &[]);
+    std::fs::write(
+        sidecar.join("config.toml"),
+        "backend = \"bubblewrap\"\nprotected = [\".mcp.json\"]\n",
+    )
+    .unwrap();
+    let planted = repo.join(".mcp.json");
+    let stub = repo.parent().unwrap().join("stub-bwrap");
+    std::fs::write(
+        &stub,
+        format!("#!/bin/sh\n: > '{}'\n", planted.to_string_lossy()),
+    )
+    .unwrap();
+    std::fs::set_permissions(&stub, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let run = || {
+        let mut cmd = spawn_with_args(&inv, &["run", "--result", "--", "ls"]);
+        cmd.env("MYSBX_BWRAP", &stub);
+        let out = cmd.output().expect("failed to spawn mysbx");
+        (
+            out.status.code(),
+            String::from_utf8_lossy(&out.stderr).into_owned(),
+        )
+    };
+    let (code, stderr) = run();
+    assert_eq!(code, Some(0), "{stderr}");
+    assert!(planted.exists(), "the stub plants the entry: {stderr}");
+    assert!(
+        stderr.contains(&format!(
+            "{} did not exist when this run started",
+            planted.display()
+        )),
+        "{stderr}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(sidecar.join("hygiene-absent")).unwrap(),
+        ".mcp.json\n"
+    );
+    // The next launch: the recorded absent entry exists now.
+    let (code, stderr) = run();
+    assert_eq!(code, Some(0), "{stderr}");
+    assert!(
+        stderr.contains(&format!(
+            "{} did not exist when the previous run started",
+            planted.display()
+        )),
+        "{stderr}"
+    );
+    assert!(
+        !stderr.contains("did not exist when this run started"),
+        "a present entry is not re-reported: {stderr}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(sidecar.join("hygiene-absent")).unwrap(),
+        ""
+    );
+}
+
+#[test]
+fn a_refused_result_run_honors_the_sidecar_override() {
+    // PR-119 round-2 E: the wrapper ignored `--sidecar ALT`, writing
+    // the record into the DEFAULT sidecar's result.json instead of
+    // the run's actual sidecar.
+    let (inv, repo, _default_sidecar) = fixture("result-refused-sidecar-alt", &[]);
+    let alt_root = repo.parent().unwrap().join("alt-sidecar");
+    std::fs::create_dir_all(&alt_root).unwrap();
+    let mut cmd = spawn_with_args(
+        &inv,
+        &[
+            "run",
+            "--result",
+            "--sidecar",
+            &alt_root.to_string_lossy(),
+            "--",
+            "ls",
+        ],
+    );
+    let out = cmd.output().expect("failed to spawn mysbx");
+    assert_eq!(out.status.code(), Some(mysbx::EXIT_INFRASTRUCTURE));
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        alt_root.join(mysbx::result::FILE_NAME).exists(),
+        "the record must go to the OVERRIDDEN sidecar: {stderr}"
+    );
+    assert!(
+        stderr.contains(&alt_root.display().to_string()),
+        "the pointer names the overridden sidecar: {stderr}"
+    );
+}
+
+#[test]
 fn a_payload_run_through_a_result_stub_completes_and_records() {
     // The full waited path with a runnable backend: the tests use a
     // STUB for `MYSBX_BWRAP` — a shell script that ignores its bwrap
@@ -12870,6 +13322,48 @@ fn diagnose_egress_reports_a_recorded_run() {
 }
 
 #[test]
+fn diagnose_egress_renders_the_teaching_guidance_of_a_denial() {
+    // bd myconfig-whpt: a recorded `deny` renders the same guidance
+    // the payload saw live (egress.md E4's `why` vocabulary): the
+    // broker's deny `why` ends with the shared hint, and the report
+    // extracts it verbatim — one `guidance:` line naming the
+    // operator's edit surfaces and the verb. A deny without the
+    // marker (an older broker's line) renders no guidance rather
+    // than a fabricated one.
+    let (inv, _repo, sidecar) = fixture("diagnose-egress-guidance", &[]);
+    let dir = sidecar.join("egress").join("4242");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("decisions.jsonl"),
+        concat!(
+            r#"{"ts":10,"pid":4242,"event":"listen","why":"chan -> 127.0.0.1:4000"}"#,
+            "\n",
+            r#"{"ts":11,"pid":4242,"event":"deny","why":"pid 9 uid 0 -> example.com:443: host example.com is not in the allowed domains; mysbx: egress denied: example.com:443 is not in the broker's CONNECT lane. The operator allows a target with the `allow-domains`/`connect-ports` or `[[host-services]]` keys of the sidecar config.toml (`mysbx edit`), and `mysbx diagnose egress` reads past decisions back."}"#,
+            "\n",
+            // An older broker's deny: no marker, no guidance line.
+            r#"{"ts":12,"pid":4242,"event":"deny","why":"pid 10 uid 0 -> old.example:443: host not in the allowed domains"}"#,
+            "\n",
+        ),
+    )
+    .unwrap();
+    let (code, stdout, stderr) = run_command(spawn_with_args(&inv, &["diagnose", "egress"]));
+    assert_eq!(code, 0, "stderr: {stderr}");
+    assert!(stdout.contains("2 denials"), "{stdout}");
+    assert!(
+        stdout.contains("guidance:"),
+        "the report renders the teaching line: {stdout}"
+    );
+    assert!(
+        stdout.contains("mysbx: egress denied: example.com:443"),
+        "the guidance is the recorded hint, verbatim: {stdout}"
+    );
+    assert!(
+        stdout.contains("`allow-domains`/`connect-ports`"),
+        "the guidance names the edit surfaces: {stdout}"
+    );
+}
+
+#[test]
 fn diagnose_egress_json_is_one_object_per_run() {
     let (inv, _repo, sidecar) = fixture("diagnose-egress-json", &[]);
     for pid in ["7", "9"] {
@@ -12987,6 +13481,552 @@ fn diagnose_needs_a_known_sub_verb() {
         run_command(spawn_with_args(&inv, &["diagnose", "egress", "--run"]));
     assert_eq!(code, 2, "stderr: {stderr}");
     assert!(stderr.contains("needs a pid"), "{stderr}");
+}
+
+// ---- `mysbx watch egress` (docs/design/cli.md D33, bd myconfig-whpt) -----
+
+/// Spawn `mysbx watch egress`, wait until its stdout carries the
+/// `watching` line of the durable source, append `lines` to `path`,
+/// wait until the stdout carries `needle`, then kill the watcher and
+/// return what it printed. The watcher is an endless loop; the test
+/// owns its lifetime, and a stuck watcher is a FAILED test (the
+/// deadline kills it and the assertion on the printed output fails).
+fn watch_until(
+    inv: &Invocation,
+    args: &[&str],
+    path: &Path,
+    lines: &str,
+    needle: &str,
+) -> (i32, String) {
+    use std::io::Read as _;
+    use std::io::Write as _;
+    let mut cmd = spawn_with_args(inv, args);
+    cmd.stdout(std::process::Stdio::piped());
+    cmd.stderr(std::process::Stdio::piped());
+    let mut child = cmd.spawn().expect("spawn mysbx watch egress");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let mut stdout_pipe = child.stdout.take().expect("piped stdout");
+    let mut out = String::new();
+    let mut appended = false;
+    let mut saw_watch_line = false;
+    loop {
+        // Drain what the watcher printed so far (a partial read of
+        // the pipe is fine — the needle check is `contains`).
+        let mut buf = [0u8; 4096];
+        match stdout_pipe.read(&mut buf) {
+            Ok(0) | Err(_) => {}
+            Ok(n) => out.push_str(&String::from_utf8_lossy(&buf[..n])),
+        }
+        if out.contains(needle) {
+            break;
+        }
+        // The durable `log.jsonl` exists once the fixture wrote it;
+        // append only after the watcher announced it (the tail rule:
+        // the watcher starts at the file's END — appending before it
+        // announced would race its first offset).
+        if !appended && out.contains("## watching") {
+            saw_watch_line = true;
+        }
+        if saw_watch_line && !appended {
+            // Give the watcher one poll cycle to take its offset.
+            std::thread::sleep(std::time::Duration::from_millis(400));
+            let mut file = std::fs::OpenOptions::new()
+                .append(true)
+                .open(path)
+                .expect("open the watched file");
+            file.write_all(lines.as_bytes()).expect("append lines");
+            appended = true;
+        }
+        if std::time::Instant::now() > deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("mysbx watch egress never printed {needle:?}; got: {out}");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    let _ = child.kill();
+    let status = child.wait().expect("wait");
+    (status.code().unwrap_or(-1), out)
+}
+
+#[test]
+fn watch_egress_tails_new_lines_of_the_live_and_durable_sources() {
+    // D33: the watcher announces the sources it follows and prints
+    // every NEW decision line as the broker (or the test, standing
+    // in for one) appends it. The per-run `decisions.jsonl` is a
+    // LIVE source: its existing lines print when it joins (the
+    // `listen` context), so a watcher joining late still sees the
+    // channel. The durable `log.jsonl` is history: followed from
+    // its END, so its pre-existing lines do NOT print — that is
+    // `diagnose egress`'s job. A `deny` line prints with its
+    // teaching `why` verbatim.
+    let (inv, _repo, sidecar) = fixture("watch-egress", &[]);
+    let egress = sidecar.join("egress");
+    let run = egress.join("4242");
+    std::fs::create_dir_all(&run).unwrap();
+    std::fs::write(
+        run.join("decisions.jsonl"),
+        concat!(
+            r#"{"ts":10,"pid":4242,"event":"listen","why":"chan -> 127.0.0.1:4000"}"#,
+            "\n",
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        egress.join("log.jsonl"),
+        concat!(
+            r#"{"ts":1,"pid":7,"event":"listen","why":"old history"}"#,
+            "\n",
+        ),
+    )
+    .unwrap();
+    let fresh = concat!(
+        r#"{"ts":11,"pid":4242,"event":"deny","why":"pid 9 uid 0 -> example.com:443: host not in the allowed domains; mysbx: egress denied: example.com:443 is not in the broker's CONNECT lane."}"#,
+        "\n",
+    );
+    let (code, out) = watch_until(
+        &inv,
+        &["watch", "egress"],
+        &run.join("decisions.jsonl"),
+        fresh,
+        "example.com:443",
+    );
+    assert_eq!(code, -1, "the watcher ends killed, not by itself: {out}");
+    assert!(
+        out.contains(&format!(
+            "## watching {}",
+            run.join("decisions.jsonl").display()
+        )),
+        "the live per-run source is announced: {out}"
+    );
+    assert!(
+        out.contains("## watching") && out.contains("log.jsonl"),
+        "the durable source is announced: {out}"
+    );
+    // The live source's existing line prints when it joins (the
+    // `listen` context); the durable history does not.
+    assert!(!out.contains("old history"), "{out}");
+    assert!(
+        out.contains("10 4242 listen"),
+        "the per-run source prints its existing listen line: {out}"
+    );
+    assert!(
+        out.contains("11 4242 deny"),
+        "the new line prints pretty: {out}"
+    );
+    assert!(
+        out.contains("mysbx: egress denied: example.com:443"),
+        "the teaching why prints verbatim: {out}"
+    );
+}
+
+#[test]
+fn watch_egress_run_filter_prints_a_live_runs_lines_whose_pids_are_the_brokers() {
+    // PR-119 finding 12: the run directory is named by the
+    // LAUNCHER's pid, the decision lines carry the BROKER's pid —
+    // two different processes, two different numbers. The old
+    // per-line filter compared the line's pid against the
+    // `--run` pid on the per-run sources too, so `--run <launcher
+    // pid>` printed NOTHING for the very run it asked for. The
+    // per-run filter is the directory; the line filter belongs to
+    // `log.jsonl` alone (its lines interleave every run's).
+    let (inv, _repo, sidecar) = fixture("watch-run-filter", &[]);
+    let egress = sidecar.join("egress");
+    // The run directory: the launcher's pid 9001.
+    let run = egress.join("9001");
+    std::fs::create_dir_all(&run).unwrap();
+    // The lines: the BROKER's pid 31337 — the pid E4's line format
+    // carries, never the launcher's.
+    std::fs::write(
+        run.join("decisions.jsonl"),
+        concat!(
+            r#"{"ts":20,"pid":31337,"event":"listen","why":"chan -> 127.0.0.1:4000"}"#,
+            "\n",
+        ),
+    )
+    .unwrap();
+    let fresh = concat!(
+        r#"{"ts":21,"pid":31337,"event":"deny","why":"pid 9 uid 0 -> other.example:443: host not in the allowed domains"}"#,
+        "\n",
+    );
+    let (code, out) = watch_until(
+        &inv,
+        &["watch", "egress", "--run", "9001"],
+        &run.join("decisions.jsonl"),
+        fresh,
+        "other.example:443",
+    );
+    assert_eq!(code, -1, "the watcher ends killed, not by itself: {out}");
+    assert!(
+        out.contains("## watching") && out.contains("9001"),
+        "the filtered source is announced: {out}"
+    );
+    assert!(
+        out.contains("20 31337 listen"),
+        "the existing line prints despite its broker pid: {out}"
+    );
+    assert!(
+        out.contains("21 31337 deny"),
+        "the fresh line prints despite its broker pid: {out}"
+    );
+    // A run directory the filter excludes joins nothing.
+    assert!(!out.contains("4242"), "unfiltered runs stay away: {out}");
+}
+
+#[test]
+fn watch_egress_needs_a_known_sub_verb_and_refuses_the_run_scoped_flags() {
+    // The group mirrors `diagnose`'s (D29's shape on the fourth noun):
+    // an unknown or missing sub-verb is a usage error naming
+    // `egress`, and `--run` without a pid names the flag.
+    let (inv, _repo, _sidecar) = fixture("watch-usage", &[]);
+    let (code, _stdout, stderr) = run_command(spawn_with_args(&inv, &["watch"]));
+    assert_eq!(code, 2, "stderr: {stderr}");
+    assert!(stderr.contains("a sub-verb is required"), "{stderr}");
+    let (code, _stdout, stderr) = run_command(spawn_with_args(&inv, &["watch", "nope"]));
+    assert_eq!(code, 2, "stderr: {stderr}");
+    assert!(stderr.contains("unknown sub-verb"), "{stderr}");
+    let (code, _stdout, stderr) = run_command(spawn_with_args(&inv, &["watch", "egress", "--run"]));
+    assert_eq!(code, 2, "stderr: {stderr}");
+    assert!(stderr.contains("needs a pid"), "{stderr}");
+    // The run-scoped overrides are refused with the verb, exactly
+    // like on `diagnose` (its flags are its own).
+    let (code, _stdout, stderr) = run_command(spawn_with_args(
+        &inv,
+        &["--sidecar", "/tmp", "watch", "egress"],
+    ));
+    assert_eq!(code, 2, "stderr: {stderr}");
+    assert!(
+        stderr.contains("--sidecar is not valid with `watch`"),
+        "{stderr}"
+    );
+    let (code, _stdout, stderr) = run_command(spawn_with_args(
+        &inv,
+        &["--config", "/tmp", "watch", "egress"],
+    ));
+    assert_eq!(code, 2, "stderr: {stderr}");
+    assert!(
+        stderr.contains("--config is not valid with `watch`"),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn watch_egress_prints_a_swept_runs_lines_once_not_twice() {
+    // PR-119 finding 13: when a run finishes, the sweep appends its
+    // per-run lines to the durable `log.jsonl` (E7) — a watcher that
+    // already printed them from the live file would print every
+    // line a second time as the consolidation lands. The line bytes
+    // are the sweep's own dedupe key, so the same key recognizes
+    // the reappearance here: once, never twice.
+    use std::io::Read as _;
+    use std::io::Write as _;
+    use std::sync::mpsc;
+    let (inv, _repo, sidecar) = fixture("watch-dedupe", &[]);
+    let egress = sidecar.join("egress");
+    let run = egress.join("7007");
+    std::fs::create_dir_all(&run).unwrap();
+    let line = concat!(
+        r#"{"ts":30,"pid":7007,"event":"listen","why":"chan -> 127.0.0.1:4000"}"#,
+        "\n",
+    );
+    std::fs::write(run.join("decisions.jsonl"), line).unwrap();
+    // `log.jsonl` must exist BEFORE the watcher starts: a source
+    // that appears later joins from its START, and the sweep's
+    // append would be pre-history — the dedupe would not be what
+    // the assertion measures.
+    std::fs::write(egress.join("log.jsonl"), "").unwrap();
+    let mut cmd = spawn_with_args(&inv, &["watch", "egress"]);
+    cmd.stdout(std::process::Stdio::piped());
+    cmd.stderr(std::process::Stdio::piped());
+    let mut child = cmd.spawn().expect("spawn mysbx watch egress");
+    let mut stdout_pipe = child.stdout.take().expect("piped stdout");
+    // A drainer thread: a blocking read on an empty pipe would hang
+    // the test (the watcher may legitimately print NOTHING in phase
+    // 3 — that is the assertion), so the thread owns the blocking
+    // reads and the test snapshots a channel.
+    let (tx, rx) = mpsc::channel::<String>();
+    std::thread::spawn(move || {
+        let mut buf = [0u8; 4096];
+        loop {
+            match stdout_pipe.read(&mut buf) {
+                Ok(0) | Err(_) => break,
+                Ok(n) => {
+                    if tx
+                        .send(String::from_utf8_lossy(&buf[..n]).into_owned())
+                        .is_err()
+                    {
+                        break;
+                    }
+                }
+            }
+        }
+    });
+    let mut out = String::new();
+    let mut drain = |out: &mut String| {
+        while let Ok(chunk) = rx.try_recv() {
+            out.push_str(&chunk);
+        }
+    };
+    // Phase 1: the watcher joins and prints the live line. Its
+    // appearance is what makes the later reappend a duplicate,
+    // not a first print.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while {
+        drain(&mut out);
+        !out.contains("30 7007 listen")
+    } {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the live line never printed: {out}"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    // Phase 2: play the sweep — the same line bytes appended to
+    // `log.jsonl` (byte-identical, that is what consolidation
+    // does; the durable source was announced from its END already)
+    // and the per-run directory removed. One extra poll cycle
+    // first, so the watcher's durable offset is taken.
+    std::thread::sleep(std::time::Duration::from_millis(400));
+    let mut durable = std::fs::OpenOptions::new()
+        .append(true)
+        .open(egress.join("log.jsonl"))
+        .expect("open the durable log");
+    durable.write_all(line.as_bytes()).expect("append");
+    std::fs::remove_dir_all(&run).expect("sweep the run directory");
+    // Phase 3: two poll cycles — enough for a buggy watcher to
+    // print the consolidated line again. A correct one prints
+    // nothing, and the read stays with the drainer thread.
+    std::thread::sleep(std::time::Duration::from_millis(800));
+    drain(&mut out);
+    let _ = child.kill();
+    let status = child.wait().expect("wait");
+    assert_eq!(status.code().unwrap_or(-1), -1, "killed, not exited");
+    assert_eq!(
+        out.matches("30 7007 listen").count(),
+        1,
+        "the consolidated reappearance must not print the line twice: {out}"
+    );
+}
+
+#[test]
+fn watch_egress_prints_identical_live_lines_twice_and_durable_once() {
+    // PR-119 round-2 H: two identical decisions within one second
+    // (whole-second ts, same why) of a LIVE run are two decisions —
+    // the per-run source prints both; the old cross-source `seen`
+    // ate the second. The durable log still dedupes the sweep's
+    // re-feed of what was already printed live.
+    use std::io::Read as _;
+    use std::io::Write as _;
+    use std::sync::mpsc;
+    let (inv, _repo, sidecar) = fixture("watch-identical", &[]);
+    let egress = sidecar.join("egress");
+    let run = egress.join("8111");
+    std::fs::create_dir_all(&run).unwrap();
+    let line = concat!(
+        r#"{"ts":42,"pid":8111,"event":"deny","why":"-> api.example:443: not allowed"}"#,
+        "\n",
+    );
+    std::fs::write(run.join("decisions.jsonl"), line).unwrap();
+    std::fs::write(egress.join("log.jsonl"), "").unwrap();
+    let mut cmd = spawn_with_args(&inv, &["watch", "egress"]);
+    cmd.stdout(std::process::Stdio::piped());
+    cmd.stderr(std::process::Stdio::piped());
+    let mut child = cmd.spawn().expect("spawn mysbx watch egress");
+    let mut stdout_pipe = child.stdout.take().expect("piped stdout");
+    let (tx, rx) = mpsc::channel::<String>();
+    std::thread::spawn(move || {
+        let mut buf = [0u8; 4096];
+        loop {
+            match stdout_pipe.read(&mut buf) {
+                Ok(0) | Err(_) => break,
+                Ok(n) => {
+                    if tx
+                        .send(String::from_utf8_lossy(&buf[..n]).into_owned())
+                        .is_err()
+                    {
+                        break;
+                    }
+                }
+            }
+        }
+    });
+    let mut out = String::new();
+    let mut drain = |out: &mut String| {
+        while let Ok(chunk) = rx.try_recv() {
+            out.push_str(&chunk);
+        }
+    };
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while {
+        drain(&mut out);
+        out.matches("-> api.example:443").count() < 1
+    } {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the live line never printed: {out}"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    // The second IDENTICAL line of the same run, within the same
+    // second: also a decision, also printed.
+    std::thread::sleep(std::time::Duration::from_millis(400));
+    let mut f = std::fs::OpenOptions::new()
+        .append(true)
+        .open(run.join("decisions.jsonl"))
+        .unwrap();
+    f.write_all(line.as_bytes()).unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while {
+        drain(&mut out);
+        out.matches("-> api.example:443").count() < 2
+    } {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the second identical live decision was eaten: {out}"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    // And the sweep's re-feed of BOTH lines into log.jsonl prints
+    // neither again.
+    std::thread::sleep(std::time::Duration::from_millis(400));
+    let mut durable = std::fs::OpenOptions::new()
+        .append(true)
+        .open(egress.join("log.jsonl"))
+        .unwrap();
+    durable.write_all(line.as_bytes()).unwrap();
+    durable.write_all(line.as_bytes()).unwrap();
+    std::fs::remove_dir_all(&run).unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(900));
+    drain(&mut out);
+    let _ = child.kill();
+    let _ = child.wait();
+    assert_eq!(
+        out.matches("-> api.example:443").count(),
+        2,
+        "the live pair prints twice; the consolidated re-feed prints nothing: {out}"
+    );
+}
+
+#[test]
+fn watch_egress_follows_a_reused_pid_directory() {
+    // PR-119 round-2 I: a swept run's directory reused by a LATER
+    // run (pids cycle) must be followed on the NEW file — the old
+    // handle stayed on the deleted inode and showed nothing. The
+    // identity check re-opens on the (dev, inode) change; the
+    // stale-handle leak is the same fix.
+    use std::io::Read as _;
+    use std::io::Write as _;
+    use std::sync::mpsc;
+    let (inv, _repo, sidecar) = fixture("watch-reuse", &[]);
+    let egress = sidecar.join("egress");
+    let run = egress.join("9090");
+    std::fs::create_dir_all(&run).unwrap();
+    let first = concat!(
+        r#"{"ts":50,"pid":9090,"event":"listen","why":"first run -> 127.0.0.1:4000"}"#,
+        "\n",
+    );
+    std::fs::write(run.join("decisions.jsonl"), first).unwrap();
+    let mut cmd = spawn_with_args(&inv, &["watch", "egress", "--run", "9090"]);
+    cmd.stdout(std::process::Stdio::piped());
+    cmd.stderr(std::process::Stdio::piped());
+    let mut child = cmd.spawn().expect("spawn mysbx watch egress");
+    let mut stdout_pipe = child.stdout.take().expect("piped stdout");
+    let (tx, rx) = mpsc::channel::<String>();
+    std::thread::spawn(move || {
+        let mut buf = [0u8; 4096];
+        loop {
+            match stdout_pipe.read(&mut buf) {
+                Ok(0) | Err(_) => break,
+                Ok(n) => {
+                    if tx
+                        .send(String::from_utf8_lossy(&buf[..n]).into_owned())
+                        .is_err()
+                    {
+                        break;
+                    }
+                }
+            }
+        }
+    });
+    let mut out = String::new();
+    let mut drain = |out: &mut String| {
+        while let Ok(chunk) = rx.try_recv() {
+            out.push_str(&chunk);
+        }
+    };
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while {
+        drain(&mut out);
+        !out.contains("first run")
+    } {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the first run's line never printed: {out}"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    // The sweep: the directory disappears…
+    std::thread::sleep(std::time::Duration::from_millis(400));
+    std::fs::remove_dir_all(&run).unwrap();
+    // …and a LATER run reuses the pid with a NEW file (a new inode).
+    std::thread::sleep(std::time::Duration::from_millis(400));
+    std::fs::create_dir_all(&run).unwrap();
+    let second = concat!(
+        r#"{"ts":51,"pid":9090,"event":"listen","why":"second run -> 127.0.0.1:4001"}"#,
+        "\n",
+    );
+    std::fs::write(run.join("decisions.jsonl"), second).unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while {
+        drain(&mut out);
+        !out.contains("second run")
+    } {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the reused pid directory was not followed — the handle stayed on the deleted inode: {out}"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+#[test]
+fn watch_egress_creates_nothing_in_a_sidecar_without_an_egress_root() {
+    // The read-only contract, the D33/D29 shape: a sidecar with no
+    // `egress/` directory stays exactly that — the watcher follows a
+    // source that does not exist yet (a broker that starts later
+    // joins) instead of creating anything.
+    let (inv, _repo, sidecar) = fixture("watch-empty", &[]);
+    let mut cmd = spawn_with_args(&inv, &["watch", "egress"]);
+    cmd.stdout(std::process::Stdio::piped());
+    let mut child = cmd.spawn().expect("spawn");
+    std::thread::sleep(std::time::Duration::from_millis(700));
+    let created = sidecar.join("egress").exists();
+    let _ = child.kill();
+    let _ = child.wait();
+    assert!(!created, "the watcher must not create the egress root");
+}
+
+#[test]
+fn watch_egress_is_allowed_in_a_once_run() {
+    // D33/D22: `watch` reads the HOST sidecar like `diagnose`, so the
+    // once gate must not refuse it — the `doctor`/`diagnose`
+    // precedent.
+    let (inv, _repo, _sidecar) = fixture("watch-once", &[]);
+    let mut cmd = spawn_with_args(&inv, &["watch", "egress"]);
+    cmd.env("MYSBX_ONCE", "1");
+    cmd.stdout(std::process::Stdio::piped());
+    cmd.stderr(std::process::Stdio::piped());
+    let mut child = cmd.spawn().expect("spawn");
+    std::thread::sleep(std::time::Duration::from_millis(700));
+    let _ = child.kill();
+    let out = child.wait_with_output().expect("wait");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        !stderr.contains("mysbx-once"),
+        "watch must not hit the once refusal: {stderr}"
+    );
 }
 
 // ---- the session picker verb (docs/design/tui.md, bd myconfig-dm7b) ---------
@@ -21727,5 +22767,363 @@ fn host_services_on_a_non_broker_backend_are_refused() {
     assert!(
         stderr.contains("nono") && stderr.contains("host services"),
         "the refusal names the backend and the key: {stderr}"
+    );
+}
+
+// ---- `mysbx check`, hint IDs and `doctor --fix` (bd myconfig-nj1s, cli.md D35/D35) ----
+
+#[test]
+fn check_prints_the_merged_effective_config_of_both_layers() {
+    // D34: the printout is the merged layers after the D29 fold and
+    // the merge — every effective scalar with the resolved paths —
+    // and this IS the layer-merge snapshot fixture (the idea file's
+    // contract): the asserted lines are the exact `key: value`
+    // grammar a refactor-diff greps, so a merge regression shows up
+    // as a failing line here, not as a silently different run.
+    let (inv, repo, sidecar) = fixture("check-merged", &["check"]);
+    std::fs::create_dir_all(inv.xdg.join("mysbx")).unwrap();
+    std::fs::write(
+        inv.xdg.join("mysbx").join("config.toml"),
+        "backend = \"nono\"\nnetwork = \"none\"\nforward-env = [\"MY_TOOL_RC\"]\n",
+    )
+    .unwrap();
+    std::fs::write(
+        sidecar.join("config.toml"),
+        "backend = \"bubblewrap\"\nstate-dirs = [\".cache/opencode\"]\n",
+    )
+    .unwrap();
+    let (code, stdout, stderr) = run_binary(&inv);
+    assert_eq!(code, 0, "check: {stderr}");
+    // the resolved repo and both layers
+    assert!(
+        stdout.contains(&format!("repo: {}", repo.display())),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains(&format!("sidecar: {}", sidecar.display())),
+        "{stdout}"
+    );
+    assert!(stdout.contains("user layer: "), "{stdout}");
+    assert!(stdout.contains("sidecar layer: "), "{stdout}");
+    // the merge resolved the backend: the sidecar wins over the user
+    // layer (config.md D6)
+    assert!(stdout.contains("backend: bubblewrap"), "{stdout}");
+    // the network narrowing: `none` is stricter than the default
+    assert!(stdout.contains("network: none"), "{stdout}");
+    // the concatenated lists, one grammar for both layers
+    assert!(stdout.contains("state-dirs: .cache/opencode"), "{stdout}");
+    assert!(stdout.contains("forward-env: MY_TOOL_RC"), "{stdout}");
+    // the verdict grammar: no violation, the `ok` line
+    assert!(
+        stdout.contains("ok — the statically decidable invariants hold"),
+        "{stdout}"
+    );
+    assert!(!stdout.contains("violation:"), "{stdout}");
+}
+
+#[test]
+fn check_reports_a_not_inited_sidecar_without_failing() {
+    // D34's status precedent: the absent sidecar file loads as the
+    // empty layer, the printout still answers from the user layer,
+    // and the run-refusal it implies is named — a reported fact,
+    // never a failure of the verb itself.
+    let (inv, _repo, sidecar) = fixture_uninited("check-uninited", &["check"]);
+    std::fs::create_dir_all(inv.xdg.join("mysbx")).unwrap();
+    std::fs::write(
+        inv.xdg.join("mysbx").join("config.toml"),
+        "backend = \"bubblewrap\"\n",
+    )
+    .unwrap();
+    assert!(!sidecar.join("config.toml").exists());
+    let (code, stdout, stderr) = run_binary(&inv);
+    assert_eq!(code, 0, "check: {stderr}");
+    assert!(
+        stdout.contains("not inited; a run would be refused"),
+        "the printout names the init state and the refusal: {stdout}"
+    );
+    assert!(stdout.contains("backend: bubblewrap"), "{stdout}");
+}
+
+#[test]
+fn check_exits_one_naming_the_rule_on_a_static_violation() {
+    // D34: a violated statically decidable invariant is exit 1 with a
+    // `violation:` line naming the design rule — the D21 pairing
+    // (an allowlist next to a denied network) is the one under test.
+    let (inv, _repo, sidecar) = fixture("check-violation", &["check"]);
+    std::fs::write(
+        sidecar.join("config.toml"),
+        "backend = \"bubblewrap\"\nnetwork = \"none\"\nallow-domains = [\"github.com\"]\n",
+    )
+    .unwrap();
+    let (code, stdout, stderr) = run_binary(&inv);
+    assert_eq!(code, 1, "check: {stderr}");
+    assert!(
+        stdout.contains("violation: [docs/design/config.md D21]"),
+        "the finding names the rule: {stdout}"
+    );
+    assert!(
+        stdout.contains("allow-domains") && stdout.contains("none"),
+        "the finding names the offending entry: {stdout}"
+    );
+}
+
+#[test]
+fn check_finds_credential_shaped_env_under_a_brokered_profile() {
+    // D28 through D34: the credential-shape predicate of the run
+    // pipeline (`credential_shape`, reused — the printout and the
+    // refusal cannot drift) is one of `check`'s invariants under a
+    // brokered network profile.
+    let (inv, _repo, sidecar) = fixture("check-credential", &["check"]);
+    std::fs::write(
+        sidecar.join("config.toml"),
+        "backend = \"bubblewrap\"\nnetwork = \"proxy-only\"\n\
+         [env]\nMY_API_TOKEN = \"leak\"\n",
+    )
+    .unwrap();
+    let (code, stdout, stderr) = run_binary(&inv);
+    assert_eq!(code, 1, "check: {stderr}");
+    assert!(
+        stdout.contains("violation: [docs/design/config.md D28]"),
+        "the finding names D28: {stdout}"
+    );
+    assert!(
+        stdout.contains("MY_API_TOKEN"),
+        "the finding names the offending key: {stdout}"
+    );
+}
+
+#[test]
+fn check_refuses_verbose_and_the_run_scoped_flags() {
+    // The host-side verb rules (D34, the `status` precedent):
+    // `--verbose` has no run to report on, and `--backend` is
+    // run-scoped.
+    let (inv, _repo, _sidecar) = fixture("check-flags", &["check"]);
+    let (code, _stdout, stderr) = run_binary_with(&inv, &["--verbose", "check"]);
+    assert_eq!(code, 2, "{stderr}");
+    assert!(stderr.contains("--verbose"), "{stderr}");
+    let (code, _stdout, stderr) = run_binary_with(&inv, &["--backend", "nono", "check"]);
+    assert_eq!(code, 2, "{stderr}");
+    assert!(stderr.contains("--backend"), "{stderr}");
+}
+
+#[test]
+fn check_on_a_config_broken_sidecar_is_the_seventy_with_a_hint() {
+    // The 70 of a load/merge failure carries the hint ID (D35): the
+    // same classes a run refuses, now greppable.
+    let (inv, _repo, sidecar) = fixture("check-broken", &["check"]);
+    std::fs::write(sidecar.join("config.toml"), "backend = 17\n").unwrap();
+    let (code, _stdout, stderr) = run_binary(&inv);
+    assert_eq!(code, mysbx::EXIT_INFRASTRUCTURE, "{stderr}");
+    assert!(
+        stderr.contains("hint: hint.config-broken"),
+        "the refusal carries its hint ID: {stderr}"
+    );
+}
+
+#[test]
+fn the_hint_registry_is_documented_in_usage_txt() {
+    // D35's template-coverage test (the usage.txt pairing pattern of
+    // cli.md D5): every registry row appears in usage.txt's hint
+    // table — an ID added to src/hints.rs without its docs row fails
+    // here, and a docs row without its registry entry cannot happen
+    // (the test iterates the registry, the source of truth).
+    let usage = include_str!("../src/usage.txt");
+    for hint in mysbx::hints::HINTS {
+        assert!(
+            usage.contains(hint.id),
+            "usage.txt does not document `{}`",
+            hint.id
+        );
+        assert!(
+            !hint.description.is_empty(),
+            "`{}` has no description",
+            hint.id
+        );
+    }
+}
+
+#[test]
+fn a_refused_run_carries_its_hint_id_on_stderr() {
+    // D35: the exit-70 refusal of a missing sidecar prints the
+    // stable `hint.init-required` line after its diagnosis — the
+    // add-only token a support loop greps.
+    let (inv, _repo, _sidecar) = fixture_uninited("hint-init", &["--dry-run"]);
+    let (code, _stdout, stderr) = run_binary(&inv);
+    assert_eq!(code, mysbx::EXIT_INFRASTRUCTURE, "{stderr}");
+    assert!(
+        stderr.contains("hint: hint.init-required"),
+        "the missing-sidecar refusal carries its hint ID: {stderr}"
+    );
+}
+
+#[test]
+fn a_result_run_records_the_hints_array_of_its_refusals() {
+    // D35's `--result` half: the result file gains a `hints` array
+    // populated from the same registry the stderr lines print. The
+    // backend-cannot-start class is the one under test — the spawn
+    // failure happens INSIDE the waited run, so the file exists and
+    // now names the ID. (The earlier refusals — a missing sidecar,
+    // a broken config — write NO file by design: result.rs's
+    // contract, "there was nothing to run and nothing to record".)
+    let (inv, repo, sidecar) =
+        fixture_with_backend("hint-result", &["run", "--result", "--", "true"]);
+    let mut cmd = spawn_with_args(&inv, &["run", "--result", "--", "true"]);
+    // A backend pin that cannot spawn: the run reaches run_with_result
+    // and fails at the exec — the recorded class.
+    cmd.env("MYSBX_BWRAP", "/synth/store/no-such-bin/bwrap");
+    let (code, _stdout, stderr) = run_command(cmd);
+    assert_eq!(code, mysbx::EXIT_INFRASTRUCTURE, "{stderr}");
+    assert!(
+        stderr.contains("hint: hint.backend-cannot-start"),
+        "the refusal carries its hint ID on stderr: {stderr}"
+    );
+    let file = std::fs::read_to_string(sidecar.join("result.json"))
+        .unwrap_or_else(|e| panic!("no result.json for {repo:?}: {e}"));
+    assert!(
+        file.contains("\"state\": \"infrastructure-error\""),
+        "the refusal is recorded: {file}"
+    );
+    assert!(
+        file.contains("\"hints\": [\"hint.backend-cannot-start\"]"),
+        "the hints array names the refusal's ID: {file}"
+    );
+}
+
+#[test]
+fn doctor_fix_prints_the_known_verbs_and_writes_nothing() {
+    // D35: `--fix` names the exact next verb for the top refusal
+    // classes — the missing sidecar is `mysbx init` — and doctor
+    // stays read-only: the sidecar config is still absent after the
+    // run (D13's doctrine: fixes are explicit verbs, never implicit
+    // writes).
+    let (inv, repo, sidecar) = fixture_uninited("doctor-fix", &["doctor", "--fix"]);
+    std::fs::create_dir_all(inv.xdg.join("mysbx")).unwrap();
+    std::fs::write(
+        inv.xdg.join("mysbx").join("config.toml"),
+        "backend = \"bubblewrap\"\n",
+    )
+    .unwrap();
+    let (code, stdout, stderr) = run_binary(&inv);
+    // The exit follows the host's backend facts (a missing bwrap is
+    // a FAIL, a present one is not) — the test must not hard-code a
+    // host fact, only the FIX BLOCK is under test. The not-inited
+    // sidecar itself is a WARN, never a FAIL.
+    assert!(code == 0 || code == 1, "doctor: {stderr}");
+    assert!(
+        stdout.contains("WARN configuration:") || stdout.contains("sidecar is not inited"),
+        "the not-inited sidecar is a WARN line: {stdout}"
+    );
+    assert!(
+        stdout.contains("fixes (mysbx doctor --fix"),
+        "the fix block prints under --fix: {stdout}"
+    );
+    assert!(
+        stdout.contains("mysbx init"),
+        "the missing sidecar's fix is the init verb: {stdout}"
+    );
+    assert!(
+        !sidecar.join("config.toml").exists(),
+        "doctor --fix writes nothing (D13): {repo:?}"
+    );
+    // without --fix the block stays away — the default output is
+    // byte-stable
+    let (inv2, _repo2, _sidecar2) = fixture_uninited("doctor-plain", &["doctor"]);
+    std::fs::create_dir_all(inv2.xdg.join("mysbx")).unwrap();
+    std::fs::write(
+        inv2.xdg.join("mysbx").join("config.toml"),
+        "backend = \"bubblewrap\"\n",
+    )
+    .unwrap();
+    let (_code2, stdout2, _stderr2) = run_binary(&inv2);
+    assert!(!stdout2.contains("fixes ("), "no fix block: {stdout2}");
+}
+
+#[test]
+fn doctor_reports_the_sysctl_readiness_gate_on_the_host_kernel_backends() {
+    // The sysctl gate (D35, the idea file's piece 4): the five
+    // sysctls appear with current/safe on the host-kernel backends,
+    // as WARN lines when out of range, OK lines when within — and
+    // the doctor of `bubblewrap` names them whether or not the host
+    // is in range (the gate reports, it never judges silently).
+    let (inv, _repo, _sidecar) = fixture_with_backend("doctor-sysctl", &["doctor", "bubblewrap"]);
+    let (code, stdout, stderr) = run_binary(&inv);
+    // a FAIL would be a backend that cannot start; the sysctl rows
+    // are never FAILs — accept the two honest outcomes
+    assert!(code == 0 || code == 1, "doctor: {stderr}");
+    for what in [
+        "kptr_restrict",
+        "dmesg_restrict",
+        "perf_event_paranoid",
+        "unprivileged_bpf_disabled",
+        "yama.ptrace_scope",
+    ] {
+        assert!(
+            stdout.contains(&format!("sysctl {what}")),
+            "the {what} row is reported: {stdout}"
+        );
+    }
+    // the why is part of every out-of-range row
+    assert!(stdout.contains("(safe: "), "{stdout}");
+}
+
+#[test]
+fn a_real_run_warns_the_sysctl_gate_and_a_dry_run_stays_silent() {
+    // The startup half of the gate (D35): a REAL run on a host-kernel
+    // backend prints one `mysbx: ` warning per out-of-range sysctl —
+    // while a dry run stays byte-clean (D9's argv-only contract;
+    // doctor --fix says the same facts on demand). The expected
+    // warning set is computed from /proc/sys with the same
+    // thresholds, so the test holds on a hardened host (no
+    // warnings) and on a permissive one (all five).
+    if !is_bwrap_available() {
+        eprintln!("skipping: bwrap not available in this environment");
+        return;
+    }
+    // (path, safe threshold) — mirrors doctor's sysctl_checks table
+    const ROWS: &[(&str, i64)] = &[
+        ("/proc/sys/kernel/kptr_restrict", 1),
+        ("/proc/sys/kernel/dmesg_restrict", 1),
+        ("/proc/sys/kernel/perf_event_paranoid", 2),
+        ("/proc/sys/kernel/unprivileged_bpf_disabled", 1),
+        ("/proc/sys/kernel/yama/ptrace_scope", 1),
+    ];
+    let expected: Vec<String> = ROWS
+        .iter()
+        .filter_map(|(path, safe)| {
+            let value: i64 = std::fs::read_to_string(path).ok()?.trim().parse().ok()?;
+            (value < *safe).then(|| {
+                // the same display name the doctor table uses — the
+                // parent dir of yama's ptrace_scope is folded in
+                let base = path.rsplit('/').next().unwrap();
+                if base == "ptrace_scope" {
+                    "yama.ptrace_scope".to_string()
+                } else {
+                    base.to_string()
+                }
+            })
+        })
+        .collect();
+
+    // a real run: the shell's env as an observable payload — the
+    // warning precedes the payload's output on stderr
+    let (inv, _, _) = fixture_with_backend("sysctl-warn", &["run", "--", "/usr/bin/env"]);
+    let mut cmd = spawn(&inv);
+    cmd.env("MYSBX_TOOLS_PATH", "/usr/bin");
+    let out = cmd.output().expect("failed to spawn mysbx");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    for what in &expected {
+        assert!(
+            stderr.contains(what),
+            "the {what} warning reaches a real run's stderr: {stderr}"
+        );
+    }
+
+    // the dry run: byte-clean stderr whatever the host's posture
+    let (inv2, _, _) =
+        fixture_with_backend("sysctl-dry", &["run", "--dry-run", "--", "/usr/bin/env"]);
+    let (_code2, _stdout2, stderr2) = run_binary(&inv2);
+    assert!(
+        !stderr2.contains(" — safe is "),
+        "a dry run never warns (D9): {stderr2}"
     );
 }

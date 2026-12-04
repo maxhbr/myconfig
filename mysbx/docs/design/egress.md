@@ -248,7 +248,7 @@ refusal:
 | --- | --- |
 | `listen` | the channel opened; `why` is `<socket> -> <upstream>` |
 | `allow` | a peer was admitted; `why` carries its pid and uid |
-| `deny` | a CONNECT request was refused by the table (bd myconfig-ew9s); `why` names the rule |
+| `deny` | a CONNECT request was refused by the table (bd myconfig-ew9s); `why` names the rule and ends with the teaching hint (bd myconfig-whpt: the same one-line guidance the deny ANSWER's body carries, cli.md D33, so `mysbx diagnose egress` re-renders it) |
 | `unreachable` | after admission, the upstream could not be dialed |
 | `io` | after admission, a stream could not be split |
 | `fatal` | the accept loop died; the process exits `70` |
@@ -272,6 +272,20 @@ separate — a resolution or dial failure after a CONNECT admission is
 does not parse is SKIPPED, not treated as an error: a broker killed
 mid-write leaves exactly that, and the rest of the log is still the
 record.
+
+**The deny line teaches (bd myconfig-whpt).** Since the broker
+policy workflow's first commit, a `deny` `why` ends with the
+teaching hint — the one-line guidance naming the refused target and
+the fix's edit surfaces (`allow-domains`/`connect-ports`,
+`[[host-services]]`, `mysbx edit`), and `mysbx diagnose egress`
+itself. The hint is a shared constant (one function, consumed by
+the broker's deny ANSWER body and the diagnose report's
+`guidance:` line), so the payload's live refusal and the operator's
+later report cannot drift. It is data, never a dialog: no approval
+prompt exists in the channel (the non-interactive doctrine), and the
+operator accepts a widening by editing the sidecar between runs —
+`mysbx watch egress` (cli.md D33) is the tail of these same lines,
+live.
 
 ### E5: Fail closed, and what a dry run can audit
 

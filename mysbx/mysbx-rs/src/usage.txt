@@ -9,21 +9,22 @@ Usage:
   mysbx worktree list | worktree diff NAME | worktree hunk NAME
   mysbx status
   mysbx attach [--session <name>]
-  mysbx doctor [BACKEND...]
+  mysbx doctor [--fix] [BACKEND...]
   mysbx diagnose egress [--run <pid>] [--json] [--verbose]
+  mysbx watch egress [--run <pid>] [--verbose]
   mysbx tui
   mysbx ssh-pubkey
   mysbx [COMMAND]
 
 The same binary, second name:
-  mysbx-once [run -- CMD | gui | tui | doctor | diagnose egress | version | help | the bare form] \
+  mysbx-once [run -- CMD | gui | tui | doctor | diagnose egress | watch egress | version | help | the bare form] \
              [--dry-run] [--verbose] [--backend <name>] [--multiplexer <mux>] [--agent <kind>] [--ro <path>]... [--rw <path>]...
                 one sandbox run for any checkout, with NO persistent
                 setup: the sidecar and the __worktrees sibling live in a
                 private temp dir for one run and are removed when it
                 ends (an existing <repo>.mysbx is ignored, not loaded);
                 the forms that need persistent state — init, edit,
-                status, the session/worktree groups (including the
+                status, check, the session/worktree groups (including the
                 session fetch/merge/push/diff handoff verbs), attach,
                 ssh-pubkey, --session, --sidecar,
                 --config, --result/--timeout, --detach/--detachable — are
@@ -194,6 +195,23 @@ Commands:
                 --verbose is refused (no run to report on) and
                 --dry-run is accepted as a plain print (the verb has
                 no side effects)
+  check         print the merged effective configuration — both TOML
+                layers after the parent-chain fold and the merge, every
+                path resolved — in a stable greppable format, plus the
+                statically decidable boundary invariants: the D20/D21/
+                D34 network-profile pairing legality, D28
+                credential-shaped [env] names, the D8 dest analysis
+                (protected dests, state-dirs nesting, egress-dir
+                coverage) and the D7 policy-file exposure of a
+                writable mount. Pure: no run, no side effect, no
+                backend chosen — a violation names the design rule it
+                breaks and exits 1; the printout doubles as the
+                layer-merge snapshot fixture of the test suite.
+                Exit 0 with `ok`, 1 with findings, 70 when the repo
+                or the layers cannot be resolved at all (the same
+                failures a run would print). Host-side like `status`:
+                the repo comes from the cwd, --verbose is refused
+                and --dry-run is a plain print
   attach [--session NAME]
                 connect this terminal to the detached run of the
                 live repo, or of the session NAME — a host-side verb
@@ -209,7 +227,7 @@ Commands:
                 stdin (70). Takes only --session and --dry-run;
                 --dry-run prints the dtach attach argv and touches
                 the registry not at all
-  doctor [BACKEND...]
+  doctor [--fix] [BACKEND...]
                 host health check of the configured backend, or of
                 each BACKEND named (bubblewrap, podman-gvisor, nono,
                 podman-krun, krun): the runtime binaries the wrapper
@@ -223,7 +241,19 @@ Commands:
                 means the backend cannot start, a WARN does not stop
                 it (a stale image, an unreachable endpoint). Exits 1
                 when any check fails, 70 when the configuration
-                cannot be loaded. Global flags are refused
+                cannot be loaded. Global flags are refused. With
+                --fix the known repair for the top refusal classes
+                joins the output as explicit `fix:` lines naming
+                the exact next verb (`mysbx init` for the missing
+                sidecar, the Nix option for a missing backend
+                binary, a newer kernel for the Landlock ABI floor,
+                a session manager for $XDG_RUNTIME_DIR) — doctor
+                itself never writes anything (cli.md D13's
+                doctrine); the sysctl readiness gate reports
+                kptr_restrict, dmesg_restrict, perf_event_paranoid,
+                unprivileged_bpf_disabled and yama.ptrace_scope
+                with current/safe/why on the host-kernel backends
+                (bubblewrap, nono)
   diagnose egress [--run <pid>] [--json] [--verbose] [--dry-run]
                 read the `network = "proxy-only"` broker's decision log
                 back (docs/design/egress.md E4). The broker writes one
@@ -240,6 +270,28 @@ Commands:
                 forwarder is stopped. Exit 0 with a "nothing recorded"
                 line when there is no log — it reports, it does not
                 judge (the `status` precedent)
+  watch egress [--run <pid>] [--verbose] [--dry-run]
+                tail-and-pretty-print the egress broker's decisions
+                LIVE (docs/design/cli.md D33): the same sources
+                `diagnose egress` reads — the per-run
+                `<repo>.mysbx/egress/<pid>/decisions.jsonl` files and
+                the durable `<repo>.mysbx/egress/log.jsonl` — followed
+                until interrupted, one line per decision as the broker
+                appends it (the broker flushes per line, egress.md E4).
+                A source is announced when it joins the watch: a live
+                run's `decisions.jsonl` prints its existing lines too
+                (the `listen` context), the durable `log.jsonl` is
+                followed from its END — the tail's own rule; history
+                is `diagnose egress`'s job, this verb shows what
+                happens from now on. New runs join as their brokers
+                start, swept ones drop. Read-only: creates nothing,
+                starts no process beyond itself — no daemon, no
+                listener (E1's per-run rule holds). An interrupt
+                ends it the way it ends `tail -f` — the signal's
+                own exit. `--run <pid>` narrows it to one run;
+                --verbose prints the raw JSONL line beside the
+                pretty one; --dry-run is a plain no-op print
+                (nothing to preview)
   tui           the session picker (docs/design/tui.md): the
                 full-screen form before an interactive launch — one
                 row per decision a one-run override flag already
@@ -504,3 +556,101 @@ Exit codes (cli.md D8):
   130 / 143     a `--result` run was cancelled — SIGINT / SIGTERM
                 arrived while mysbx waited; the sandbox was killed and
                 the state is `cancelled` (the shell's 128 + signum)
+
+Hint IDs (cli.md D8's exit-70 refusals, bd myconfig-nj1s):
+  Every refusal prints a stable, add-only hint ID after its
+  diagnosis — `mysbx: hint: hint.<kebab-words>` — a greppable token
+  docs, issues and `doctor --fix` cross-reference. The registry
+  (src/hints.rs, one row per refusal class) is the source of truth;
+  the IDs are never renamed or removed. A `--result` run collects
+  the hints of its refusals in the result file's `hints` array:
+    hint.init-required                 the repository has no sidecar
+                                       config yet — run `mysbx init`
+    hint.sidecar-override-invalid      the --sidecar override failed
+                                       its guards — read the refusal
+                                       message
+    hint.config-override-invalid       the --config override failed
+                                       its guards — read the refusal
+                                       message
+    hint.config-broken                 a configuration layer cannot
+                                       be loaded, parsed or merged
+    hint.no-backend                    neither layer names a backend —
+                                       set `backend` in a config layer
+    hint.backend-unknown               the configured or flagged
+                                       backend is not in the accepted
+                                       set
+    hint.backend-disabled              the backend is disabled on
+                                       this host
+                                       (MYSBX_ENABLED_BACKENDS)
+    hint.backend-cannot-start          the backend binary or its
+                                       prerequisites failed to start
+    hint.mount-invalid                 a configured or flagged mount
+                                       violates the boundary rules
+    hint.home-exposed                  a mount or repo path would
+                                       expose the host home directory
+    hint.policy-file-writable          a writable bind would expose
+                                       a trusted policy file
+    hint.network-not-enforced          the selected network profile
+                                       is not enforced on this backend
+    hint.allowlist-needs-proxy-only    the allowlist keys ride the
+                                       egress broker, which needs
+                                       network = "proxy-only"
+    hint.allowlist-not-enforced        the backend cannot enforce the
+                                       configured allowlist keys
+    hint.allowlist-needs-broker        the broker lane needs a pinned
+                                       broker (MYSBX_EGRESS_BROKER)
+    hint.host-services-need-broker     host-service rows ride the
+                                       per-run broker under
+                                       network = "proxy-only"
+    hint.egress-channel-missing        network = "proxy-only"/"public"
+                                       needs the egress channel pins
+                                       this build lacks
+    hint.credential-shaped-env         a credential-shaped [env]/[nix]
+                                       name under
+                                       network = "proxy-only"
+    hint.must-use-session              the configuration demands a
+                                       session clone
+                                       (must-use-session = true)
+    hint.profile-gate                  the configuration demands a
+                                       profile launcher this
+                                       invocation is not
+    hint.state-dirs-invalid            the state-dirs entries cannot
+                                       be laid out
+    hint.multiplexer-unavailable       the selected multiplexer has
+                                       no pinned entry in this build
+    hint.multiplexer-backend-refused   the selected multiplexer is
+                                       refused on this backend
+    hint.display-unavailable           display = "waypipe" has no
+                                       waypipe pinned in this build
+    hint.display-backend-refused       display = "waypipe" is
+                                       refused on this backend
+    hint.agent-unknown                the selected agent kind is not
+                                       in the pinned registry
+    hint.runtime-root-exposed          a bind would expose the
+                                       detached-run registry
+                                       ($XDG_RUNTIME_DIR/mysbx)
+    hint.xdg-runtime-dir-unset         $XDG_RUNTIME_DIR is not set —
+                                       the detached-run registry
+                                       needs it
+    hint.repo-unusable                 the repository path cannot be
+                                       resolved or is refused
+    hint.session-invalid               the session clone cannot be
+                                       created, read or used
+    hint.detach-refused                the detached form is refused
+                                       here (backend or marker)
+    hint.git-trust-invalid             the git metadata a .git file
+                                       points at is not approved
+    hint.nested-virt-upgrade           the sidecar re-enables
+                                       nested-virt the user layer
+                                       denied
+    hint.env-override                  the sidecar overrides an
+                                       [env]/[nix] key the user
+                                       config set
+    hint.network-upgrade               the sidecar widens the network
+                                       the user layer narrowed
+    hint.host-service-conflict         two layers spell one
+                                       host-service name with
+                                       different ports
+    hint.infrastructure               an uncategorized
+                                       infrastructure error — read
+                                       the message

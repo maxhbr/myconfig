@@ -30,6 +30,31 @@
 let
   cfg = config.myconfig.ai.dev.mysbx;
 
+  # The curated D37 hygiene templates (the idea file's clampdown
+  # study): named so the generator can tell the DEFAULT from an
+  # EXPLICIT user value — on a VM backend only the defaults are
+  # suppressed (PR-119 finding 5), never what the host spelled out
+  # itself.
+  maskedDefault = [
+    ".env"
+    ".env.local"
+    ".npmrc"
+    ".netrc"
+    ".pgpass"
+    ".pypirc"
+    ".aws/"
+    ".kube/"
+    ".cargo/credentials.toml"
+    ".docker/config.json"
+  ];
+  protectedDefault = [
+    ".git/config"
+    ".git/hooks"
+    ".gitmodules"
+    ".mcp.json"
+    ".devcontainer"
+  ];
+
   # Nix has no `builtins.toToml` (only `builtins.fromTOML`), so the
   # nixpkgs TOML generator is the equivalent: it renders `[[mounts]]`
   # arrays of tables and an `[env]` table, which is exactly the subset
@@ -321,7 +346,11 @@ let
     {
       inherit (m) path mode;
     }
-    // lib.optionalAttrs (m.dest != null) { inherit (m) dest; };
+    // lib.optionalAttrs (m.dest != null) { inherit (m) dest; }
+    # The D37 per-row subtree vetoes: rendered only when declared —
+    # `[]` and the absent key are the same decision, and the
+    # generated layer stays minimal.
+    // lib.optionalAttrs (m.denyPaths != [ ]) { "deny-paths" = m.denyPaths; };
 
   # --- multiplexer integration (./docs/design/config.md D17) -----------
   #
@@ -540,6 +569,27 @@ let
   // lib.optionalAttrs (cfg.config.mustUseSession != null) {
     "must-use-session" = cfg.config.mustUseSession;
   }
+  # The D37 writable-grant hygiene sets: rendered in declaration
+  # order (option default order for a host that adds nothing), the
+  # user layer's baseline a sidecar may only extend. The curated
+  # DEFAULTS travel with the `hygiene-default` provenance marker
+  # (PR-119 round-2 D): the crate cannot tell a curated template
+  # from an explicit value by comparing lists, so the generator
+  # states which one it wrote — and a VM backend chosen by FLAG or
+  # by a SIDECAR on a bubblewrap host then skips the seed instead
+  # of refusing the run over keys the host machinery owns (the
+  # round-1 suppression keyed on the HOST-wide backend could not
+  # see those). An EXPLICIT value renders WITHOUT the marker and
+  # still meets the run-side refusal — the honest answer.
+  // {
+    masked = cfg.config.masked;
+    protected = cfg.config.protected;
+  }
+  //
+    lib.optionalAttrs (cfg.config.masked == maskedDefault && cfg.config.protected == protectedDefault)
+      {
+        "hygiene-default" = true;
+      }
   // lib.optionalAttrs (cfg.config.memory != null) { inherit (cfg.config) memory; }
   // lib.optionalAttrs (cfg.config.scratchSize != null) { "scratch-size" = cfg.config.scratchSize; }
   // lib.optionalAttrs (cfg.config.cpus != null) { inherit (cfg.config) cpus; }
@@ -2206,6 +2256,64 @@ in
               sidecar wins on conflict, like `backend`.
             '';
           };
+          masked = mkOption {
+            # The eval-time mirror of the CLI's workspace-path
+            # validator (mysbx-rs/src/config.rs `workspace_paths`):
+            # the state-dirs spellings, with a single trailing `/`
+            # allowed as the directory convention of the default
+            # template.
+            type = types.listOf (
+              types.addCheck types.str (
+                p:
+                p != ""
+                && !lib.hasPrefix "/" p
+                && !lib.hasPrefix "~" p
+                && lib.all (c: c != "" && c != "." && c != "..") (lib.splitString "/" (lib.removeSuffix "/" p))
+              )
+            );
+            default = maskedDefault;
+            description = ''
+              Writable-grant hygiene, the masked set
+              (./docs/design/config.md D37): workspace-relative paths
+              bound to `/dev/null` or an empty ro dir AT LAUNCH,
+              whether or not the path exists — the payload can
+              neither read a pre-existing secret nor create one where
+              the mask sits. A trailing `/` spells a directory. The
+              user layer is the baseline: a repo sidecar may only
+              ADD entries. The bind-mount backends enforce the set;
+              the virtiofs VM backends (krun, microvm-qemu,
+              microvm-ch) refuse a run that declares any.
+
+              The curated default (from the idea file's clampdown
+              study) deliberately EXCLUDES `.envrc` — a masked
+              `.envrc` breaks direnv inside the sandbox, and the
+              deny-scan report names it as a warning instead (D37's
+              resolved open question).
+            '';
+          };
+          protected = mkOption {
+            # Same spelling rules as `masked`.
+            type = types.listOf (
+              types.addCheck types.str (
+                p:
+                p != ""
+                && !lib.hasPrefix "/" p
+                && !lib.hasPrefix "~" p
+                && lib.all (c: c != "" && c != "." && c != "..") (lib.splitString "/" (lib.removeSuffix "/" p))
+              )
+            );
+            default = protectedDefault;
+            description = ''
+              Writable-grant hygiene, the protected set
+              (./docs/design/config.md D37): workspace-relative paths
+              bound read-only when they exist at launch,
+              empty-materialized when they do not — the payload meets
+              the file ro (or not at all), so mid-session tampering
+              is impossible either way. A path in both sets is
+              MASKED (mask wins). Concatenates with the sidecar's
+              entries like `masked` does.
+            '';
+          };
           multiplexer = mkOption {
             type = types.enum [
               "tmux"
@@ -2318,6 +2426,20 @@ in
                     # sandbox, where neither `~/` nor "relative to the
                     # config file" means anything (D8).
                     description = "Absolute in-sandbox destination; `null` means the same path.";
+                  };
+                  denyPaths = mkOption {
+                    type = types.listOf (types.addCheck types.str (p: p != ""));
+                    default = [ ];
+                    description = ''
+                      Host subpaths inside this row's mount, bound to
+                      `/dev/null` AFTER the mount itself (./docs/design/
+                      config.md D37) — the missing expression between
+                      "mount everything" and "refuse the mount". Entries
+                      take the same D8 forms as `path` and must sit INSIDE
+                      this row's `path` (the merge refuses anything else,
+                      exit 70 at run time). Bind-mount backends only:
+                      a VM backend refuses a row that declares any.
+                    '';
                   };
                 };
               }
