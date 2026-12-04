@@ -129,8 +129,8 @@
 //!    binds the socket dir rw at itself). Both sockets cross nono's
 //!    Landlock axes: the FILESYSTEM side is the home grant plus the
 //!    socket-dir rw bind, the UNIX-SOCKET side gets two
-//!    `--allow-unix-socket-dir-bind` grants (nono 0.74.0 — direct
-//!    child sockets only). Audit result (0.74.0 source + live probe
+//!    `--allow-unix-socket-dir-bind` grants (direct
+//!    child sockets only). Audit result (source + live probe
 //!    under the real profile + mediation): the TCP-only/block-all
 //!    static baselines' socket traps allow AF_UNIX socket() and
 //!    socketpair() ([`sandbox/linux.rs`] filter tables), the
@@ -389,7 +389,7 @@ pub fn nono_run_argv(
     // `<socket_dir>/waypipe.sock` — a direct child of the per-run
     // socket dir, bound rw at ITSELF by the layout. Both are
     // `--allow-unix-socket-dir-bind` grants: connect AND bind on
-    // direct-child sockets only (nono 0.74.0; audited live under the
+    // direct-child sockets only (audited live under the
     // real profile — see the module docs, section 8). The filesystem
     // side: the home grant above, the socket dir's ro bind below;
     // neither layer widens anything — every granted path lies inside
@@ -416,7 +416,7 @@ pub fn nono_run_argv(
     // server inside could not create nor connect its own socket,
     // and the first live f13 run (herdr) died with `bind ... (no
     // matching unix_socket capability)` on its API socket. The
-    // flag is nono 0.74.0's `--allow-unix-socket-dir-bind`:
+    // flag is nono's `--allow-unix-socket-dir-bind`:
     // connect + bind on any DIRECT-CHILD socket of the directory,
     // verified live (a payload making a static bind(2)/connect(2)
     // probe succeeds with the grant and fails both without it).
@@ -452,7 +452,7 @@ pub fn nono_run_argv(
     // tracked alongside the mode (bd myconfig-2pv): a single-file
     // source grants `--allow-file`/`--read-file` — a directory grant
     // on a file path is refused by nono (`path ... is not a
-    // directory`, verified against 0.74.0); the LAST bind at a dest
+    // directory`, verified against the pinned source); the LAST bind at a dest
     // decides the kind, exactly like the mode.
     let mut dests: Vec<(String, Mode, bool)> = Vec::new();
     for m in &cfg.mounts {
@@ -589,7 +589,7 @@ pub fn nono_run_argv(
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Error {
     /// `listen-ports` is configured but neither `allow-domains` nor
-    /// `connect-ports`: with only listen ports nono 0.74.0 reports
+    /// `connect-ports`: with only listen ports nono reports
     /// "outbound allowed" — the listen grant restricts nothing
     /// (bd myconfig-a14, backends.md D1 "an allowlist must restrict
     /// outbound traffic"). Accepted-and-ignored is not an option, so
@@ -618,6 +618,24 @@ pub enum Error {
     /// and this builder both refuse it — the tier maps its own
     /// grant model over the netns and cannot express the deny set.
     PublicRefused,
+}
+
+impl Error {
+    /// The hint ID of one nono grant-builder refusal (PR-119 finding
+    /// 11): the same rule as the bwrap/podman/krun twins — every
+    /// variant maps to the registry row the pipeline's upstream
+    /// gate prints for the same refusal, so the defense-in-depth
+    /// print and the gate can never disagree on the ID.
+    pub fn hint(&self) -> &'static str {
+        match self {
+            Error::ListenPortsOnly | Error::DomainUrlForm { .. } => {
+                crate::hints::ALLOWLIST_NOT_ENFORCED
+            }
+            Error::AllowlistUnderDeniedNetwork => crate::hints::ALLOWLIST_NEEDS_PROXY_ONLY,
+            Error::EgressChannelMissing => crate::hints::EGRESS_CHANNEL_MISSING,
+            Error::PublicRefused => crate::hints::NETWORK_NOT_ENFORCED,
+        }
+    }
 }
 
 impl fmt::Display for Error {

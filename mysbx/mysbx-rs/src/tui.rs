@@ -897,6 +897,7 @@ pub(crate) fn run(flags: Flags, repo: &repo::Repo, mode: RunMode) -> i32 {
             eprintln!("mysbx: the picker needs a terminal on stdin and stdout");
             eprintln!("  use the bare `mysbx` form — it dispatches straight into the sandbox");
         }
+        crate::hints::print(crate::hints::INFRASTRUCTURE);
         return EXIT_INFRASTRUCTURE;
     }
     loop {
@@ -916,8 +917,8 @@ pub(crate) fn run(flags: Flags, repo: &repo::Repo, mode: RunMode) -> i32 {
         let (merged, nv) = match load_merged(repo, once) {
             Ok(m) => m,
             Err(e) => {
-                eprintln!("mysbx: {e}");
-                return EXIT_INFRASTRUCTURE;
+                let hint = crate::hint_for_merge_error(&e);
+                return crate::hints::refuse(e, hint);
             }
         };
         let picker = seed(
@@ -988,7 +989,10 @@ pub(crate) fn run(flags: Flags, repo: &repo::Repo, mode: RunMode) -> i32 {
             Ok(None) => 0,
             // The terminal itself is broken — an infrastructure
             // refusal (`70`), never the abort's `0`.
-            Err(()) => EXIT_INFRASTRUCTURE,
+            Err(()) => {
+                crate::hints::print(crate::hints::INFRASTRUCTURE);
+                EXIT_INFRASTRUCTURE
+            }
         };
     }
 }
@@ -1005,7 +1009,13 @@ pub(crate) fn run(flags: Flags, repo: &repo::Repo, mode: RunMode) -> i32 {
 fn confirm_not_inited(msg: &str) -> Result<(), i32> {
     println!("mysbx: {msg}");
     println!("  Enter runs `mysbx init`, any other key aborts");
-    let guard = RawMode::enter().ok_or(EXIT_INFRASTRUCTURE)?;
+    let guard = match RawMode::enter() {
+        Some(g) => g,
+        None => {
+            crate::hints::print(crate::hints::INFRASTRUCTURE);
+            return Err(EXIT_INFRASTRUCTURE);
+        }
+    };
     // ONE reader for the prompt — but its queue DIES with it at
     // the return, and that is DELIBERATE: bytes already read off
     // fd 0 (a key-repeat Enter, a burst behind the aborting key)
@@ -1056,14 +1066,13 @@ fn confirm_not_inited(msg: &str) -> Result<(), i32> {
 /// the repo-root containment check is skipped for the same reason
 /// a real once run skips it — no repo root is derivable from the
 /// temp sidecar a run carries.
-fn load_merged(repo: &repo::Repo, once: bool) -> Result<(Merged, NestedVirtSeed), String> {
+fn load_merged(repo: &repo::Repo, once: bool) -> Result<(Merged, NestedVirtSeed), merge::Error> {
     let home = std::env::var_os("HOME")
         .map(PathBuf::from)
         .unwrap_or_default();
     let xdg = std::env::var("XDG_CONFIG_HOME").ok();
     if !once {
-        let layers =
-            merge::load_layers(&home, xdg.as_deref(), &repo.sidecar).map_err(|e| e.to_string())?;
+        let layers = merge::load_layers(&home, xdg.as_deref(), &repo.sidecar)?;
         // T11: the tri-state seed from the folded chains — the
         // user chain's fold first, the sidecar layer's own value
         // over it, exactly the two inputs the merge resolves from
@@ -1080,12 +1089,10 @@ fn load_merged(repo: &repo::Repo, once: bool) -> Result<(Merged, NestedVirtSeed)
             &layers.sidecar.1,
             &home,
         )
-        .map(|m| (m, nv))
-        .map_err(|e| e.to_string());
+        .map(|m| (m, nv));
     }
     let user_path = merge::user_config_path(&home, xdg.as_deref());
-    let user =
-        merge::load_layer_chain(&user_path, "user", &home, None).map_err(|e| e.to_string())?;
+    let user = merge::load_layer_chain(&user_path, "user", &home, None)?;
     // Once-mode (T8/D22): the user chain ALONE — the host sidecar's
     // tri-state must not seed a row whose Enter run will not read
     // it, the same isolation `load_merged`'s merge half keeps.
@@ -1101,7 +1108,6 @@ fn load_merged(repo: &repo::Repo, once: bool) -> Result<(Merged, NestedVirtSeed)
         &home,
     )
     .map(|m| (m, nv))
-    .map_err(|e| e.to_string())
 }
 
 /// One decoded key of the loop — the subset the picker binds,

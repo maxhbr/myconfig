@@ -5,7 +5,8 @@ SPDX-License-Identifier: MIT
 
 # Related work: other sandboxing tools for AI coding agents
 
-Pointers, not evaluations. Landscape and activity data checked 2026-12-03
+Status: **pointers, not evaluations**. Landscape and activity data
+checked 2026-12-03
 via GitHub search and API (`sandbox AI coding agent`, `bubblewrap agent`,
 `landlock sandbox agent`, `microsandbox`, …). Star counts are a snapshot,
 not a ranking; treat sub-100 numbers as "exists, small".

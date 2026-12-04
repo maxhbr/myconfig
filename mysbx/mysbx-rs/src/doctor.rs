@@ -1993,40 +1993,57 @@ fn dtach_check() -> Check {
 /// An unreadable path (a container host, a stripped procfs) is
 /// skipped, never guessed.
 fn sysctl_checks() -> Vec<Check> {
-    /// (path, what, safe, why)
-    const TABLE: &[(&str, &str, &str, &str)] = &[
+    sysctl_checks_at(false)
+}
+
+/// [`sysctl_checks`] with the podman-gvisor arm (D35, AC5): the
+/// payload runs on the host kernel there too, but under Sentry's
+/// own mediation — the rows stay reported, INFORMATIONAL: an
+/// out-of-range value is an OK line carrying the note, never a
+/// counted WARN (the gate's refusal weight is the host-kernel
+/// backends' alone).
+fn sysctl_checks_informational() -> Vec<Check> {
+    sysctl_checks_at(true)
+}
+
+fn sysctl_checks_at(informational: bool) -> Vec<Check> {
+    /// (path, what, safe_threshold, why) — the threshold is the i64
+    /// the value is PARSED against, so the row carries one fact the
+    /// check tests directly instead of a prose `">= 2"` a magic-string
+    /// match re-derived (bd myconfig-97ue).
+    const TABLE: &[(&str, &str, i64, &str)] = &[
         (
             "/proc/sys/kernel/kptr_restrict",
             "kptr_restrict",
-            ">= 1",
+            1,
             "0 leaks kernel pointers (addresses of kernel objects) to \
              unprivileged users — a sandbox escape helper",
         ),
         (
             "/proc/sys/kernel/dmesg_restrict",
             "dmesg_restrict",
-            ">= 1",
+            1,
             "0 lets unprivileged users read the kernel ring buffer — \
              kernel addresses and host secrets leak into the sandbox",
         ),
         (
             "/proc/sys/kernel/perf_event_paranoid",
             "perf_event_paranoid",
-            ">= 2",
+            2,
             "< 2 lets unprivileged users profile the kernel and other \
              processes — a side-channel into host memory",
         ),
         (
             "/proc/sys/kernel/unprivileged_bpf_disabled",
             "unprivileged_bpf_disabled",
-            ">= 1",
+            1,
             "0 lets unprivileged users load BPF programs — a wide \
              kernel-attack surface the sandbox cannot fence",
         ),
         (
             "/proc/sys/kernel/yama/ptrace_scope",
             "yama.ptrace_scope",
-            ">= 1",
+            1,
             "0 lets unprivileged users ptrace any same-uid process — \
              a sandbox payload could trace the host-side mysbx",
         ),
@@ -2040,14 +2057,24 @@ fn sysctl_checks() -> Vec<Check> {
             None => out.push(Check::skip(&format!("sysctl {what}"), &["/proc/sys"])),
             Some(v) => {
                 let n: i64 = v.parse().unwrap_or(-1);
-                let ok = match *what {
-                    "perf_event_paranoid" => n >= 2,
-                    _ => n >= 1,
-                };
+                let ok = n >= *safe;
+                // The printed threshold keeps its prose shape (`>= 2`)
+                // — the display of the row's own i64, so the text and
+                // the test cannot disagree.
+                let safe = format!(">= {safe}");
                 if ok {
                     out.push(Check::ok(
                         &format!("sysctl {what}"),
                         format!("{v} (safe: {safe})"),
+                    ));
+                } else if informational {
+                    out.push(Check::ok(
+                        &format!("sysctl {what}"),
+                        format!(
+                            "{what} = {v} — safe is {safe}: {why} \
+                             (informational on podman-gvisor: the payload runs \
+                             under Sentry's own kernel surface)",
+                        ),
                     ));
                 } else {
                     out.push(Check::warn(
@@ -2310,6 +2337,7 @@ pub fn run(args: &[String]) -> i32 {
         Ok(x) => x,
         Err(e) => {
             eprintln!("mysbx doctor: {e}");
+            crate::hints::print(crate::hints::CONFIG_BROKEN);
             return crate::EXIT_INFRASTRUCTURE;
         }
     };
@@ -2423,6 +2451,13 @@ pub fn run(args: &[String]) -> i32 {
             "krun" => krun_checks(&mut checks),
             "microvm-qemu" => microvm_qemu_checks(&mut checks),
             "microvm-ch" => microvm_ch_checks(&mut checks),
+            "podman-gvisor" => {
+                podman_checks(&mut checks, backend, &merged, &forwarded);
+                // The sysctl gate's informational arm (D35, AC5):
+                // reported under Sentry's own mediation, never a
+                // counted WARN.
+                checks.extend(sysctl_checks_informational());
+            }
             _ => podman_checks(&mut checks, backend, &merged, &forwarded),
         }
         sections.push(Section {

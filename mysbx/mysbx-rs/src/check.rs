@@ -53,6 +53,20 @@ use std::path::Path;
 /// usage.txt pairing rule, cli.md D5).
 const USAGE_CHECK: &str = "usage: mysbx check";
 
+/// The rendered value of an effective list (bd myconfig-97ue): the
+/// comma-joined entries, or `(none)` when the list is empty — the
+/// one spelling every `key: <list>` row of the printout uses, so an
+/// empty set reads the same everywhere. Lists whose entries render
+/// element-wise (ports, host-service rows) map to `String` first and
+/// reuse the same helper.
+fn none_or(list: &[String]) -> String {
+    if list.is_empty() {
+        "(none)".to_string()
+    } else {
+        list.join(", ")
+    }
+}
+
 /// One finding of the invariant analysis — a `violation:` line, or
 /// the trailing `ok` line when the analysis is clean.
 ///
@@ -93,9 +107,7 @@ pub fn run(args: &[String], dry_run: bool) -> i32 {
     let repo = match repo::resolve_cwd() {
         Ok(r) => r,
         Err(e) => {
-            eprintln!("mysbx: {e}");
-            crate::hints::print(crate::hints::REPO_UNUSABLE);
-            return crate::EXIT_INFRASTRUCTURE;
+            return crate::hints::refuse(e, crate::hints::REPO_UNUSABLE);
         }
     };
     let home = std::env::var_os("HOME").unwrap_or_default();
@@ -103,9 +115,7 @@ pub fn run(args: &[String], dry_run: bool) -> i32 {
     let layers = match merge::load_layers(Path::new(&home), xdg.as_deref(), &repo.sidecar) {
         Ok(l) => l,
         Err(e) => {
-            eprintln!("mysbx: {e}");
-            crate::hints::print(crate::hints::CONFIG_BROKEN);
-            return crate::EXIT_INFRASTRUCTURE;
+            return crate::hints::refuse(e, crate::hints::CONFIG_BROKEN);
         }
     };
     let merged = match merge::merge(
@@ -117,9 +127,8 @@ pub fn run(args: &[String], dry_run: bool) -> i32 {
     ) {
         Ok(m) => m,
         Err(e) => {
-            eprintln!("mysbx: {e}");
-            crate::hints::print(crate::hints::CONFIG_BROKEN);
-            return crate::EXIT_INFRASTRUCTURE;
+            let hint = crate::hint_for_merge_error(&e);
+            return crate::hints::refuse(e, hint);
         }
     };
 
@@ -257,106 +266,55 @@ fn analyze(repo: &repo::Repo, merged: &Merged, user_file: &Path, sidecar_file: &
             p(format!("  {}", g.display()));
         }
     }
-    p(format!(
-        "state-dirs: {}",
-        if merged.state_dirs.is_empty() {
-            "(none)".to_string()
-        } else {
-            merged.state_dirs.join(", ")
-        }
-    ));
-    p(format!(
-        "forward-env: {}",
-        if merged.forward_env.is_empty() {
-            "(none)".to_string()
-        } else {
-            merged.forward_env.join(", ")
-        }
-    ));
-    p(format!(
-        "allow-domains: {}",
-        if merged.allow_domains.is_empty() {
-            "(none)".to_string()
-        } else {
-            merged.allow_domains.join(", ")
-        }
-    ));
+    p(format!("state-dirs: {}", none_or(&merged.state_dirs)));
+    p(format!("forward-env: {}", none_or(&merged.forward_env)));
+    p(format!("allow-domains: {}", none_or(&merged.allow_domains)));
     p(format!(
         "connect-ports: {}",
-        if merged.connect_ports.is_empty() {
-            "(none)".to_string()
-        } else {
-            merged
+        none_or(
+            &merged
                 .connect_ports
                 .iter()
                 .map(|p| p.to_string())
                 .collect::<Vec<_>>()
-                .join(", ")
-        }
+        )
     ));
     p(format!(
         "listen-ports: {}",
-        if merged.listen_ports.is_empty() {
-            "(none)".to_string()
-        } else {
-            merged
+        none_or(
+            &merged
                 .listen_ports
                 .iter()
                 .map(|p| p.to_string())
                 .collect::<Vec<_>>()
-                .join(", ")
-        }
+        )
     ));
     p(format!(
         "host-services: {}",
-        if merged.host_services.is_empty() {
-            "(none)".to_string()
-        } else {
-            merged
+        none_or(
+            &merged
                 .host_services
                 .iter()
                 .map(|r| format!("{}={}", r.name, r.port))
                 .collect::<Vec<_>>()
-                .join(", ")
-        }
+        )
     ));
     // The D37 hygiene keys (PR-119 finding 7): `check` must state
     // the merged masked/protected sets and the per-row deny-paths
     // like every other effective list — they are part of what a run
     // enforces, and the operator auditing a config needs them in
     // the printout, not only in `--verbose` run reports. The
-    // mask-wins-over-protect filter is the report's own PATH-based
-    // one (a protect at or below a mask is covered by the mask).
-    p(format!(
-        "masked: {}",
-        if merged.masked.is_empty() {
-            "(none)".to_string()
-        } else {
-            merged.masked.join(", ")
-        }
-    ));
-    let masked_paths: Vec<std::path::PathBuf> = merged
-        .masked
-        .iter()
-        .map(|e| std::path::PathBuf::from(e.trim_end_matches('/')))
-        .collect();
-    let protected_only: Vec<&str> = merged
+    // mask-wins-over-protect filter is the merged set's own PATH-based
+    // one (`Merged::masked_covers`, shared with the argv and the
+    // report — a protect at or below a mask is covered by the mask).
+    p(format!("masked: {}", none_or(&merged.masked)));
+    let protected_only: Vec<String> = merged
         .protected
         .iter()
-        .map(String::as_str)
-        .filter(|e| {
-            let p = std::path::Path::new(e.trim_end_matches('/'));
-            !masked_paths.iter().any(|m| p.starts_with(m))
-        })
+        .filter(|e| !merged.masked_covers(e))
+        .cloned()
         .collect();
-    p(format!(
-        "protected: {}",
-        if protected_only.is_empty() {
-            "(none)".to_string()
-        } else {
-            protected_only.join(", ")
-        }
-    ));
+    p(format!("protected: {}", none_or(&protected_only)));
     let deny_rows: Vec<&crate::config::Mount> = merged
         .mounts
         .iter()
@@ -381,14 +339,7 @@ fn analyze(repo: &repo::Repo, merged: &Merged, user_file: &Path, sidecar_file: &
     // allowlist/host-services keys must agree. The run pipeline
     // refuses these (lib.rs step 4b); `check` states them without
     // a run.
-    let allowlist_keys: Vec<&str> = [
-        (!merged.allow_domains.is_empty()).then_some("allow-domains"),
-        (!merged.connect_ports.is_empty()).then_some("connect-ports"),
-        (!merged.listen_ports.is_empty()).then_some("listen-ports"),
-    ]
-    .into_iter()
-    .flatten()
-    .collect();
+    let allowlist_keys = merged.allowlist_keys();
     if !allowlist_keys.is_empty() && merged.network.is_none() {
         violations.push(Finding {
             rule: "docs/design/config.md D21",

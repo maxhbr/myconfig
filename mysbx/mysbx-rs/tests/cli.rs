@@ -8624,6 +8624,10 @@ fn merge_refuses_a_dirty_host_tree_and_a_detached_head() {
     let (code, _, stderr) = run_binary(&inv);
     assert_eq!(code, 70, "stderr: {stderr}");
     assert!(stderr.contains("dirty"), "{stderr}");
+    assert!(
+        stderr.contains("hint: hint.session-merge-refused"),
+        "the dirty-tree refusal carries its ID (bd myconfig-4g4s): {stderr}"
+    );
     // Nothing was fetched either: the refusal ran first.
     let ferry = Command::new("git")
         .arg("-C")
@@ -8643,6 +8647,10 @@ fn merge_refuses_a_dirty_host_tree_and_a_detached_head() {
     let (code, _, stderr) = run_binary(&inv);
     assert_eq!(code, 70, "stderr: {stderr}");
     assert!(stderr.contains("detached HEAD"), "{stderr}");
+    assert!(
+        stderr.contains("hint: hint.session-merge-refused"),
+        "the detached-HEAD refusal carries the same class ID: {stderr}"
+    );
 }
 
 #[test]
@@ -9178,6 +9186,10 @@ fn session_destroy_refuses_unmerged_work_then_succeeds_after_merge() {
     assert!(stderr.contains("refusing to destroy"), "{stderr}");
     assert!(stderr.contains("agent/mysbx/fix-1"), "{stderr}");
     assert!(stderr.contains("mysbx session merge fix-1"), "{stderr}");
+    assert!(
+        stderr.contains("hint: hint.session-work-unmerged"),
+        "the unmerged-work refusal carries its ID (bd myconfig-4g4s): {stderr}"
+    );
     assert!(fix.join(".git").is_dir(), "nothing was removed");
     // The merge hands the work over; then the destroy succeeds.
     let mut inv_merge = inv.clone();
@@ -9291,6 +9303,10 @@ fn session_destroy_refuses_unknown_sessions_and_usage_errors() {
     let (code, _, stderr) = run_binary_with(&inv, &["session", "destroy", "fix-1"]);
     assert_eq!(code, 70, "stderr: {stderr}");
     assert!(stderr.contains("unknown session: fix-1"), "{stderr}");
+    assert!(
+        stderr.contains("hint: hint.session-invalid"),
+        "the unknown-session refusal carries its ID (bd myconfig-4g4s): {stderr}"
+    );
     for args in [
         vec!["session", "destroy"],
         vec!["session", "destroy", "a/b"],
@@ -9788,6 +9804,10 @@ fn worktree_diff_refuses_unknown_debris_and_detached() {
     let (code, _, stderr) = run_binary_with(&inv, &["worktree", "diff", "no-such"]);
     assert_eq!(code, 70, "stderr: {stderr}");
     assert!(stderr.contains("unknown worktree"), "{stderr}");
+    assert!(
+        stderr.contains("hint: hint.worktree-invalid"),
+        "the unknown-worktree refusal carries its ID (bd myconfig-4g4s): {stderr}"
+    );
     // Debris: an entry without a .git pointer.
     let worktrees = inv.cwd.parent().unwrap().join(format!(
         "{}__worktrees",
@@ -9797,6 +9817,10 @@ fn worktree_diff_refuses_unknown_debris_and_detached() {
     let (code, _, stderr) = run_binary_with(&inv, &["worktree", "diff", "broken"]);
     assert_eq!(code, 70, "stderr: {stderr}");
     assert!(stderr.contains("debris"), "{stderr}");
+    assert!(
+        stderr.contains("hint: hint.worktree-invalid"),
+        "the debris refusal carries the same class ID: {stderr}"
+    );
 }
 
 #[test]
@@ -13330,6 +13354,11 @@ fn diagnose_egress_renders_the_teaching_guidance_of_a_denial() {
     // operator's edit surfaces and the verb. A deny without the
     // marker (an older broker's line) renders no guidance rather
     // than a fabricated one.
+    //
+    // bd myconfig-urlf: the guidance is PER DENIAL, not one line per
+    // run — the hint names its own target, so a multi-denial run
+    // shows every refused target's teaching line, not just the
+    // first (the second no longer hides behind `--verbose`).
     let (inv, _repo, sidecar) = fixture("diagnose-egress-guidance", &[]);
     let dir = sidecar.join("egress").join("4242");
     std::fs::create_dir_all(&dir).unwrap();
@@ -13340,26 +13369,91 @@ fn diagnose_egress_renders_the_teaching_guidance_of_a_denial() {
             "\n",
             r#"{"ts":11,"pid":4242,"event":"deny","why":"pid 9 uid 0 -> example.com:443: host example.com is not in the allowed domains; mysbx: egress denied: example.com:443 is not in the broker's CONNECT lane. The operator allows a target with the `allow-domains`/`connect-ports` or `[[host-services]]` keys of the sidecar config.toml (`mysbx edit`), and `mysbx diagnose egress` reads past decisions back."}"#,
             "\n",
+            r#"{"ts":12,"pid":4242,"event":"deny","why":"pid 9 uid 0 -> other.example:443: port 8443 is not in the allowed connect-ports; mysbx: egress denied: other.example:443 is not in the broker's CONNECT lane. The operator allows a target with the `allow-domains`/`connect-ports` or `[[host-services]]` keys of the sidecar config.toml (`mysbx edit`), and `mysbx diagnose egress` reads past decisions back."}"#,
+            "\n",
             // An older broker's deny: no marker, no guidance line.
-            r#"{"ts":12,"pid":4242,"event":"deny","why":"pid 10 uid 0 -> old.example:443: host not in the allowed domains"}"#,
+            r#"{"ts":13,"pid":4242,"event":"deny","why":"pid 10 uid 0 -> old.example:443: host not in the allowed domains"}"#,
             "\n",
         ),
     )
     .unwrap();
     let (code, stdout, stderr) = run_command(spawn_with_args(&inv, &["diagnose", "egress"]));
     assert_eq!(code, 0, "stderr: {stderr}");
-    assert!(stdout.contains("2 denials"), "{stdout}");
-    assert!(
-        stdout.contains("guidance:"),
-        "the report renders the teaching line: {stdout}"
+    assert!(stdout.contains("3 denials"), "{stdout}");
+    let guidance_count = stdout.matches("guidance:").count();
+    assert_eq!(
+        guidance_count, 2,
+        "one guidance line per denial with a marker, none for the older broker's: {stdout}"
     );
     assert!(
         stdout.contains("mysbx: egress denied: example.com:443"),
-        "the guidance is the recorded hint, verbatim: {stdout}"
+        "the first target's guidance is the recorded hint, verbatim: {stdout}"
     );
+    assert!(
+        stdout.contains("mysbx: egress denied: other.example:443"),
+        "the SECOND target's guidance renders too, not only under --verbose: {stdout}"
+    );
+    assert!(!stdout.contains("old.example"), "{stdout}");
     assert!(
         stdout.contains("`allow-domains`/`connect-ports`"),
         "the guidance names the edit surfaces: {stdout}"
+    );
+}
+
+#[test]
+fn diagnose_egress_renders_a_payload_crafted_hint_without_terminal_controls() {
+    // bd myconfig-70zp: the guidance line carries the payload's own
+    // CONNECT target inside the recorded hint — a hostile target
+    // smuggles CSI/OSC bytes into the hostname, the reader unquotes
+    // them back, and the report must render them inert (one visible
+    // U+FFFD per sequence) instead of letting them color, retitle
+    // or hide text in the operator's terminal.
+    let (inv, _repo, sidecar) = fixture("diagnose-egress-sanitize", &[]);
+    let dir = sidecar.join("egress").join("4242");
+    std::fs::create_dir_all(&dir).unwrap();
+    // The broker's own writer escapes control bytes into `\u001b`-style
+    // JSON escapes (the ESC, the OSC's BEL); `parse_line` unquotes them
+    // back into the `why`, which is how the untrusted bytes reach the
+    // report's println. The `[8m`/`]0;` payload rides them verbatim.
+    let hostile = r"git\u001b[8m\u001b]0;pwned\u0007hub.example";
+    let why = format!(
+        "pid 9 uid 0 -> {h}:443: host {h} is not in the allowed domains; \
+         mysbx: egress denied: {h}:443 is not in the broker's CONNECT lane. \
+         The operator allows a target with the `allow-domains`/`connect-ports` or \
+         `[[host-services]]` keys of the sidecar config.toml (`mysbx edit`), and \
+         `mysbx diagnose egress` reads past decisions back.",
+        h = hostile
+    );
+    std::fs::write(
+        dir.join("decisions.jsonl"),
+        format!("{{\"ts\":11,\"pid\":4242,\"event\":\"deny\",\"why\":\"{why}\"}}\n"),
+    )
+    .unwrap();
+    let (code, stdout, stderr) = run_command(spawn_with_args(&inv, &["diagnose", "egress"]));
+    assert_eq!(code, 0, "stderr: {stderr}");
+    let guidance = stdout
+        .lines()
+        .find(|l| l.contains("guidance:"))
+        .unwrap_or_else(|| panic!("the guidance line prints: {stdout}"));
+    assert!(
+        !guidance.contains('\u{1b}'),
+        "no ESC reaches the terminal: {guidance:?}"
+    );
+    assert!(
+        !guidance.contains('\u{7}'),
+        "no BEL reaches the terminal: {guidance:?}"
+    );
+    assert!(
+        guidance.contains('\u{fffd}'),
+        "the hostile target stays visible: {guidance:?}"
+    );
+    // `--verbose`'s trailing deny line is sanitized the same way.
+    let (code, verbose, stderr) =
+        run_command(spawn_with_args(&inv, &["diagnose", "egress", "--verbose"]));
+    assert_eq!(code, 0, "stderr: {stderr}");
+    assert!(
+        !verbose.contains('\u{1b}'),
+        "no ESC in the verbatim lines either: {verbose:?}"
     );
 }
 
@@ -13671,6 +13765,66 @@ fn watch_egress_run_filter_prints_a_live_runs_lines_whose_pids_are_the_brokers()
     );
     // A run directory the filter excludes joins nothing.
     assert!(!out.contains("4242"), "unfiltered runs stay away: {out}");
+}
+
+#[test]
+fn watch_egress_renders_a_payload_crafted_deny_line_without_terminal_controls() {
+    // bd myconfig-70zp: the deny `why` carries the payload's own
+    // CONNECT target — a hostile target smuggles a CSI sequence and
+    // an OSC title-set into the hostname. The watcher's pretty line
+    // renders them inert (one visible U+FFFD per sequence, nothing
+    // the terminal interprets), while the raw JSONL `--verbose` print
+    // keeps the broker's own escaping.
+    let (inv, _repo, sidecar) = fixture("watch-sanitize", &[]);
+    let egress = sidecar.join("egress");
+    let run = egress.join("4242");
+    std::fs::create_dir_all(&run).unwrap();
+    std::fs::write(
+        run.join("decisions.jsonl"),
+        concat!(
+            r#"{"ts":10,"pid":4242,"event":"listen","why":"chan -> 127.0.0.1:4000"}"#,
+            "\n",
+        ),
+    )
+    .unwrap();
+    // The broker's own writer escapes the ESC bytes (\u001b) in the
+    // JSONL file — `parse_line` unquotes them back into the `why`, so
+    // the untrusted bytes reach the println exactly this way.
+    let fresh = concat!(
+        r#"{"ts":11,"pid":4242,"event":"deny","why":"pid 9 uid 0 -> git\u001b[31m\u001b]0;pwned\u0007hub.example:443: host not in the allowed domains; mysbx: egress denied: git\u001b[31m\u001b]0;pwned\u0007hub.example:443 is not in the broker's CONNECT lane."}"#,
+        "\n",
+    );
+    let (_code, out) = watch_until(
+        &inv,
+        &["watch", "egress"],
+        &run.join("decisions.jsonl"),
+        fresh,
+        "11 4242 deny",
+    );
+    // The pretty line carries no byte a terminal interprets: no ESC,
+    // no BEL — each stripped sequence leaves one visible U+FFFD, so
+    // the hostile target cannot hide (and cannot shrink into a
+    // lookalike hostname either).
+    let pretty = out
+        .lines()
+        .find(|l| l.starts_with("11 4242 deny"))
+        .unwrap_or_else(|| panic!("the deny line prints: {out}"));
+    assert!(
+        !pretty.contains('\u{1b}'),
+        "no ESC reaches the terminal: {pretty:?}"
+    );
+    assert!(
+        !pretty.contains('\u{7}'),
+        "no BEL reaches the terminal: {pretty:?}"
+    );
+    assert!(
+        pretty.contains('\u{fffd}'),
+        "the stripped sequences stay visible: {pretty:?}"
+    );
+    assert!(
+        pretty.contains("443 is not in the broker's CONNECT lane"),
+        "{pretty}"
+    );
 }
 
 #[test]
@@ -16137,7 +16291,7 @@ fn nono_shared_network_without_allowlist_is_bubblewrap_parity() {
     // The mysbx default (network shared, no allowlist) IS expressible
     // now (bd myconfig-6di.4.4, backends.md D1's network table): bwrap
     // shares the netns exactly like the bubblewrap backend, and nono
-    // adds no egress flag — outbound is nono 0.74.0's default. The
+    // adds no egress flag — outbound is nono's default. The
     // daemon socket rides on both layers (bd myconfig-nj9).
     for (config, label) in [
         ("backend = \"nono\"\nnetwork = true\n", "explicit true"),
@@ -17540,6 +17694,53 @@ fn a_second_detach_for_the_same_workspace_is_refused_with_the_attach_hint() {
     assert!(
         stderr.contains("mysbx attach"),
         "the refusal names the command that reconnects: {stderr}"
+    );
+}
+
+#[test]
+fn the_second_detach_refusal_carries_its_hint_id() {
+    // D35 (bd myconfig-4g4s): the non-lib.rs exit-70 paths carry
+    // their registry IDs too. The detach family's representative:
+    // the one-per-workspace refusal prints `hint.detach-refused`,
+    // and the missing-dtach refusal of the same file prints the
+    // dtach row (the registry-census guarantee for the new rows).
+    let (inv, repo, _) = fixture_with_backend("detach-hints", &["--detach"]);
+    let (dtach, _) = dtach_stub(&inv.home, true);
+    let runtime = short_runtime_root("detachhints");
+    std::fs::create_dir_all(&runtime).unwrap();
+    let paths = mysbx::detach::paths(
+        &runtime,
+        &repo.canonicalize().unwrap(),
+        &mysbx::detach::Workspace::Live,
+    )
+    .unwrap();
+    mysbx::detach::ensure(&paths).unwrap();
+    let _listener = std::os::unix::net::UnixListener::bind(&paths.sock)
+        .expect("the test holds the socket of the first run");
+    let mut second = spawn_with_args(&inv, &["--detach"]);
+    second
+        .env("MYSBX_DTACH", &dtach)
+        .env("XDG_RUNTIME_DIR", &runtime);
+    let second = second.output().expect("failed to spawn the mysbx binary");
+    assert_eq!(second.status.code(), Some(mysbx::EXIT_INFRASTRUCTURE));
+    let stderr = String::from_utf8_lossy(&second.stderr).into_owned();
+    assert!(
+        stderr.contains("hint: hint.detach-refused"),
+        "the one-per-workspace refusal carries its ID: {stderr}"
+    );
+
+    // The dtach pin's own row: `attach --dry-run` audits the pin
+    // before it touches the registry, so an empty PATH refuses at
+    // the resolution and not at the nothing-registered probe.
+    let mut attach = spawn_with_args(&inv, &["attach", "--dry-run"]);
+    attach.env("PATH", inv.home.join("empty-path"));
+    attach.env("XDG_RUNTIME_DIR", &runtime);
+    let attach = attach.output().expect("failed to spawn the mysbx binary");
+    assert_eq!(attach.status.code(), Some(mysbx::EXIT_INFRASTRUCTURE));
+    let stderr = String::from_utf8_lossy(&attach.stderr).into_owned();
+    assert!(
+        stderr.contains("hint: hint.dtach-unavailable"),
+        "the missing-dtach refusal carries its ID: {stderr}"
     );
 }
 
@@ -19138,6 +19339,10 @@ fn session_destroy_refuses_a_live_detached_session_even_with_force() {
         "{stderr}"
     );
     assert!(stderr.contains("mysbx attach --session fix-1"), "{stderr}");
+    assert!(
+        stderr.contains("hint: hint.session-in-use"),
+        "the live-run refusal carries its ID (bd myconfig-4g4s): {stderr}"
+    );
     assert!(fix.join(".git").is_dir(), "the clone was not removed");
     // Without --force: also refused.
     let mut inv_plain = inv.clone();
@@ -23064,6 +23269,60 @@ fn doctor_reports_the_sysctl_readiness_gate_on_the_host_kernel_backends() {
     }
     // the why is part of every out-of-range row
     assert!(stdout.contains("(safe: "), "{stdout}");
+}
+
+#[test]
+fn doctor_reports_the_sysctl_gate_informationally_on_podman_gvisor() {
+    // AC5's podman-gvisor arm (D35, bd myconfig-4g4s): the payload
+    // runs on the host kernel there too (under Sentry), so the five
+    // rows are reported — INFORMATIONAL: an out-of-range value is
+    // an OK line carrying the note, never a counted WARN, so the
+    // host's posture cannot flip doctor's summary on this backend.
+    let (inv, _, sidecar) =
+        fixture_with_backend("doctor-sysctl-gvisor", &["doctor", "podman-gvisor"]);
+    std::fs::write(sidecar.join("config.toml"), "backend = \"podman-gvisor\"\n").unwrap();
+    let (code, stdout, stderr) = run_binary(&inv);
+    // The sysctl rows are never FAILs; the rest of the section is
+    // host-dependent (podman pins) — the two honest outcomes.
+    assert!(code == 0 || code == 1, "doctor: {stdout}\n{stderr}");
+    for what in [
+        "kptr_restrict",
+        "dmesg_restrict",
+        "perf_event_paranoid",
+        "unprivileged_bpf_disabled",
+        "yama.ptrace_scope",
+    ] {
+        assert!(
+            stdout.contains(&format!("sysctl {what}")),
+            "the {what} row is reported on podman-gvisor: {stdout}"
+        );
+    }
+    // Informational, never a counted warning: every sysctl row of
+    // THE podman-gvisor SECTION renders as OK (the note rides the
+    // detail). The scan is scoped to the section's own lines —
+    // doctor names sections as `== <backend> ==` headers, and only
+    // this section carries sysctl rows for this backend choice
+    // (another section's `sysctl` mention must not leak into the
+    // assertion).
+    let mut in_gvisor_section = false;
+    let mut checked = 0;
+    for line in stdout.lines() {
+        if line.starts_with("== ") {
+            in_gvisor_section = line == "== podman-gvisor ==";
+            continue;
+        }
+        if in_gvisor_section && line.contains("sysctl ") {
+            checked += 1;
+            assert!(
+                line.starts_with("OK   sysctl"),
+                "the informational row is not a WARN: {line}"
+            );
+        }
+    }
+    assert_eq!(
+        checked, 5,
+        "exactly the five sysctl rows live in the podman-gvisor section: {stdout}"
+    );
 }
 
 #[test]

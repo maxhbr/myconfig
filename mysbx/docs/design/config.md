@@ -305,7 +305,7 @@ The canonicalization also records the source KIND (bd myconfig-2pv):
 directory versus single regular file. bubblewrap binds both the same
 way, but nono's Landlock grants differ — a file dest needs
 `--allow-file`/`--read-file`, a directory grant on a file path is
-refused by nono (the original probe used 0.74.0). The kind never widens anything: it is
+refused by nono (the original probe is bd myconfig-2pv). The kind never widens anything: it is
 metadata of the resolved source, re-derived on every load.
 
 Resolution and canonicalization happen when the config is loaded, before
@@ -1270,8 +1270,8 @@ channel.
 vsock or an explicitly forwarded TCP port; the existing host Unix-socket
 bind is not sufficient. The layered nono path has grants for the fake
 compositor socket and the per-run channel directory. Its recorded live
-probe used nono 0.74.0 (bd myconfig-6di.4.6); it is not a fresh 0.80.0
-acceptance run.
+probe used the then-pinned nono (bd myconfig-6di.4.6); it is not a fresh
+acceptance run against the current pin.
 
 ### D20: `network = "proxy-only"` is a profile, not an allowlist (bd myconfig-mo3.2, myconfig-t24)
 
@@ -1437,18 +1437,14 @@ myconfig-ew9s, docs/design/egress-connect.md). The refusal fires
 while the argv is laid out, BEFORE the `--dry-run` early return, so a
 dry run audits it too.
 
-**Pinned nono 0.80.0 distinguishes policy layers.** With ports only,
-listed destination ports have no destination-host restriction and no
-implicit DNS grant. With domains, the default `Auto` policy runs a
-hostname-filtering proxy and denies direct remote connections.
-Combining domains and ports is not an intersection: the Landlock port
-grants are independent, but the proxy supervisor still blocks direct
-remote connections, so those grants do not establish an effective
-arbitrary-host bypass. Port-derived `NO_PROXY` entries can instead
-conflict with that supervisor and break allowed-host connectivity.
-The hostname proxy itself is not constrained to `connect-ports`.
-The mixed combination needs live acceptance testing before it is
-recommended. See [backends.md D1](./backends.md).
+**The pinned nono distinguishes policy layers**, and the combined
+policy needs live acceptance testing before it is recommended.
+Port-only grants carry no destination-host restriction and no implicit
+DNS grant; domain policy runs a hostname-filtering proxy and denies
+direct remote connections; the two are not an intersection. The
+per-configuration meanings and the `NO_PROXY` conflict are canonical
+in the [current guide](../backend-comparison.md); the decision record
+is [backends.md D1](./backends.md).
 
 The shared default maps to bubblewrap's `--share-net` without nono IP
 network flags. Pathname Unix-socket mediation still installs seccomp
@@ -2491,7 +2487,18 @@ deny-paths = ["~/.config/something/id_rsa"]     # host-shaped, must be inside th
   NOT apply to the repo (that is `[masked]`); a `deny-paths` entry
   outside its own row's mount source is a schema error, refused at
   parse time. Emitted as `/dev/null` binds AFTER the mount — later
-  argv binds win.
+  argv binds win. Unlike `masked`/`protected`, every entry MUST EXIST
+  at merge time (D8's rule for host paths, shared with the row's own
+  `path`): `canonicalize` refuses an absent entry, so an operator
+  cannot pre-veto a credential file that does not exist yet —
+  fail-closed and deliberate (bd myconfig-dpab): the merge has no
+  host-write hazard to avoid here (the entry names a path OUTSIDE
+  the workspace bind), and a skipped veto would be
+  accept-and-ignore (D34) — an operator's explicit carve-out
+  silently missing from the argv is the worse failure. The
+  mask/protect skip-if-absent rule exists for the opposite reason:
+  materializing THOSE stubs plants them on the host checkout
+  through the rw workspace bind.
 
 **Path grammar.** `masked`/`protected` entries are workspace-relative:
 the same spelling rules as `state-dirs` (no leading `/`, no `~/`, no
@@ -2582,9 +2589,17 @@ the first occurrence. A sidecar may add masked/protected entries beyond
 the host-wide baseline; it may NOT remove one — the entries are a
 *set*, not a list the later layer replaces, so a sidecar "removing" an
 entry is a no-op (it was never a list to rewrite), and the merged set
-only ever grows. This is D13's doctrine in a new spelling: the repo is
-rw by design, masking is narrowing the OPERATOR configures (defaults
-included), and repo-side configuration (a sidecar) can never widen it.
+only ever grows. Removal is INEXPRESSIBLE rather than refused (bd
+myconfig-dpab): the schema has no override and no deletion spelling —
+there is no sidecar syntax an attempted removal could be written in,
+so no exit-70 refusal exists to fire. What is pinned instead is the
+invariant the acceptance criterion wanted: the merged set is a
+SUPERSET of the user layer, per key, no matter what the sidecar
+writes (a subset sidecar merges to exactly the user layer; a
+merge-test asserts it). This is D13's doctrine in a new spelling:
+the repo is rw by design, masking is narrowing the OPERATOR
+configures (defaults included), and repo-side configuration (a
+sidecar) can never widen it.
 
 #### The default template
 
@@ -2673,12 +2688,16 @@ VM-first repos or switches the repo's backend.
 
 At launch, one walk of the ro mount *sources* (and the workspace for
 `.envrc`-shaped files): files whose names match the dotenv/credential
-shape (`.env*`, `*credentials*`, `*id_rsa*`, `*.pem`, `.netrc`,
-`.npmrc`, `.pgpass`, `.pypirc`, `.envrc`) are listed in the
-`--verbose` report as `warning:` lines. Report-only: no masking, no
-refusal — omac's "warn, don't silently pass" without adopting its
-dialogs. The walk runs HOST-side before the backend starts, so it
-works on every backend.
+shape (any `.env*` prefix — which subsumes `.envrc`, so it is not
+listed — the exact names `.netrc`, `.npmrc`, `.pgpass`, `.pypirc`,
+`credentials.toml`, `id_rsa`, `id_ed25519`, or a `.pem`/`.key`/`.p12`/
+`.pfx` extension) are listed in the
+`--verbose` report as `warning:` lines. Coverage is PATH-BASED (bd
+myconfig-dpab): a masked DIRECTORY swallows every shaped file inside
+it — the walk reports the gaps, not the coverage. Report-only: no
+masking, no refusal — omac's "warn, don't silently pass" without
+adopting its dialogs. The walk runs HOST-side before the backend
+starts, so it works on every backend.
 
 #### Deliberate non-goals
 

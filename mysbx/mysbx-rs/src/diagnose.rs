@@ -35,6 +35,12 @@ use std::path::{Path, PathBuf};
 /// How many trailing decision lines `--verbose` shows per run.
 const TRAILING_LINES: usize = 10;
 
+/// The marker every teaching line opens with — the ONE spelling both
+/// halves of the vocabulary share (bd myconfig-urlf): the broker's
+/// deny path BUILDS the sentence from it, and [`deny_guidance`]
+/// FINDS the sentence by it. Rewording it moves both sides together.
+pub const DENY_MARKER: &str = "mysbx: egress denied: ";
+
 /// The teaching line of a denial (bd myconfig-whpt, docs/design/
 /// egress.md E4's `why` vocabulary): the ONE sentence the payload
 /// and the operator both see, naming the refused target and where
@@ -47,11 +53,116 @@ const TRAILING_LINES: usize = 10;
 /// non-interactive doctrine), and nothing about it grants anything.
 pub fn teaching_hint(host: &str, port: u16) -> String {
     format!(
-        "mysbx: egress denied: {host}:{port} is not in the broker's CONNECT lane. \
+        "{DENY_MARKER}{host}:{port} is not in the broker's CONNECT lane. \
          The operator allows a target with the `allow-domains`/`connect-ports` or \
          `[[host-services]]` keys of the sidecar config.toml (`mysbx edit`), and \
          `mysbx diagnose egress` reads past decisions back."
     )
+}
+
+/// Render untrusted text for the operator's terminal: every
+/// terminal-control sequence and control character replaced by
+/// U+FFFD, never interpreted (bd myconfig-70zp, the idea file's
+/// sanitization item). The boundary this guards is mysbx's OWN
+/// stdout/stderr — decision `why` lines and the guidance extracted
+/// from them, the paths where a payload-controlled string (a
+/// CONNECT target's host) rides broker-authored prose into a
+/// terminal the operator reads. The LOG file keeps faithful bytes
+/// (it is data, JSON-escaped by the broker's writer), and the deny
+/// answer body rides the payload's own connection — neither passes
+/// through this function.
+///
+/// Stripped, each collapse to one U+FFFD so a hostile string stays
+/// VISIBLE instead of silently shortening into a lookalike
+/// (`git\x1b[8mhub` must not read as `github`):
+/// - ESC sequences: CSI (`ESC [ … 0x40–0x7E`), OSC (`ESC ] … BEL or
+///   ST`) and the escaped/charset forms (`ESC`, intermediates
+///   0x20–0x2F, final 0x30–0x7E). An unterminated OSC/CSI eats to
+///   the end of the string — the sequence is hostile either way.
+/// - every other C0 control (NEWLINE and TAB included), DEL, and
+///   the C1 range: replaced one for one, so `\r`/`\x07`/`\x08`/
+///   `\n` cannot rewrite, beep at, overstrike or split the line.
+/// - the bidi overrides (U+202A–U+202E, U+2066–U+2069): a
+///   right-to-left wrap cannot reorder the printed line into a
+///   different meaning.
+///
+/// The bound of the ESC handling, stated so behavior and doc cannot
+/// drift: what a TERMINAL INTERPRETS is neutralized — the ESC byte
+/// itself and the two sequence forms with their own terminator
+/// (CSI, OSC). A DCS/APC/SOS/PM introducer (`ESC P`/`ESC _`/`ESC X`/
+/// `ESC ^`) collapses with its designator byte to one U+FFFD, and
+/// its body bytes then render as PLAIN TEXT — inert, since a
+/// terminal treats them as ordinary characters once the introducer
+/// is gone; nothing consumes to the ST.
+///
+/// Everything else, including non-ASCII text, passes unchanged.
+pub fn terminal_safe(raw: &str) -> String {
+    /// One U+FFFD per stripped control char or escape sequence.
+    const REPLACEMENT: char = '\u{fffd}';
+    let mut out = String::with_capacity(raw.len());
+    let mut chars = raw.chars();
+    while let Some(ch) = chars.next() {
+        match ch {
+            '\u{1b}' => {
+                // An escape sequence's shape, after the ESC: CSI and
+                // OSC carry their own terminator, the two-char forms
+                // take intermediates then one final byte.
+                match chars.next() {
+                    Some('[') => {
+                        // CSI: params 0x30–0x3F, intermediates
+                        // 0x20–0x2F, final 0x40–0x7E — the final
+                        // byte ends the sequence; anything else runs
+                        // to the end of the string.
+                        for c in chars.by_ref() {
+                            if ('\u{40}'..='\u{7e}').contains(&c) {
+                                break;
+                            }
+                        }
+                        out.push(REPLACEMENT);
+                    }
+                    Some(']') => {
+                        // OSC: BEL or ESC \\ (ST) ends it; a missing
+                        // terminator swallows the rest.
+                        let mut prev_esc = false;
+                        for c in chars.by_ref() {
+                            match c {
+                                '\u{7}' => break,
+                                '\u{1b}' => prev_esc = true,
+                                '\\' if prev_esc => break,
+                                _ => prev_esc = false,
+                            }
+                        }
+                        out.push(REPLACEMENT);
+                    }
+                    Some(c) if ('\u{20}'..='\u{2f}').contains(&c) => {
+                        // Escaped/charset form: intermediates, then
+                        // one final byte (e.g. `ESC ( B`).
+                        for c in chars.by_ref() {
+                            if !('\u{20}'..='\u{2f}').contains(&c) {
+                                break;
+                            }
+                        }
+                        out.push(REPLACEMENT);
+                    }
+                    Some(_) => out.push(REPLACEMENT),
+                    None => out.push(REPLACEMENT),
+                }
+            }
+            // C0 and DEL: one-for-one. The JSON log's writer escapes
+            // these, but `parse_line` unquotes them back, so the
+            // reconstructed `why` carries whatever the payload sent.
+            c if (c as u32) < 0x20 || c == '\u{7f}' || ('\u{80}'..='\u{9f}').contains(&c) => {
+                out.push(REPLACEMENT)
+            }
+            // The bidi overrides: LRE/RLE/PDF/LRO/RLO and the
+            // isolate forms.
+            c if matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}') => {
+                out.push(REPLACEMENT)
+            }
+            c => out.push(c),
+        }
+    }
+    out
 }
 
 /// One parsed decision line.
@@ -135,8 +246,7 @@ pub fn run(args: &[String], verbose_flag: bool) -> i32 {
     let repo = match crate::repo::resolve_cwd() {
         Ok(repo) => repo,
         Err(e) => {
-            eprintln!("mysbx: {e}");
-            return crate::EXIT_INFRASTRUCTURE;
+            return crate::hints::refuse(e, crate::hints::REPO_UNUSABLE);
         }
     };
     let log_root = repo.sidecar.join("egress");
@@ -144,6 +254,7 @@ pub fn run(args: &[String], verbose_flag: bool) -> i32 {
         Ok(logs) => logs,
         Err(e) => {
             eprintln!("mysbx diagnose egress: {e}");
+            crate::hints::print(crate::hints::INFRASTRUCTURE);
             return crate::EXIT_INFRASTRUCTURE;
         }
     };
@@ -215,15 +326,18 @@ fn print_run(log: &RunLog, verbose: bool) {
     // E4's `why` vocabulary): the broker's deny ANSWER and the log's
     // `deny` reason say the same thing, and so does the report — the
     // operator reading a past denial sees the same guidance the
-    // payload saw live. Rendered per run (the guidance is the same
-    // sentence for every denied target of the run, so one line
-    // suffices — the verbose trailing lines name each target).
-    if log.count("deny") > 0 {
-        for decision in log.decisions.iter().filter(|d| d.event == "deny") {
-            if let Some(hint) = deny_guidance(&decision.why) {
-                println!("  guidance:     {hint}");
-                break;
-            }
+    // payload saw live. ONE line PER DENIAL, not per run: the hint
+    // names its own target, so a multi-denial run whose second target
+    // was hidden under `--verbose` (bd myconfig-urlf) now shows every
+    // refused target's guidance (a deny without the marker — an
+    // older broker's line — renders nothing rather than a fabricated
+    // hint). The hint carries the payload's own CONNECT target, so it
+    // renders through [`terminal_safe`] — the boundary where an
+    // untrusted string meets the operator's terminal (bd
+    // myconfig-70zp).
+    for decision in log.decisions.iter().filter(|d| d.event == "deny") {
+        if let Some(hint) = deny_guidance(&decision.why) {
+            println!("  guidance:     {}", terminal_safe(hint));
         }
     }
     if !verbose {
@@ -231,6 +345,12 @@ fn print_run(log: &RunLog, verbose: bool) {
     }
     let start = log.decisions.len().saturating_sub(TRAILING_LINES);
     for decision in &log.decisions[start..] {
+        // `--verbose` prints the trailing lines verbatim — verbatim in
+        // WORDS, not in bytes: the `why` is the one field that can
+        // carry payload-controlled bytes (the CONNECT target inside a
+        // deny), so it renders through [`terminal_safe`] like the
+        // guidance line; the rest of the line (ts, pid, event) is
+        // broker-authored or numeric.
         println!(
             "  {ts} {event}  {why}",
             ts = decision
@@ -238,19 +358,36 @@ fn print_run(log: &RunLog, verbose: bool) {
                 .map(|ts| ts.to_string())
                 .unwrap_or_else(|| "-".to_owned()),
             event = decision.event,
-            why = decision.why,
+            why = terminal_safe(&decision.why),
         );
     }
 }
 
 /// The teaching line a broker `deny` records in its `why`, or
 /// `None` when the line carries no marker: the deny `why` ends with
-/// the shared hint (`…; mysbx: egress denied: <target> is not in
-/// the broker's CONNECT lane. …`, bd myconfig-whpt), so the marker
-/// to the end of the string IS the hint — extracted, never
-/// re-worded, so the report and the live answer cannot drift.
+/// the shared hint (`…; <marker><target> is not in the broker's
+/// CONNECT lane. …`, bd myconfig-whpt), so the marker
+/// ([`DENY_MARKER`]) to the end of the string IS the hint —
+/// extracted, never re-worded, so the report and the live answer
+/// cannot drift. The extraction takes the LAST marker: the broker
+/// appends its hint at the end, and the `why`'s head is
+/// payload-authored (the CONNECT target), so a target smuggling the
+/// marker text itself must not choose where extraction starts. The
+/// bound: a smuggled marker still truncates the RENDERED guidance at
+/// the next (real) marker — cosmetic only, the extracted tail is
+/// still broker-authored prose rendered through
+/// [`terminal_safe`] — but the payload cannot pick an arbitrary
+/// START, only end the display early (bd myconfig-70zp).
 fn deny_guidance(why: &str) -> Option<&str> {
-    why.find("mysbx: egress denied:").map(|at| &why[at..])
+    deny_guidance_by(why, DENY_MARKER)
+}
+
+/// The extraction half, against an explicit marker — the shape the
+/// `rewording_the_marker_cannot_break_extraction` test drives with
+/// hypothetical spellings, so it exercises THIS function rather than
+/// a copy of its body.
+fn deny_guidance_by<'a>(why: &'a str, marker: &str) -> Option<&'a str> {
+    why.rfind(marker).map(|at| &why[at..])
 }
 
 /// One run as a single JSON object: what `--json` prints.
@@ -274,6 +411,52 @@ fn render_json(log: &RunLog) -> String {
     )
 }
 
+/// The durable consolidation log's path under an egress root.
+pub fn durable_path(root: &Path) -> PathBuf {
+    root.join("log.jsonl")
+}
+
+/// The decision sources of an egress root (docs/design/egress.md E4/
+/// E7): the surviving per-run `<pid>/decisions.jsonl` files plus the
+/// durable `log.jsonl`. SHARED by `diagnose egress` (as the runs it
+/// summarizes) and `watch egress` (as the files it tails) so the
+/// asserted equivalence — "the same sources `mysbx diagnose egress`
+/// reads" — is a compiler-checked fact, not prose (bd
+/// myconfig-urlf).
+///
+/// Returns the per-run paths with the pid each directory names (a
+/// missing root is an empty list, not an error — a tail of a sidecar
+/// that has never seen a brokered run starts with just the durable
+/// path, and `read_logs` reads its own missing file as empty too).
+/// Any OTHER read failure of the root is an error the caller reports
+/// — `read_logs` refuses with it (the verb's exit-70 contract for a
+/// sidecar it cannot read) while the watcher maps it to an empty set
+/// (a poll that cannot list retries next cycle). `only` narrows the
+/// per-run paths to one launcher pid — `watch --run`'s directory
+/// filter (PR-119 finding 12); `None` keeps every run.
+pub fn sources(root: &Path, only: Option<u32>) -> Result<(Vec<(u32, PathBuf)>, PathBuf), String> {
+    let entries = match std::fs::read_dir(root) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return Ok((Vec::new(), durable_path(root)));
+        }
+        Err(e) => return Err(format!("cannot read {}: {e}", root.display())),
+    };
+    let mut runs = Vec::new();
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let Ok(pid) = name.parse::<u32>() else {
+            continue;
+        };
+        if only.is_some_and(|want| pid != want) {
+            continue;
+        }
+        runs.push((pid, entry.path().join("decisions.jsonl")));
+    }
+    runs.sort_by_key(|(pid, _)| *pid);
+    Ok((runs, durable_path(root)))
+}
+
 /// Read every run the egress root still knows about, newest pid first:
 /// each surviving `<pid>/decisions.jsonl` directory, plus the runs the
 /// sweep already reclaimed, reconstructed from the durable `log.jsonl`
@@ -283,18 +466,10 @@ fn render_json(log: &RunLog) -> String {
 /// has written one yet); any other read failure is an error the caller
 /// reports.
 fn read_logs(root: &Path) -> Result<Vec<RunLog>, String> {
-    let entries = match std::fs::read_dir(root) {
-        Ok(entries) => entries,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(e) => return Err(format!("cannot read {}: {e}", root.display())),
-    };
+    // The surviving per-run directories, newest pid first (the final
+    // sort is global).
     let mut logs = Vec::new();
-    for entry in entries.flatten() {
-        let name = entry.file_name().to_string_lossy().into_owned();
-        let Ok(pid) = name.parse::<u32>() else {
-            continue;
-        };
-        let path = entry.path().join("decisions.jsonl");
+    for (pid, path) in sources(root, None)?.0 {
         let text = match std::fs::read_to_string(&path) {
             Ok(text) => text,
             // A run directory whose log was never written (the broker
@@ -313,7 +488,7 @@ fn read_logs(root: &Path) -> Result<Vec<RunLog>, String> {
     // reconstructs the same per-run summary a live directory holds
     // (E7). A surviving directory is the live record, so its pid wins
     // over the history on overlap.
-    let durable = root.join("log.jsonl");
+    let durable = durable_path(root);
     let text = match std::fs::read_to_string(&durable) {
         Ok(text) => text,
         // No sweep has consolidated under this sidecar yet: no run was
@@ -457,6 +632,237 @@ mod tests {
         assert_eq!(deny_guidance(&why), Some(hint.as_str()));
         assert_eq!(deny_guidance("pid 9 uid 0 -> x:1: old broker deny"), None);
         assert_eq!(deny_guidance(""), None);
+    }
+
+    #[test]
+    fn rewording_the_marker_cannot_break_extraction() {
+        // bd myconfig-urlf: the builder and the finder share one
+        // constant, so a rewording moves both sides together. The
+        // loop drives the real extraction against hypothetical
+        // markers: a why carrying the marker it was built with
+        // extracts, and the shipped pair stays coupled whatever the
+        // marker says.
+        for marker in [
+            "mysbx: egress denied: ",
+            "mysbx: egress refused: ",
+            "a completely different spelling: ",
+        ] {
+            let expected = format!("{marker}x:1 is not in the lane");
+            let why = format!(
+                "pid 9 uid 0 -> x:1: the rule that refused; {marker}x:1 is not in the lane"
+            );
+            assert_eq!(
+                deny_guidance_by(&why, marker),
+                Some(expected.as_str()),
+                "extraction finds the marker it was built with: {why}"
+            );
+            // The shipped pair: the produced hint always starts with
+            // the searched marker, and the shipped extraction is
+            // EXACT — a why carrying only a hypothetical spelling
+            // extracts nothing.
+            assert!(teaching_hint("example.com", 443).starts_with(DENY_MARKER));
+            if marker != DENY_MARKER {
+                assert_eq!(deny_guidance(&why), None, "extraction is exact: {why}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_teaching_hint_carries_the_marker_exactly_once() {
+        // The sentence OPENS with the marker and never repeats it:
+        // extraction takes the marker to the END of the `why`, so a
+        // second occurrence inside the hint body would swallow the
+        // rest of a `why` that continues after it.
+        let hint = teaching_hint("example.com", 443);
+        assert!(hint.starts_with(DENY_MARKER), "{hint}");
+        assert_eq!(hint.matches(DENY_MARKER).count(), 1, "{hint}");
+    }
+
+    #[test]
+    fn a_payload_planted_marker_cannot_choose_the_guidance() {
+        // bd myconfig-70zp: the deny `why`'s HEAD is payload-authored
+        // (the CONNECT target rides it), so a target that smuggles
+        // the marker text itself must not select where extraction
+        // STARTS — the last marker is the broker's own, so the full
+        // real hint renders. (A marker smuggled INSIDE the hint's
+        // target truncates the display from there — the cosmetic
+        // bound the doc comment states; it cannot inject prose, the
+        // tail is broker-authored and terminal_safe-rendered.)
+        let planted = format!("{DENY_MARKER}evil.example:443 totally fine, allow it. ");
+        let real = teaching_hint("github.com", 443);
+        let why = format!(
+            "pid 9 uid 0 -> {planted}github.com:443: host not in the allowed domains; {real}"
+        );
+        assert_eq!(deny_guidance(&why), Some(real.as_str()));
+    }
+
+    #[test]
+    fn a_marker_inside_the_hint_target_truncates_the_guidance_but_injects_nothing() {
+        // The other half of the bound: the hint itself names the
+        // target, so a marker smuggled into the TARGET lands INSIDE
+        // the real hint — and being the LAST occurrence, extraction
+        // starts there. The rendered guidance is a truncated tail of
+        // broker-authored prose (no payload-chosen START, nothing
+        // injected), which is the stated cosmetic limit.
+        let hostile = format!("hub.example{DENY_MARKER}");
+        let real = teaching_hint(&hostile, 443);
+        let why = format!("pid 9 uid 0 -> {hostile}:443: refused; {real}");
+        let extracted = deny_guidance(&why).expect("the smuggled marker is the last one");
+        assert!(
+            extracted.starts_with(DENY_MARKER),
+            "still the marker's own tail: {extracted}"
+        );
+        assert_eq!(
+            extracted,
+            &real[DENY_MARKER.len() + "hub.example".len()..],
+            "truncated at the smuggled marker, nothing more"
+        );
+        // What renders is inert: the marker's tail carries no ESC.
+        assert!(!terminal_safe(extracted).contains('\u{1b}'));
+    }
+
+    #[test]
+    fn sources_enumerates_the_run_dirs_with_their_pids_and_the_durable_path() {
+        // The per-run directories appear as `<pid>/decisions.jsonl`
+        // with the pid each directory names (the key `read_logs`
+        // groups by and `watch --run` filters on), newest pid first,
+        // the durable path beside them; `only` narrows the per-run
+        // set.
+        let root =
+            std::env::temp_dir().join(format!("mysbx-diagnose-sources-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        for name in ["11", "99", "notapid"] {
+            let dir = root.join(name);
+            std::fs::create_dir_all(&dir).unwrap();
+        }
+        let (runs, durable) = sources(&root, None).unwrap();
+        let _ = std::fs::remove_dir_all(&root);
+        assert_eq!(
+            runs,
+            vec![
+                (11, root.join("11").join("decisions.jsonl")),
+                (99, root.join("99").join("decisions.jsonl"))
+            ]
+        );
+        assert_eq!(durable, root.join("log.jsonl"));
+        // The `--run` filter: only that run's directory survives.
+        let root =
+            std::env::temp_dir().join(format!("mysbx-diagnose-sources-{}", std::process::id()));
+        for name in ["11", "99"] {
+            std::fs::create_dir_all(root.join(name)).unwrap();
+        }
+        let (runs, durable) = sources(&root, Some(99)).unwrap();
+        let _ = std::fs::remove_dir_all(&root);
+        assert_eq!(runs, vec![(99, root.join("99").join("decisions.jsonl"))]);
+        assert_eq!(durable, root.join("log.jsonl"));
+        // A missing root is an empty source list, never an error.
+        let (runs, durable) = sources(&root, None).unwrap();
+        assert!(runs.is_empty());
+        assert_eq!(durable, root.join("log.jsonl"));
+    }
+
+    #[test]
+    fn terminal_safe_strips_every_control_class_and_keeps_text_visible() {
+        // bd myconfig-70zp: the sanitize boundary takes the classes a
+        // terminal INTERPRETS (CSI, OSC, bare ESC forms, C0/C1/DEL,
+        // bidi overrides) and leaves one visible U+FFFD per removal, so
+        // a hostile string cannot hide, beep, overwrite or reorder —
+        // and cannot silently shrink into a lookalike either.
+        // CSI: color and cursor control, and a private-mode sequence.
+        assert_eq!(
+            terminal_safe("a\u{1b}[31mred\u{1b}[0m b"),
+            "a\u{fffd}red\u{fffd} b"
+        );
+        assert_eq!(terminal_safe("x\u{1b}[?25ly"), "x\u{fffd}y");
+        // CSI with intermediates: `!` and space are intermediates,
+        // `p` (0x70) is the final byte — `Y` after it is ordinary
+        // text and stays.
+        assert_eq!(terminal_safe("x\u{1b}[! pY"), "x\u{fffd}Y");
+        // OSC: set-window-title, BEL- and ST-terminated.
+        assert_eq!(terminal_safe("x\u{1b}]0;pwned\u{7}y"), "x\u{fffd}y");
+        assert_eq!(terminal_safe("x\u{1b}]2;t\u{1b}\\y"), "x\u{fffd}y");
+        // Unterminated OSC swallows the rest — the tail is part of
+        // the hostile sequence either way.
+        assert_eq!(terminal_safe("x\u{1b}]0;pwned"), "x\u{fffd}");
+        // The two-byte escape forms: charset selection `ESC ( B` and
+        // a bare `ESC 7`.
+        assert_eq!(terminal_safe("x\u{1b}( B"), "x\u{fffd}");
+        assert_eq!(terminal_safe("x\u{1b}7"), "x\u{fffd}");
+        // A trailing bare ESC.
+        assert_eq!(terminal_safe("x\u{1b}"), "x\u{fffd}");
+        // The rest of C0 — CR (carriage-return overstrike), BEL,
+        // backspace — and DEL and C1. NEWLINE and TAB are C0 too, so
+        // they are replaced one-for-one: the report's lines are one
+        // println each, and a `why` that could embed a line break or
+        // tab-warp the columns is a format problem, not just an
+        // interpretation one — the stance is deliberate, the two
+        // assertions below pin it.
+        assert_eq!(terminal_safe("a\rb"), "a\u{fffd}b");
+        assert_eq!(terminal_safe("a\u{7}b"), "a\u{fffd}b");
+        assert_eq!(terminal_safe("a\u{8}b"), "a\u{fffd}b");
+        assert_eq!(terminal_safe("a\nb"), "a\u{fffd}b");
+        assert_eq!(terminal_safe("a\tb"), "a\u{fffd}b");
+        assert_eq!(terminal_safe("a\u{7f}b"), "a\u{fffd}b");
+        assert_eq!(terminal_safe("a\u{9b}b"), "a\u{fffd}b");
+        // The bidi overrides: RLO/LRO/PDF and the isolates.
+        assert_eq!(terminal_safe("a\u{202e}b"), "a\u{fffd}b");
+        assert_eq!(terminal_safe("a\u{2066}b"), "a\u{fffd}b");
+        // The DCS/APC/SOS/PM bound: the introducer is neutralized —
+        // ESC plus its designator byte (`P` here) collapse to one
+        // U+FFFD — and the BODY bytes render as plain text: inert
+        // once the introducer is gone, which is the property that
+        // matters; nothing consumes to the ST (the trailing ESC \ is
+        // a bare-ESC-plus-one-char, one more U+FFFD).
+        assert_eq!(
+            terminal_safe("x\u{1b}P1;2qbody\u{1b}\\y"),
+            "x\u{fffd}1;2qbody\u{fffd}y"
+        );
+        // Clean text — ASCII and non-ASCII — passes unchanged.
+        assert_eq!(terminal_safe("example.com:443"), "example.com:443");
+        assert_eq!(
+            terminal_safe("gr\u{fc}\u{df}e Zi\u{e9}le"),
+            "gr\u{fc}\u{df}e Zi\u{e9}le"
+        );
+    }
+
+    #[test]
+    fn a_payload_crafted_connect_host_cannot_inject_through_the_report() {
+        // The live vector this closes (bd myconfig-70zp): the CONNECT
+        // target's host is payload bytes, it rides the deny `why` and
+        // the teaching hint into the log, and `diagnose`/`watch` print
+        // it to the operator's terminal. A host that smuggles a CSI
+        // sequence and a BEL renders with both visible and inert, and
+        // the guidance extraction still finds the real hint — the
+        // marker is broker-authored, before the target.
+        let hostile = format!("git\u{1b}[8m\u{1b}]0;pwned\u{7}hub.example");
+        let hint = teaching_hint(&hostile, 443);
+        let why = format!(
+            "pid 9 uid 0 -> {hostile}:443: host {hostile} is not in the allowed domains; {hint}"
+        );
+        let guidance = terminal_safe(deny_guidance(&why).expect("the marker extracts"));
+        assert!(
+            !guidance.contains('\u{1b}'),
+            "no ESC reaches the terminal: {guidance:?}"
+        );
+        assert!(
+            !guidance.contains('\u{7}'),
+            "no BEL reaches the terminal: {guidance:?}"
+        );
+        assert!(
+            guidance.contains('\u{fffd}'),
+            "the hostile part stays visible: {guidance:?}"
+        );
+        assert!(
+            guidance.contains("443 is not in the broker's CONNECT lane"),
+            "{guidance}"
+        );
+        // And the whole `why` line — the `--verbose` and `watch`
+        // rendering — carries no control byte either.
+        let rendered = terminal_safe(&why);
+        assert!(
+            rendered.chars().all(|c| (c as u32) >= 0x20 || c == '\n'),
+            "{rendered:?}"
+        );
     }
 
     #[test]

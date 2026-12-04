@@ -214,9 +214,10 @@ Only nono supports these keys; the other six backends refuse them.
 `listen-ports` alone, URL-form domains, and allowlists combined with
 `network = false` are refused.
 
-Pinned nono is **0.80.0**. Its pathname AF_UNIX mediation installs
-seccomp even under unrestricted IP networking (`AllowAll`); the older
-0.74.0 no-filter and rate-limit claims are not current guarantees.
+The pinned nono's pathname AF_UNIX mediation installs
+seccomp even under unrestricted IP networking (`AllowAll`); the
+rate-limit-era no-filter claims (bd myconfig-27o) are not current
+guarantees.
 Domain policy uses a proxy, while port grants are independent. In mixed
 policy the default supervisor still denies direct remote connections;
 independent grants are not proof of an arbitrary-host bypass, and

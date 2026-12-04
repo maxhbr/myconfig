@@ -3159,7 +3159,7 @@ in
 
         # bd myconfig-2pe: the read grant is a behavior gate, not
         # schema — `profile validate` passes a write-only /tmp too.
-        # nono 0.74.0's `AccessMode::Write` adds no Landlock
+        # nono's `AccessMode::Write` adds no Landlock
         # `ReadFile`, so the delivered profile must carry
         # `filesystem.read` mirroring `filesystem.write` path for
         # path, or every temp file the payload creates is one it can

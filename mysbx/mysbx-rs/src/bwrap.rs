@@ -804,7 +804,7 @@ pub fn bwrap_argv(
         argv.push("--tmpfs".into());
         argv.push(NONO_STATE.into());
         // The nono infra env pins XDG_CONFIG_HOME, XDG_STATE_HOME and
-        // TMPDIR below this tmpfs (inner_env), and nono 0.74.0 probes
+        // TMPDIR below this tmpfs (inner_env), and nono probes
         // all three at startup — bd myconfig-7ov, the live f13 log:
         // an empty tmpfs made `resolve_user_config_dir` fail to
         // canonicalize XDG_CONFIG_HOME (five WARNs per run, falling
@@ -3027,13 +3027,9 @@ pub fn workspace_grant_layout(
         None
     };
     // The MASKED set as paths (PR-119 finding 6): `".aws/"` and
-    // `".aws"` normalize to the same element, and the containment
-    // questions below are path-prefix ones, not string ones.
-    let masked_paths: Vec<std::path::PathBuf> = cfg
-        .masked
-        .iter()
-        .map(|e| std::path::PathBuf::from(trimmed(e)))
-        .collect();
+    // `".aws"` normalize to the same element — the containment
+    // question is the merged set's own PATH-prefix idiom
+    // (`Merged::masked_covers`), not a string one.
     // Where ONE declared entry lives on the host: normally the entry
     // below the workspace, bound at the same path below the workspace
     // dest. In a linked worktree `<ws>/.git` is a FILE and the
@@ -3149,7 +3145,7 @@ pub fn workspace_grant_layout(
         for entry in &cfg.protected {
             let rel = trimmed(entry);
             let rel_path = std::path::PathBuf::from(rel);
-            if masked_paths.iter().any(|m| rel_path.starts_with(m)) {
+            if cfg.masked_covers(rel) {
                 continue; // masked (mask wins), never protected
             }
             if seen.iter().any(|s| rel_path.starts_with(s)) {

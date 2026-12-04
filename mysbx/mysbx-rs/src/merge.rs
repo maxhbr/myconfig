@@ -349,6 +349,39 @@ impl Merged {
     pub fn ssh_store_dir(&self, sidecar: &Path) -> PathBuf {
         sidecar.join("state").join(".ssh")
     }
+
+    /// Whether ONE masked entry covers `rel` (config.md D37, bd
+    /// myconfig-97ue): a mask at or below covers `rel` when `rel` IS
+    /// it or lies under it — the trim-trailing-`/` + path-containment
+    /// question the deny-scan walk, the argv builder's
+    /// mask-wins-over-protect filter, the run report and `check`
+    /// all ask, compared as PATHS so a `.aws/` vs `.aws` spelling
+    /// difference never lets anything slip past. The one idiom lives
+    /// here, on the merged set every consumer reads.
+    pub fn masked_covers(&self, rel: &str) -> bool {
+        let rel = std::path::Path::new(rel.trim_end_matches('/'));
+        self.masked
+            .iter()
+            .map(|e| e.trim_end_matches('/'))
+            .any(|m| rel.starts_with(m))
+    }
+
+    /// The configured allowlist keys by their config spelling (D20/
+    /// D21, bd myconfig-97ue): `allow-domains`/`connect-ports`/
+    /// `listen-ports`, in that order, only when non-empty — the ONE
+    /// list the run pipeline's pairing gates and `check`'s pairing
+    /// findings print, so a key added to the schema reaches both or
+    /// neither, never one.
+    pub fn allowlist_keys(&self) -> Vec<&'static str> {
+        [
+            (!self.allow_domains.is_empty()).then_some("allow-domains"),
+            (!self.connect_ports.is_empty()).then_some("connect-ports"),
+            (!self.listen_ports.is_empty()).then_some("listen-ports"),
+        ]
+        .into_iter()
+        .flatten()
+        .collect()
+    }
 }
 
 /// How a mount source relates to the invoking user's home directory
@@ -564,38 +597,6 @@ fn fold_two(
             });
         }
     }
-    let dedupe = |earlier_list: &[String], later_list: &[String]| -> Vec<String> {
-        let mut seen: Vec<&str> = Vec::new();
-        earlier_list
-            .iter()
-            .chain(later_list.iter())
-            .filter(|e| {
-                if seen.contains(&e.as_str()) {
-                    false
-                } else {
-                    seen.push(e.as_str());
-                    true
-                }
-            })
-            .cloned()
-            .collect()
-    };
-    let dedupe_ports = |earlier_list: &[u16], later_list: &[u16]| -> Vec<u16> {
-        let mut seen: Vec<u16> = Vec::new();
-        earlier_list
-            .iter()
-            .chain(later_list.iter())
-            .filter(|p| {
-                if seen.contains(p) {
-                    false
-                } else {
-                    seen.push(**p);
-                    true
-                }
-            })
-            .copied()
-            .collect()
-    };
     let mut env = earlier.env;
     env.extend(later.env);
     let mut nix = earlier.nix;
@@ -629,11 +630,11 @@ fn fold_two(
             g.extend(later.git_dirs);
             g
         },
-        state_dirs: dedupe(&earlier.state_dirs, &later.state_dirs),
-        forward_env: dedupe(&earlier.forward_env, &later.forward_env),
-        allow_domains: dedupe(&earlier.allow_domains, &later.allow_domains),
-        connect_ports: dedupe_ports(&earlier.connect_ports, &later.connect_ports),
-        listen_ports: dedupe_ports(&earlier.listen_ports, &later.listen_ports),
+        state_dirs: dedupe_first_wins(&earlier.state_dirs, &later.state_dirs),
+        forward_env: dedupe_first_wins(&earlier.forward_env, &later.forward_env),
+        allow_domains: dedupe_first_wins(&earlier.allow_domains, &later.allow_domains),
+        connect_ports: dedupe_first_wins(&earlier.connect_ports, &later.connect_ports),
+        listen_ports: dedupe_first_wins(&earlier.listen_ports, &later.listen_ports),
         host_services: merge_host_services(&earlier.host_services, &later.host_services)?,
         memory: later.memory.or(earlier.memory),
         scratch_size: later.scratch_size.or(earlier.scratch_size),
@@ -660,8 +661,8 @@ fn fold_two(
         // rule — the child (sidecar/child in a chain) may only ADD,
         // never remove; dedup keeps the first occurrence so the
         // declaration order stays visible.
-        masked: dedupe(&earlier.masked, &later.masked),
-        protected: dedupe(&earlier.protected, &later.protected),
+        masked: dedupe_first_wins(&earlier.masked, &later.masked),
+        protected: dedupe_first_wins(&earlier.protected, &later.protected),
         // The provenance marker of the hygiene seed (PR-119
         // round-2 D) folds with the sets: the child inherits the
         // parent's seed only while it ADDS NOTHING of its own —
@@ -1329,22 +1330,7 @@ pub fn merge(
     // keeping the FIRST occurrence so the declaration order stays
     // visible; the entries carry no host paths, so nothing needs
     // canonicalization (the parser rejected every ambiguous spelling).
-    let state_dirs: Vec<String> = {
-        let mut seen: Vec<&str> = Vec::new();
-        user.state_dirs
-            .iter()
-            .chain(sidecar.state_dirs.iter())
-            .filter(|e| {
-                if seen.contains(&e.as_str()) {
-                    false
-                } else {
-                    seen.push(e.as_str());
-                    true
-                }
-            })
-            .cloned()
-            .collect()
-    };
+    let state_dirs = dedupe_first_wins(&user.state_dirs, &sidecar.state_dirs);
 
     // forward-env: both layers declare, the lists concatenate like
     // state-dirs — user layer first, duplicates dropped keeping the
@@ -1354,22 +1340,7 @@ pub fn merge(
     // at launch time (`collect_host_env`, lib.rs). The merged list
     // CONCATENATES onto the built-in default (`FORWARDED_ENV_VARS`,
     // lib.rs) — additive like `state-dirs`, never a replacement.
-    let forward_env: Vec<String> = {
-        let mut seen: Vec<&str> = Vec::new();
-        user.forward_env
-            .iter()
-            .chain(sidecar.forward_env.iter())
-            .filter(|e| {
-                if seen.contains(&e.as_str()) {
-                    false
-                } else {
-                    seen.push(e.as_str());
-                    true
-                }
-            })
-            .cloned()
-            .collect()
-    };
+    let forward_env = dedupe_first_wins(&user.forward_env, &sidecar.forward_env);
 
     // allow-domains / connect-ports / listen-ports (bd
     // myconfig-mo3.1): both layers declare, the lists concatenate
@@ -1378,39 +1349,9 @@ pub fn merge(
     // dedupe by exact string, ports numerically. Backend-agnostic:
     // enforcement (or the refusal of a backend that cannot enforce
     // the policy) happens in the pipeline, not in the merge.
-    let allow_domains: Vec<String> = {
-        let mut seen: Vec<&str> = Vec::new();
-        user.allow_domains
-            .iter()
-            .chain(sidecar.allow_domains.iter())
-            .filter(|e| {
-                if seen.contains(&e.as_str()) {
-                    false
-                } else {
-                    seen.push(e.as_str());
-                    true
-                }
-            })
-            .cloned()
-            .collect()
-    };
-    let dedupe_ports = |user: &[u16], sidecar: &[u16]| -> Vec<u16> {
-        let mut seen: Vec<u16> = Vec::new();
-        user.iter()
-            .chain(sidecar.iter())
-            .filter(|p| {
-                if seen.contains(p) {
-                    false
-                } else {
-                    seen.push(**p);
-                    true
-                }
-            })
-            .copied()
-            .collect()
-    };
-    let connect_ports = dedupe_ports(&user.connect_ports, &sidecar.connect_ports);
-    let listen_ports = dedupe_ports(&user.listen_ports, &sidecar.listen_ports);
+    let allow_domains = dedupe_first_wins(&user.allow_domains, &sidecar.allow_domains);
+    let connect_ports = dedupe_first_wins(&user.connect_ports, &sidecar.connect_ports);
+    let listen_ports = dedupe_first_wins(&user.listen_ports, &sidecar.listen_ports);
 
     // host-services (docs/design/config.md D34, bd myconfig-db56): the
     // D15 rule — user layer first, sidecar adds, dedupe by NAME
@@ -1489,8 +1430,8 @@ pub fn merge(
         // (narrow): the entries form a set the later layer can
         // never shrink, so repo-side configuration cannot lift a
         // host-wide mask.
-        masked: dedupe_workspace_paths(&user.masked, &sidecar.masked),
-        protected: dedupe_workspace_paths(&user.protected, &sidecar.protected),
+        masked: dedupe_first_wins(&user.masked, &sidecar.masked),
+        protected: dedupe_first_wins(&user.protected, &sidecar.protected),
         // The provenance of the merged hygiene sets (PR-119 round-2
         // D): the user layer's marker, invalidated the moment the
         // sidecar declared a hygiene entry of its own — the seed
@@ -1501,20 +1442,25 @@ pub fn merge(
     })
 }
 
-/// Concatenate the `masked`/`protected` entries of the two layers
-/// (config.md D37): user layer first, sidecar's added, dedup keeping
-/// the first occurrence — the D15 rule. The entries are workspace-
-/// relative paths validated by the parser, so nothing canonicalizes
-/// against the host here (the same no-op as `state-dirs`).
-fn dedupe_workspace_paths(user: &[String], sidecar: &[String]) -> Vec<String> {
-    let mut seen: Vec<&str> = Vec::new();
-    user.iter()
-        .chain(sidecar.iter())
+/// Concatenate two layers' list entries with the D15 rule (bd
+/// myconfig-97ue): earlier layer first, later layer's entries
+/// added, dedup keeping the FIRST occurrence — the one idiom the
+/// fold (`state-dirs`, `forward-env`, `allow-domains`, the hygiene
+/// sets) and the two-layer merge (`allow-domains`, `masked`,
+/// `protected`) share, so a sidecar may only ADD (narrow), never
+/// remove. The hygiene entries are workspace-relative paths the
+/// parser validated, so nothing canonicalizes against the host
+/// here (the same no-op as `state-dirs`).
+fn dedupe_first_wins<T: PartialEq + Clone>(earlier: &[T], later: &[T]) -> Vec<T> {
+    let mut seen: Vec<T> = Vec::new();
+    earlier
+        .iter()
+        .chain(later.iter())
         .filter(|e| {
-            if seen.contains(&e.as_str()) {
+            if seen.contains(e) {
                 false
             } else {
-                seen.push(e.as_str());
+                seen.push((*e).clone());
                 true
             }
         })
@@ -3852,6 +3798,40 @@ mod tests {
         let merged = merge(user, sidecar, &user_file(), &sidecar_file(), &no_home()).unwrap();
         assert_eq!(merged.masked, vec![".env", ".npmrc", ".netrc"]);
         assert_eq!(merged.protected, vec![".mcp.json", ".devcontainer"]);
+    }
+
+    #[test]
+    fn sidecar_cannot_narrow_the_user_layer_baseline() {
+        // config.md D37, the AC3 reconciliation (bd myconfig-dpab):
+        // removal is INEXPRESSIBLE, not refused — the keys have no
+        // override or deletion spelling, so a sidecar "attempting to
+        // remove" a user entry is not a run that hits an exit-70
+        // refusal but a config the schema cannot state. What the merge
+        // pins instead is the invariant AC3 wanted: a sidecar whose
+        // lists are a strict SUBSET of the user's leaves every user
+        // entry intact — the merged set is a superset of the user
+        // baseline, per key, always.
+        let user = cfg("masked = [\".env\", \".npmrc\", \".aws/\"]\nprotected = [\".git/config\", \".mcp.json\"]\n");
+        let sidecar = cfg("masked = [\".env\"]\nprotected = [\".git/config\"]\n");
+        let merged = merge(user, sidecar, &user_file(), &sidecar_file(), &no_home()).unwrap();
+        for entry in [".env", ".npmrc", ".aws/"] {
+            assert!(
+                merged.masked.contains(&entry.to_string()),
+                "the sidecar's subset cannot narrow the masked baseline: {:?}",
+                merged.masked
+            );
+        }
+        for entry in [".git/config", ".mcp.json"] {
+            assert!(
+                merged.protected.contains(&entry.to_string()),
+                "the sidecar's subset cannot narrow the protected baseline: {:?}",
+                merged.protected
+            );
+        }
+        // The only observable ordering is user-first; a subset
+        // sidecar merges to EXACTLY the user layer.
+        assert_eq!(merged.masked, vec![".env", ".npmrc", ".aws/"]);
+        assert_eq!(merged.protected, vec![".git/config", ".mcp.json"]);
     }
 
     #[test]

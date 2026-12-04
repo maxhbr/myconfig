@@ -715,11 +715,7 @@ pub fn run(args: Vec<String>) -> i32 {
 /// not a repo is `70` — `mysbx: {e}` — before any row renders,
 /// the `init`-needs-a-repo precedent (D1).
 fn resolve_repo_or_refuse() -> Result<repo::Repo, i32> {
-    repo::resolve_cwd().map_err(|e| {
-        eprintln!("mysbx: {e}");
-        crate::hints::print(crate::hints::REPO_UNUSABLE);
-        EXIT_INFRASTRUCTURE
-    })
+    repo::resolve_cwd().map_err(|e| crate::hints::refuse(e, crate::hints::REPO_UNUSABLE))
 }
 
 fn once_gate(flags: &Flags, rest: &[String]) -> Option<i32> {
@@ -2871,9 +2867,7 @@ fn sandbox_pipeline(
     let mut repo = match repo::resolve_cwd() {
         Ok(r) => r,
         Err(e) => {
-            eprintln!("mysbx: {e}");
-            crate::hints::print(crate::hints::REPO_UNUSABLE);
-            return EXIT_INFRASTRUCTURE;
+            return crate::hints::refuse(e, crate::hints::REPO_UNUSABLE);
         }
     };
     // 1b. the `--sidecar <path>` override (cli.md D30): the named
@@ -2894,9 +2888,10 @@ fn sandbox_pipeline(
         let cwd = match std::env::current_dir() {
             Ok(c) => c,
             Err(e) => {
-                eprintln!("mysbx: cannot determine current directory: {e}");
-                crate::hints::print(crate::hints::SIDECAR_OVERRIDE_INVALID);
-                return EXIT_INFRASTRUCTURE;
+                return crate::hints::refuse(
+                    format_args!("cannot determine current directory: {e}"),
+                    crate::hints::SIDECAR_OVERRIDE_INVALID,
+                );
             }
         };
         // `resolve_cwd` above refused a missing `$HOME`, so it is set.
@@ -2904,15 +2899,11 @@ fn sandbox_pipeline(
         let sidecar = match merge::resolve_cli_path(raw, "--sidecar", Path::new(&home), &cwd) {
             Ok(p) => p,
             Err(e) => {
-                eprintln!("mysbx: {e}");
-                crate::hints::print(crate::hints::SIDECAR_OVERRIDE_INVALID);
-                return EXIT_INFRASTRUCTURE;
+                return crate::hints::refuse(e, crate::hints::SIDECAR_OVERRIDE_INVALID);
             }
         };
         if let Err(e) = repo::check_git_dirs_against_sidecar(&repo.git_dirs, &sidecar) {
-            eprintln!("mysbx: {e}");
-            crate::hints::print(crate::hints::SIDECAR_OVERRIDE_INVALID);
-            return EXIT_INFRASTRUCTURE;
+            return crate::hints::refuse(e, crate::hints::SIDECAR_OVERRIDE_INVALID);
         }
         repo.sidecar = sidecar;
     }
@@ -2938,9 +2929,10 @@ fn sandbox_pipeline(
             let cwd = match std::env::current_dir() {
                 Ok(c) => c,
                 Err(e) => {
-                    eprintln!("mysbx: cannot determine current directory: {e}");
-                    crate::hints::print(crate::hints::CONFIG_OVERRIDE_INVALID);
-                    return EXIT_INFRASTRUCTURE;
+                    return crate::hints::refuse(
+                        format_args!("cannot determine current directory: {e}"),
+                        crate::hints::CONFIG_OVERRIDE_INVALID,
+                    );
                 }
             };
             // `resolve_cwd` above refused a missing `$HOME`, so it is set.
@@ -2948,21 +2940,14 @@ fn sandbox_pipeline(
             let path = match merge::resolve_cli_path(raw, "--config", Path::new(&home), &cwd) {
                 Ok(p) => p,
                 Err(e) => {
-                    eprintln!("mysbx: {e}");
-                    crate::hints::print(crate::hints::CONFIG_OVERRIDE_INVALID);
-                    return EXIT_INFRASTRUCTURE;
+                    return crate::hints::refuse(e, crate::hints::CONFIG_OVERRIDE_INVALID);
                 }
             };
             let repo_canon =
                 std::fs::canonicalize(&repo.root).unwrap_or_else(|_| repo.root.clone());
             if path.starts_with(&repo_canon) {
-                eprintln!(
-                    "mysbx: the --config file {} is inside the repository {} — the sandbox can write the repo, so repo content must not decide the configuration (docs/design/config.md D3)",
-                    path.display(),
-                    repo_canon.display()
-                );
-                crate::hints::print(crate::hints::CONFIG_OVERRIDE_INVALID);
-                return EXIT_INFRASTRUCTURE;
+                return crate::hints::refuse(format_args!("the --config file {} is inside the repository {} — the sandbox can write the repo, so repo content must not decide the configuration (docs/design/config.md D3)", path.display(),
+                    repo_canon.display()), crate::hints::CONFIG_OVERRIDE_INVALID);
             }
             Some(path)
         }
@@ -3002,9 +2987,7 @@ fn sandbox_pipeline(
     // needs no host sidecar at all.
     if !matches!(mode, RunMode::Once) {
         if let Err(msg) = require_initialized_sidecar(&repo) {
-            eprintln!("mysbx: {msg}");
-            crate::hints::print(crate::hints::INIT_REQUIRED);
-            return EXIT_INFRASTRUCTURE;
+            return crate::hints::refuse(msg, crate::hints::INIT_REQUIRED);
         }
     }
     // Always true past the check; kept as the value the report shows so
@@ -3030,7 +3013,6 @@ fn sandbox_pipeline(
     ) {
         Ok(l) => l,
         Err(e) => {
-            eprintln!("mysbx: {e}");
             // The merge refusal carries its own hint ID (PR-119 finding
             // 11: `HOME_EXPOSED`, `ENV_OVERRIDE`, `NETWORK_UPGRADE`,
             // `HOST_SERVICE_CONFLICT` were registered but never
@@ -3039,8 +3021,8 @@ fn sandbox_pipeline(
             // disagreed). `hint_for_merge_error` maps the errors that
             // have their own row; everything else stays the generic
             // `config-broken` class.
-            crate::hints::print(hint_for_merge_error(&e));
-            return EXIT_INFRASTRUCTURE;
+            let hint = hint_for_merge_error(&e);
+            return crate::hints::refuse(e, hint);
         }
     };
     // Kept for the report before the configs are consumed by the merge:
@@ -3094,14 +3076,13 @@ fn sandbox_pipeline(
     ) {
         Ok(m) => m,
         Err(e) => {
-            eprintln!("mysbx: {e}");
             // The merge refusal carries its own hint ID (PR-119
             // finding 11, round-2 F): the error-to-hint map, never
             // the generic class — this call site is the one that
             // produces HomeExposed, EnvOverride, NetworkUpgrade and
             // HostServiceConflict.
-            crate::hints::print(hint_for_merge_error(&e));
-            return EXIT_INFRASTRUCTURE;
+            let hint = hint_for_merge_error(&e);
+            return crate::hints::refuse(e, hint);
         }
     };
 
@@ -3122,12 +3103,13 @@ fn sandbox_pipeline(
         // The accepted set is the REGISTRY's (bd myconfig-9wkp.2) — one
         // table instead of a hard-coded name list.
         if backends::find(name).is_none() {
-            eprintln!(
-                "mysbx: unknown backend `{name}` (from --backend) — available: {}",
-                backends::names_backticked()
+            return crate::hints::refuse(
+                format_args!(
+                    "unknown backend `{name}` (from --backend) — available: {}",
+                    backends::names_backticked()
+                ),
+                crate::hints::BACKEND_UNKNOWN,
             );
-            crate::hints::print(crate::hints::BACKEND_UNKNOWN);
-            return EXIT_INFRASTRUCTURE;
         }
         // The availability gate (MYSBX_ENABLED_BACKENDS, pinned by the
         // Nix wrapper from the module's opt-in flags): a disabled
@@ -3189,15 +3171,16 @@ fn sandbox_pipeline(
         // warn-and-drop and host pre-flight gates below are
         // untouched and stay the only backend-shaped decisions.
         if nv && user_nested_virt == Some(false) {
-            eprintln!(
-                "mysbx: the picker's nested-virt = on re-enables the nested virtualization \
+            return crate::hints::refuse(
+                format_args!(
+                    "the picker's nested-virt = on re-enables the nested virtualization \
                  the user config {} denied with `nested-virt = false` — the picker may deny \
                  it for this run, never re-enable it (docs/design/config.md D27, \
                  docs/design/tui.md T11)",
-                user_nested_virt_file.display(),
+                    user_nested_virt_file.display(),
+                ),
+                crate::hints::NESTED_VIRT_UPGRADE,
             );
-            crate::hints::print(crate::hints::NESTED_VIRT_UPGRADE);
-            return EXIT_INFRASTRUCTURE;
         }
         merged.nested_virt = nv;
     }
@@ -3229,9 +3212,7 @@ fn sandbox_pipeline(
             Some(kind) => match resolve_agent(&kind) {
                 Ok(agent) => Some(agent),
                 Err(msg) => {
-                    eprintln!("mysbx: {msg}");
-                    crate::hints::print(crate::hints::AGENT_UNKNOWN);
-                    return EXIT_INFRASTRUCTURE;
+                    return crate::hints::refuse(msg, crate::hints::AGENT_UNKNOWN);
                 }
             },
             None => None,
@@ -3262,9 +3243,10 @@ fn sandbox_pipeline(
         let cwd = match std::env::current_dir() {
             Ok(d) => d,
             Err(e) => {
-                eprintln!("mysbx: cannot determine the current directory: {e}");
-                crate::hints::print(crate::hints::MOUNT_INVALID);
-                return EXIT_INFRASTRUCTURE;
+                return crate::hints::refuse(
+                    format_args!("cannot determine the current directory: {e}"),
+                    crate::hints::MOUNT_INVALID,
+                );
             }
         };
         for (flag, values, mode) in [
@@ -3276,9 +3258,7 @@ fn sandbox_pipeline(
                     match merge::resolve_cli_path(raw, flag, std::path::Path::new(&home), &cwd) {
                         Ok(p) => p,
                         Err(e) => {
-                            eprintln!("mysbx: {e}");
-                            crate::hints::print(crate::hints::MOUNT_INVALID);
-                            return EXIT_INFRASTRUCTURE;
+                            return crate::hints::refuse(e, crate::hints::MOUNT_INVALID);
                         }
                     };
                 merged.mounts.push(config::Mount {
@@ -3375,9 +3355,7 @@ fn sandbox_pipeline(
     if let Err(e) =
         detach::check_source_exposure(detach::runtime_dir_from_env().as_deref(), &exposure_sources)
     {
-        eprintln!("mysbx: {e}");
-        crate::hints::print(crate::hints::RUNTIME_ROOT_EXPOSED);
-        return EXIT_INFRASTRUCTURE;
+        return crate::hints::refuse(e, crate::hints::RUNTIME_ROOT_EXPOSED);
     }
 
     // 4. the backend is explicit, never auto-detected (cli.md D7): a
@@ -3402,24 +3380,26 @@ fn sandbox_pipeline(
             name
         }
         Some(other) => {
-            eprintln!(
-                "mysbx: unsupported backend `{other}` — available: {}",
-                backends::names_backticked()
+            return crate::hints::refuse(
+                format_args!(
+                    "unsupported backend `{other}` — available: {}",
+                    backends::names_backticked()
+                ),
+                crate::hints::BACKEND_UNKNOWN,
             );
-            crate::hints::print(crate::hints::BACKEND_UNKNOWN);
-            return EXIT_INFRASTRUCTURE;
         }
         None => {
-            eprintln!(
-                "mysbx: no backend configured — set {} in the user or sidecar config",
-                backends::REGISTRY
-                    .iter()
-                    .map(|b| format!("`backend = \"{}\"`", b.name))
-                    .collect::<Vec<_>>()
-                    .join(", ")
+            return crate::hints::refuse(
+                format_args!(
+                    "no backend configured — set {} in the user or sidecar config",
+                    backends::REGISTRY
+                        .iter()
+                        .map(|b| format!("`backend = \"{}\"`", b.name))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ),
+                crate::hints::NO_BACKEND,
             );
-            crate::hints::print(crate::hints::NO_BACKEND);
-            return EXIT_INFRASTRUCTURE;
         }
     };
 
@@ -3540,6 +3520,9 @@ fn sandbox_pipeline(
             "  switch the backend to `bubblewrap`, `nono`, `podman-gvisor` or `podman-krun`, \
              or drop the keys for this repository"
         );
+        // The same refusal class the argv builders' GrantHygieneRefused
+        // twins print (krun.rs/podman_gvisor.rs `hint()`).
+        crate::hints::print(crate::hints::MOUNT_INVALID);
         return EXIT_INFRASTRUCTURE;
     }
 
@@ -3649,14 +3632,7 @@ fn sandbox_pipeline(
         merged.store = Some(config::Store::Host);
     }
 
-    let allowlist_keys: Vec<&str> = [
-        (!merged.allow_domains.is_empty()).then_some("allow-domains"),
-        (!merged.connect_ports.is_empty()).then_some("connect-ports"),
-        (!merged.listen_ports.is_empty()).then_some("listen-ports"),
-    ]
-    .into_iter()
-    .flatten()
-    .collect();
+    let allowlist_keys = merged.allowlist_keys();
     // The proxy-only profile (docs/design/config.md D20, bd
     // myconfig-mo3.2.3): `network = "proxy-only"` grants only the host
     // model endpoint. It is enforced by the backends whose registry
@@ -3701,16 +3677,11 @@ fn sandbox_pipeline(
     // return, like every network gate.
     if merged.network == config::Network::Public {
         if !allowlist_keys.is_empty() {
-            eprintln!(
-                "mysbx: network = \"public\" is the broker's deny-set lane; an allowlist ({}) next to it is a second policy the lane cannot express — drop the keys or use network = \"shared\" (docs/design/config.md D21)",
-                allowlist_keys
+            return crate::hints::refuse(format_args!("network = \"public\" is the broker's deny-set lane; an allowlist ({}) next to it is a second policy the lane cannot express — drop the keys or use network = \"shared\" (docs/design/config.md D21)", allowlist_keys
                     .iter()
                     .map(|k| format!("`{k}`"))
                     .collect::<Vec<_>>()
-                    .join(", ")
-            );
-            crate::hints::print(crate::hints::ALLOWLIST_NEEDS_PROXY_ONLY);
-            return EXIT_INFRASTRUCTURE;
+                    .join(", ")), crate::hints::ALLOWLIST_NEEDS_PROXY_ONLY);
         }
         if !backends::find(backend).is_some_and(|row| row.network_public) {
             let reason = match backend {
@@ -3767,16 +3738,11 @@ fn sandbox_pipeline(
             Some(backends::Allowlist::Broker)
         );
         if !allowlist_keys.is_empty() && !broker_row {
-            eprintln!(
-                "mysbx: network = \"proxy-only\" grants only the host model endpoint; an allowlist ({}) contradicts it — the allowlist keys describe a shared network (docs/design/config.md D20/D21); drop the keys or share the network",
-                allowlist_keys
+            return crate::hints::refuse(format_args!("network = \"proxy-only\" grants only the host model endpoint; an allowlist ({}) contradicts it — the allowlist keys describe a shared network (docs/design/config.md D20/D21); drop the keys or share the network", allowlist_keys
                     .iter()
                     .map(|k| format!("`{k}`"))
                     .collect::<Vec<_>>()
-                    .join(", ")
-            );
-            crate::hints::print(crate::hints::ALLOWLIST_NEEDS_PROXY_ONLY);
-            return EXIT_INFRASTRUCTURE;
+                    .join(", ")), crate::hints::ALLOWLIST_NEEDS_PROXY_ONLY);
         }
         if !backends::find(backend).is_some_and(|row| row.network_proxy_only) {
             let reason = match backend {
@@ -3908,16 +3874,11 @@ fn sandbox_pipeline(
         // the network, an allowlist names what may be reached — both
         // cannot hold at once.
         if merged.network.is_none() {
-            eprintln!(
-                "mysbx: network = false denies the network; an allowlist ({}) contradicts it — drop the keys or share the network",
-                allowlist_keys
+            return crate::hints::refuse(format_args!("network = false denies the network; an allowlist ({}) contradicts it — drop the keys or share the network", allowlist_keys
                     .iter()
                     .map(|k| format!("`{k}`"))
                     .collect::<Vec<_>>()
-                    .join(", ")
-            );
-            crate::hints::print(crate::hints::ALLOWLIST_NEEDS_PROXY_ONLY);
-            return EXIT_INFRASTRUCTURE;
+                    .join(", ")), crate::hints::ALLOWLIST_NEEDS_PROXY_ONLY);
         }
         // The allowlist honesty rules (bd myconfig-a14,
         // bd myconfig-6di.4.4), generalized to every ENFORCING backend
@@ -3932,9 +3893,7 @@ fn sandbox_pipeline(
         // second layer on the bubblewrap path.
         if enforcing {
             if let Err(e) = nono::validate_allowlist(&merged) {
-                eprintln!("mysbx: {e}");
-                crate::hints::print(crate::hints::ALLOWLIST_NOT_ENFORCED);
-                return EXIT_INFRASTRUCTURE;
+                return crate::hints::refuse(e, crate::hints::ALLOWLIST_NOT_ENFORCED);
             }
             // The broker table's own honesty rule (bd myconfig-ew9s,
             // egress-connect.md E10 CORRECTED by review finding 3):
@@ -3949,16 +3908,17 @@ fn sandbox_pipeline(
             // clone and the dry-run return.
             if broker_pairing && !merged.allow_domains.is_empty() && merged.connect_ports.is_empty()
             {
-                eprintln!(
-                    "mysbx: allow-domains ({}) names the CONNECT lane's HOST axis, \
+                return crate::hints::refuse(
+                    format_args!(
+                        "allow-domains ({}) names the CONNECT lane's HOST axis, \
                      but no connect-ports names its PORT axis — a domains-only table \
                      promised an unrestricted port axis the Landlock fence cannot \
                      express; name the ports too (e.g. [443, 80]) \
                      (docs/design/egress-connect.md E10)",
-                    merged.allow_domains.join(", ")
+                        merged.allow_domains.join(", ")
+                    ),
+                    crate::hints::ALLOWLIST_NEEDS_PROXY_ONLY,
                 );
-                crate::hints::print(crate::hints::ALLOWLIST_NEEDS_PROXY_ONLY);
-                return EXIT_INFRASTRUCTURE;
             }
         }
     }
@@ -3996,11 +3956,7 @@ fn sandbox_pipeline(
             return EXIT_INFRASTRUCTURE;
         }
         if merged.network.is_public() {
-            eprintln!(
-                "mysbx: network = \"public\" is the broker's deny-set lane; host-service rows ({names}) next to it are a second policy the lane cannot express — drop the rows or use network = \"proxy-only\" (docs/design/config.md D34)"
-            );
-            crate::hints::print(crate::hints::HOST_SERVICES_NEED_BROKER);
-            return EXIT_INFRASTRUCTURE;
+            return crate::hints::refuse(format_args!("network = \"public\" is the broker's deny-set lane; host-service rows ({names}) next to it are a second policy the lane cannot express — drop the rows or use network = \"proxy-only\" (docs/design/config.md D34)"), crate::hints::HOST_SERVICES_NEED_BROKER);
         }
         if merged.network != config::Network::ProxyOnly {
             eprintln!(
@@ -4048,9 +4004,7 @@ fn sandbox_pipeline(
     // the refusal ahead of the state dirs, the SSH key and the clone.
     if egress.is_some() {
         if let Err(e) = bwrap::check_egress_dir(&merged.mounts, &merged.effective_state_dirs()) {
-            eprintln!("mysbx: {e}");
-            crate::hints::print(crate::hints::MOUNT_INVALID);
-            return EXIT_INFRASTRUCTURE;
+            return crate::hints::refuse(e, crate::hints::MOUNT_INVALID);
         }
     }
 
@@ -4243,9 +4197,7 @@ fn sandbox_pipeline(
     // home and `/tmp`, as in any run.
     if !preflight_only && session.is_none() {
         if let Err(msg) = ensure_state_dirs(&repo, &merged.state_dirs) {
-            eprintln!("mysbx: {msg}");
-            crate::hints::print(crate::hints::STATE_DIRS_INVALID);
-            return EXIT_INFRASTRUCTURE;
+            return crate::hints::refuse(msg, crate::hints::STATE_DIRS_INVALID);
         }
         // The `ssh-keygen` of the run: the wrapper's pin
         // (`MYSBX_SSH_KEYGEN`, this build's own closure) with the
@@ -4255,9 +4207,7 @@ fn sandbox_pipeline(
         // bind that does not exist.
         let keygen = env_or("MYSBX_SSH_KEYGEN", "ssh-keygen");
         if let Err(msg) = ensure_ssh_key(&repo, &repo.sidecar.join("state"), &keygen) {
-            eprintln!("mysbx: {msg}");
-            crate::hints::print(crate::hints::STATE_DIRS_INVALID);
-            return EXIT_INFRASTRUCTURE;
+            return crate::hints::refuse(msg, crate::hints::STATE_DIRS_INVALID);
         }
     }
 
@@ -4285,27 +4235,15 @@ fn sandbox_pipeline(
                     session::print_steps(&steps);
                 } else if !preflight_only {
                     if let Err(msg) = session::execute(session, &steps) {
-                        eprintln!("mysbx: {msg}");
-                        crate::hints::print(crate::hints::SESSION_INVALID);
-                        return EXIT_INFRASTRUCTURE;
+                        return crate::hints::refuse(msg, crate::hints::SESSION_INVALID);
                     }
                 }
             }
             session::Plan::EmptyHostRepo => {
-                eprintln!(
-                    "mysbx: cannot create the session clone: {} has no commits — there is nothing to clone (workspace.md D2)",
-                    repo.root.display()
-                );
-                crate::hints::print(crate::hints::SESSION_INVALID);
-                return EXIT_INFRASTRUCTURE;
+                return crate::hints::refuse(format_args!("cannot create the session clone: {} has no commits — there is nothing to clone (workspace.md D2)", repo.root.display()), crate::hints::SESSION_INVALID);
             }
             session::Plan::AgentBranch => {
-                eprintln!(
-                    "mysbx: cannot create the session clone: {} has a branch named `agent`, which collides with the reserved agent/mysbx/* namespace of the session branches (workspace.md D2)",
-                    repo.root.display()
-                );
-                crate::hints::print(crate::hints::SESSION_INVALID);
-                return EXIT_INFRASTRUCTURE;
+                return crate::hints::refuse(format_args!("cannot create the session clone: {} has a branch named `agent`, which collides with the reserved agent/mysbx/* namespace of the session branches (workspace.md D2)", repo.root.display()), crate::hints::SESSION_INVALID);
             }
         }
     }
@@ -4341,9 +4279,7 @@ fn sandbox_pipeline(
             }
             Ok(None) => {}
             Err(e) => {
-                eprintln!("mysbx: {e}");
-                crate::hints::print(crate::hints::REPO_UNUSABLE);
-                return EXIT_INFRASTRUCTURE;
+                return crate::hints::refuse(e, crate::hints::REPO_UNUSABLE);
             }
         }
     }
@@ -4376,9 +4312,7 @@ fn sandbox_pipeline(
             repo.sidecar.join("gcroots"),
         ] {
             if let Err(msg) = sweep_krun_run_dirs(&dir) {
-                eprintln!("mysbx: {msg}");
-                crate::hints::print(crate::hints::INFRASTRUCTURE);
-                return EXIT_INFRASTRUCTURE;
+                return crate::hints::refuse(msg, crate::hints::INFRASTRUCTURE);
             }
         }
     }
@@ -4407,9 +4341,10 @@ fn sandbox_pipeline(
         Some(raw) => match raw.trim().parse::<u32>() {
             Ok(major) => Some(major),
             Err(_) => {
-                eprintln!("mysbx: MYSBX_NODE_MAJOR = `{raw}` is not a valid nodejs major version");
-                crate::hints::print(crate::hints::INFRASTRUCTURE);
-                return EXIT_INFRASTRUCTURE;
+                return crate::hints::refuse(
+                    format_args!("MYSBX_NODE_MAJOR = `{raw}` is not a valid nodejs major version"),
+                    crate::hints::INFRASTRUCTURE,
+                );
             }
         },
     };
@@ -4739,16 +4674,15 @@ fn sandbox_pipeline(
             match env_opt("MYSBX_PODMAN_EGRESS_RELAY") {
                 Some(relay) => Some(relay),
                 None => {
-                    eprintln!(
-                        "mysbx: network = \"proxy-only\" on the podman-gvisor backend \
+                    return crate::hints::refuse(
+                        "network = \"proxy-only\" on the podman-gvisor backend \
                      needs the in-image egress relay (MYSBX_PODMAN_EGRESS_RELAY), \
                      but this build pinned none — bake mysbx-egress-relay into \
                      the container image (myconfig.ai.dev.mysbx.podman.imagePackages \
                      carries it when the host runs LiteLLM) and rebuild, or switch \
-                     the backend (docs/design/config.md D20, bd myconfig-eov2)"
+                     the backend (docs/design/config.md D20, bd myconfig-eov2)",
+                        crate::hints::EGRESS_CHANNEL_MISSING,
                     );
-                    crate::hints::print(crate::hints::EGRESS_CHANNEL_MISSING);
-                    return EXIT_INFRASTRUCTURE;
                 }
             }
         } else {
@@ -4981,9 +4915,7 @@ fn sandbox_pipeline(
                 let trusted = match podman_trusted_git_paths(&repo, workspace.clone()) {
                     Ok(paths) => paths,
                     Err(e) => {
-                        eprintln!("mysbx: {e}");
-                        crate::hints::print(crate::hints::GIT_TRUST_INVALID);
-                        return EXIT_INFRASTRUCTURE;
+                        return crate::hints::refuse(e, crate::hints::GIT_TRUST_INVALID);
                     }
                 };
                 let libgit2_trusted = libgit2_trusted_paths(&repo, workspace.clone());
@@ -5024,9 +4956,7 @@ fn sandbox_pipeline(
                 let backing = match krun::backing_paths(&merged, &repo, &trust_params) {
                     Ok(map) => map,
                     Err(e) => {
-                        eprintln!("mysbx: {e}");
-                        crate::hints::print(crate::hints::GIT_TRUST_INVALID);
-                        return EXIT_INFRASTRUCTURE;
+                        return crate::hints::refuse(e, crate::hints::GIT_TRUST_INVALID);
                     }
                 };
                 let trusted = krun_trusted_with_backing(&trusted, &backing);
@@ -5039,20 +4969,19 @@ fn sandbox_pipeline(
                 // run would bind.
                 if !preflight_only {
                     if let Err(e) = std::fs::create_dir_all(&dir) {
-                        eprintln!(
-                            "mysbx: cannot create the git trust directory {}: {e}",
-                            dir.display()
+                        return crate::hints::refuse(
+                            format_args!(
+                                "cannot create the git trust directory {}: {e}",
+                                dir.display()
+                            ),
+                            crate::hints::INFRASTRUCTURE,
                         );
-                        crate::hints::print(crate::hints::INFRASTRUCTURE);
-                        return EXIT_INFRASTRUCTURE;
                     }
                     if let Err(e) = std::fs::write(&file, git_trust_text(&trusted)) {
-                        eprintln!(
-                            "mysbx: cannot write the git trust file {}: {e}",
-                            file.display()
+                        return crate::hints::refuse(
+                            format_args!("cannot write the git trust file {}: {e}", file.display()),
+                            crate::hints::INFRASTRUCTURE,
                         );
-                        crate::hints::print(crate::hints::INFRASTRUCTURE);
-                        return EXIT_INFRASTRUCTURE;
                     }
                     git_trust_file = Some(file.clone());
                     let system_text = libgit2_trust_text(&libgit2_trusted, &trusted);
@@ -5107,15 +5036,11 @@ fn sandbox_pipeline(
                         let dir = repo.sidecar.join("scratch");
                         if !preflight_only {
                             if let Err(msg) = sweep_krun_scratch(&dir) {
-                                eprintln!("mysbx: {msg}");
-                                crate::hints::print(crate::hints::INFRASTRUCTURE);
-                                return EXIT_INFRASTRUCTURE;
+                                return crate::hints::refuse(msg, crate::hints::INFRASTRUCTURE);
                             }
                             let file = dir.join(format!("{pid}.img"));
                             if let Err(msg) = create_krun_scratch(&file, &size) {
-                                eprintln!("mysbx: {msg}");
-                                crate::hints::print(crate::hints::INFRASTRUCTURE);
-                                return EXIT_INFRASTRUCTURE;
+                                return crate::hints::refuse(msg, crate::hints::INFRASTRUCTURE);
                             }
                             krun_scratch_file = Some(file.clone());
                         }
@@ -5458,9 +5383,7 @@ fn sandbox_pipeline(
                 match ensure_krun_gc_roots(&repo, pid, &krun_pins) {
                     Ok(dir) => krun_gcroot_dir = Some(dir),
                     Err(msg) => {
-                        eprintln!("mysbx: {msg}");
-                        crate::hints::print(crate::hints::INFRASTRUCTURE);
-                        return EXIT_INFRASTRUCTURE;
+                        return crate::hints::refuse(msg, crate::hints::INFRASTRUCTURE);
                     }
                 }
             }
@@ -5485,9 +5408,7 @@ fn sandbox_pipeline(
                 let trusted = match podman_trusted_git_paths(&repo, workspace.clone()) {
                     Ok(paths) => paths,
                     Err(e) => {
-                        eprintln!("mysbx: {e}");
-                        crate::hints::print(crate::hints::GIT_TRUST_INVALID);
-                        return EXIT_INFRASTRUCTURE;
+                        return crate::hints::refuse(e, crate::hints::GIT_TRUST_INVALID);
                     }
                 };
                 let libgit2_trusted = libgit2_trusted_paths(&repo, workspace.clone());
@@ -5528,9 +5449,7 @@ fn sandbox_pipeline(
                 let backing = match krun::backing_paths(&merged, &repo, &trust_params) {
                     Ok(map) => map,
                     Err(e) => {
-                        eprintln!("mysbx: {e}");
-                        crate::hints::print(crate::hints::GIT_TRUST_INVALID);
-                        return EXIT_INFRASTRUCTURE;
+                        return crate::hints::refuse(e, crate::hints::GIT_TRUST_INVALID);
                     }
                 };
                 let trusted = krun_trusted_with_backing(&trusted, &backing);
@@ -5581,15 +5500,11 @@ fn sandbox_pipeline(
                     let dir = repo.sidecar.join("scratch");
                     if !preflight_only {
                         if let Err(msg) = sweep_krun_scratch(&dir) {
-                            eprintln!("mysbx: {msg}");
-                            crate::hints::print(crate::hints::INFRASTRUCTURE);
-                            return EXIT_INFRASTRUCTURE;
+                            return crate::hints::refuse(msg, crate::hints::INFRASTRUCTURE);
                         }
                         let file = dir.join(format!("{pid}.img"));
                         if let Err(msg) = create_krun_scratch(&file, &size) {
-                            eprintln!("mysbx: {msg}");
-                            crate::hints::print(crate::hints::INFRASTRUCTURE);
-                            return EXIT_INFRASTRUCTURE;
+                            return crate::hints::refuse(msg, crate::hints::INFRASTRUCTURE);
                         }
                         krun_scratch_file = Some(file.clone());
                     }
@@ -6074,7 +5989,9 @@ fn sandbox_pipeline(
                 Ok(a) => a,
                 Err(e) => {
                     eprintln!("mysbx: {e}");
-                    crate::hints::print(crate::hints::MOUNT_INVALID);
+                    // The builder's own row (PR-119 finding 11), never
+                    // the blanket mount-invalid the site printed.
+                    crate::hints::print(e.hint());
                     return EXIT_INFRASTRUCTURE;
                 }
             };
@@ -6192,9 +6109,7 @@ fn sandbox_pipeline(
             let root = match detach::runtime_root_from_env() {
                 Ok(r) => r,
                 Err(e) => {
-                    eprintln!("mysbx: {e}");
-                    crate::hints::print(crate::hints::XDG_RUNTIME_DIR_UNSET);
-                    return EXIT_INFRASTRUCTURE;
+                    return crate::hints::refuse(e, crate::hints::XDG_RUNTIME_DIR_UNSET);
                 }
             };
             let workspace = match &session {
@@ -6204,17 +6119,16 @@ fn sandbox_pipeline(
             let paths = match detach::paths(&root, &repo.root, &workspace) {
                 Ok(p) => p,
                 Err(e) => {
-                    eprintln!("mysbx: {e}");
-                    crate::hints::print(crate::hints::XDG_RUNTIME_DIR_UNSET);
-                    return EXIT_INFRASTRUCTURE;
+                    return crate::hints::refuse(e, crate::hints::XDG_RUNTIME_DIR_UNSET);
                 }
             };
             let self_exe = match std::env::current_exe() {
                 Ok(p) => p.to_string_lossy().into_owned(),
                 Err(e) => {
-                    eprintln!("mysbx: cannot locate my own executable: {e}");
-                    crate::hints::print(crate::hints::INFRASTRUCTURE);
-                    return EXIT_INFRASTRUCTURE;
+                    return crate::hints::refuse(
+                        format_args!("cannot locate my own executable: {e}"),
+                        crate::hints::INFRASTRUCTURE,
+                    );
                 }
             };
             for arg in detach::launcher_argv(
@@ -6319,16 +6233,17 @@ fn sandbox_pipeline(
         }
         sources.retain(|s| s != &waypipe_dir && Some(s) != egress.as_ref().map(|p| &p.broker_dir));
         if let Some(socket) = find_unix_socket(&sources) {
-            eprintln!(
-                "mysbx: network = \"proxy-only\" on the podman-gvisor backend opens the \
+            return crate::hints::refuse(
+                format_args!(
+                    "network = \"proxy-only\" on the podman-gvisor backend opens the \
                  gofer's host Unix-socket channel (runsc host-uds=open), and the bind \
                  source {} contains a Unix socket — a second channel the profile \
                  does not grant. Remove the socket or drop it from the binds \
                  (docs/design/config.md D20, bd myconfig-eov2)",
-                socket.display()
+                    socket.display()
+                ),
+                crate::hints::INFRASTRUCTURE,
             );
-            crate::hints::print(crate::hints::INFRASTRUCTURE);
-            return EXIT_INFRASTRUCTURE;
         }
     }
 
@@ -6964,9 +6879,10 @@ fn run_with_result(
                 .collect(),
         };
         record_result(&record, repo, result_path.as_deref());
-        eprintln!("mysbx: cannot exec the backend: {e}");
-        crate::hints::print(crate::hints::BACKEND_CANNOT_START);
-        EXIT_INFRASTRUCTURE
+        crate::hints::refuse(
+            format_args!("cannot exec the backend: {e}"),
+            crate::hints::BACKEND_CANNOT_START,
+        )
     };
     // The run gets its OWN process group — the same rule as
     // once_run_wait (cli.md D22): the cancellation must reach the
@@ -7197,6 +7113,12 @@ fn record_refusal_result(flags: &Flags, payload: &bwrap::Payload) {
 /// file — and point the operator at it on stderr (stdout is the
 /// payload's, cli.md D9). The pointer line goes to stderr in both
 /// cases (D5).
+///
+/// SIDE EFFECTS beyond the write: [`result::mark_recorded`] flips
+/// the recorded flag (the teardown of a `--result` run relies on
+/// it), and a `session_result` whose `clones/` directory does not
+/// exist yet (a session refused before its first clone) is CREATED
+/// inside the sidecar — the refusal is still recorded.
 ///
 /// A failure to WRITE the result does not change the run's outcome:
 /// the payload ran, its state is what it is, and the exit code comes
@@ -8004,7 +7926,7 @@ fn credential_env_key(env: &std::collections::BTreeMap<String, String>) -> Optio
 /// error (a canonicalize failure, a deny-path outside its mount,
 /// an unparseable file) stays the generic `config-broken` class it
 /// always was.
-fn hint_for_merge_error(e: &merge::Error) -> &'static str {
+pub(crate) fn hint_for_merge_error(e: &merge::Error) -> &'static str {
     match e {
         merge::Error::HomeExposed { .. } => crate::hints::HOME_EXPOSED,
         merge::Error::EnvOverride { .. } => crate::hints::ENV_OVERRIDE,
@@ -8085,10 +8007,11 @@ fn forwarded_env_vars(merged: &merge::Merged) -> Vec<String> {
 
 /// The dotenv/credential-shaped file-name shapes the deny-scan walk
 /// reports (config.md D37): curated from omac's deny-scan list. A name
-/// matches when its basename equals one of the exact names or starts
-/// with `.env` (the `.env`, `.envrc`, `.env.local` family).
+/// matches when its basename equals one of the exact names, starts
+/// with `.env` (the `.env`, `.envrc`, `.env.local` family — the
+/// prefix subsumes `.envrc`, which is why it is not listed), or a
+/// `.pem`/`.key`/`.p12`/`.pfx` extension.
 pub const DENY_SCAN_NAMES: &[&str] = &[
-    ".envrc",
     ".netrc",
     ".npmrc",
     ".pgpass",
@@ -8126,8 +8049,6 @@ fn deny_scan_shaped(file_name: &str) -> bool {
 /// leave the granted tree entirely; the mask binds stay the
 /// enforcement, the walk is only the report.
 pub fn deny_scan_walk(merged: &merge::Merged, repo_root: &std::path::Path) -> Vec<String> {
-    let masked: std::collections::BTreeSet<&str> =
-        merged.masked.iter().map(String::as_str).collect();
     let mut findings: Vec<String> = Vec::new();
     let mut sources: Vec<std::path::PathBuf> = merged
         .mounts
@@ -8139,11 +8060,14 @@ pub fn deny_scan_walk(merged: &merge::Merged, repo_root: &std::path::Path) -> Ve
     let push_finding =
         |src: &std::path::Path, entry_rel: &std::path::Path, findings: &mut Vec<String>| {
             let rel = entry_rel.to_string_lossy().into_owned();
-            // Already-masked paths in the WORKSPACE are the policy doing its
-            // job — the walk reports the gaps, not the coverage. (A mount
-            // source has no masked paths by construction: `masked` names
-            // workspace paths only.)
-            if src == repo_root && masked.contains(rel.trim_end_matches('/')) {
+            // Already-masked paths in the WORKSPACE are the policy doing
+            // its job — the walk reports the gaps, not the coverage. The
+            // comparison is PATH-BASED, like mask-wins-over-protect (D37):
+            // a masked DIRECTORY covers every credential-shaped file
+            // inside it, not just its own entry (`Merged::masked_covers`,
+            // the one shared idiom). (A mount source has no masked paths
+            // by construction: `masked` names workspace paths only.)
+            if src == repo_root && merged.masked_covers(&rel) {
                 return;
             }
             findings.push(format!(
@@ -8471,15 +8395,11 @@ fn init(args: &[String]) -> i32 {
     let repo = match repo::resolve_cwd() {
         Ok(r) => r,
         Err(e) => {
-            eprintln!("mysbx: {e}");
-            crate::hints::print(crate::hints::REPO_UNUSABLE);
-            return EXIT_INFRASTRUCTURE;
+            return crate::hints::refuse(e, crate::hints::REPO_UNUSABLE);
         }
     };
     if let Err(msg) = ensure_sidecar(&repo) {
-        eprintln!("mysbx: {msg}");
-        crate::hints::print(crate::hints::INFRASTRUCTURE);
-        return EXIT_INFRASTRUCTURE;
+        return crate::hints::refuse(msg, crate::hints::INFRASTRUCTURE);
     }
     match ensure_sidecar_config(&repo, true) {
         Ok(Outcome::Created) => {}
@@ -8489,18 +8409,14 @@ fn init(args: &[String]) -> i32 {
             // adds the discovered-but-unapproved git dirs to it.
             if approve_git_dirs {
                 if let Err(msg) = approve_git_dirs_in_existing_config(&repo) {
-                    eprintln!("mysbx: {msg}");
-                    crate::hints::print(crate::hints::INFRASTRUCTURE);
-                    return EXIT_INFRASTRUCTURE;
+                    return crate::hints::refuse(msg, crate::hints::INFRASTRUCTURE);
                 }
             } else {
                 println!("## exists: {}", repo.sidecar.join("config.toml").display());
             }
         }
         Err(msg) => {
-            eprintln!("mysbx: {msg}");
-            crate::hints::print(crate::hints::INFRASTRUCTURE);
-            return EXIT_INFRASTRUCTURE;
+            return crate::hints::refuse(msg, crate::hints::INFRASTRUCTURE);
         }
     }
     0
@@ -8534,9 +8450,7 @@ fn edit(args: &[String]) -> i32 {
     let repo = match repo::resolve_cwd() {
         Ok(r) => r,
         Err(e) => {
-            eprintln!("mysbx: {e}");
-            crate::hints::print(crate::hints::REPO_UNUSABLE);
-            return EXIT_INFRASTRUCTURE;
+            return crate::hints::refuse(e, crate::hints::REPO_UNUSABLE);
         }
     };
     // Resolve the editor BEFORE creating anything: a run that cannot
@@ -8544,24 +8458,18 @@ fn edit(args: &[String]) -> i32 {
     let editor = match editor_command() {
         Ok(e) => e,
         Err(msg) => {
-            eprintln!("mysbx: {msg}");
-            crate::hints::print(crate::hints::INFRASTRUCTURE);
-            return EXIT_INFRASTRUCTURE;
+            return crate::hints::refuse(msg, crate::hints::INFRASTRUCTURE);
         }
     };
     if let Err(msg) = ensure_sidecar(&repo) {
-        eprintln!("mysbx: {msg}");
-        crate::hints::print(crate::hints::INFRASTRUCTURE);
-        return EXIT_INFRASTRUCTURE;
+        return crate::hints::refuse(msg, crate::hints::INFRASTRUCTURE);
     }
     // `false`: editing approves nothing — the git-dir approval stays
     // the explicit `mysbx init` (config.md D13).
     // The operator can of course write approvals in the editor that is
     // about to open, which is the point.
     if let Err(msg) = ensure_sidecar_config(&repo, false) {
-        eprintln!("mysbx: {msg}");
-        crate::hints::print(crate::hints::CONFIG_BROKEN);
-        return EXIT_INFRASTRUCTURE;
+        return crate::hints::refuse(msg, crate::hints::CONFIG_BROKEN);
     }
     let config = repo.sidecar.join("config.toml");
     let (bin, editor_args) = editor.split_first().expect("non-empty, see editor_command");
@@ -8571,9 +8479,10 @@ fn edit(args: &[String]) -> i32 {
     // it owns the terminal and its exit code propagates unchanged (D8).
     use std::os::unix::process::CommandExt;
     let e = cmd.exec();
-    eprintln!("mysbx: cannot exec {bin}: {e}");
-    crate::hints::print(crate::hints::INFRASTRUCTURE);
-    EXIT_INFRASTRUCTURE
+    crate::hints::refuse(
+        format_args!("cannot exec {bin}: {e}"),
+        crate::hints::INFRASTRUCTURE,
+    )
 }
 
 /// The editor to run, as a command vector: `$EDITOR` when set,
@@ -8677,15 +8586,11 @@ fn ssh_pubkey(args: &[String], dry_run: bool) -> i32 {
     let repo = match repo::resolve_cwd() {
         Ok(r) => r,
         Err(e) => {
-            eprintln!("mysbx: {e}");
-            crate::hints::print(crate::hints::REPO_UNUSABLE);
-            return EXIT_INFRASTRUCTURE;
+            return crate::hints::refuse(e, crate::hints::REPO_UNUSABLE);
         }
     };
     if let Err(msg) = require_initialized_sidecar(&repo) {
-        eprintln!("mysbx: {msg}");
-        crate::hints::print(crate::hints::INIT_REQUIRED);
-        return EXIT_INFRASTRUCTURE;
+        return crate::hints::refuse(msg, crate::hints::INIT_REQUIRED);
     }
     // The merged layers decide whether the key is on (D22); the load
     // also validates both files, like every run path.
@@ -8704,9 +8609,7 @@ fn ssh_pubkey(args: &[String], dry_run: bool) -> i32 {
             }) {
             Ok(m) => m,
             Err(e) => {
-                eprintln!("mysbx: {e}");
-                crate::hints::print(crate::hints::CONFIG_BROKEN);
-                return EXIT_INFRASTRUCTURE;
+                return crate::hints::refuse(e, crate::hints::CONFIG_BROKEN);
             }
         };
     let dir = merged.ssh_store_dir(&repo.sidecar);
@@ -8727,9 +8630,7 @@ fn ssh_pubkey(args: &[String], dry_run: bool) -> i32 {
     if !pair_exists {
         let keygen = env_or("MYSBX_SSH_KEYGEN", "ssh-keygen");
         if let Err(msg) = ensure_ssh_key(&repo, &repo.sidecar.join("state"), &keygen) {
-            eprintln!("mysbx: {msg}");
-            crate::hints::print(crate::hints::INFRASTRUCTURE);
-            return EXIT_INFRASTRUCTURE;
+            return crate::hints::refuse(msg, crate::hints::INFRASTRUCTURE);
         }
     }
     match std::fs::read_to_string(&public) {
@@ -12500,7 +12401,11 @@ mod final_message_tests {
         // The walk is REPORT-ONLY (config.md D37): one host-side
         // shallow walk of the ro mount sources and the workspace
         // root, collecting dotenv/credential-shaped files. A MASKED
-        // workspace path is the policy doing its job — not a finding.
+        // workspace path is the policy doing its job — not a finding,
+        // and a masked DIRECTORY covers every shaped file INSIDE it
+        // (the comparison is path-based, like mask-wins-over-protect:
+        // a masked `.aws/` swallows `.aws/credentials`, not just its
+        // own entry — the walk reports the gaps, not the coverage).
         // An rw mount is NOT walked (its grant is already writable,
         // the report says so) — only ro sources are.
         let base =
@@ -12517,6 +12422,13 @@ mod final_message_tests {
             "x",
         )
         .unwrap();
+        std::fs::create_dir_all(base.join("repo/.aws")).unwrap();
+        std::fs::write(base.join("repo/.aws/id_rsa"), "ssh-ed25519 x").unwrap();
+        // A lookalike PREFIX sibling must still warn: the coverage
+        // check is component-based ("{m}/"), not string-prefix — a
+        // masked `.aws/` must not swallow `.awsx/id_rsa`.
+        std::fs::create_dir_all(base.join("repo/.awsx")).unwrap();
+        std::fs::write(base.join("repo/.awsx/id_rsa"), "ssh-ed25519 x").unwrap();
         let ro_source = base.join("granted-ro");
         std::fs::create_dir_all(ro_source.join("sub")).unwrap();
         std::fs::write(ro_source.join("sub/id_rsa"), "ssh-ed25519 x").unwrap();
@@ -12561,7 +12473,7 @@ mod final_message_tests {
             profile: None,
             default_agent: None,
             must_use_session: false,
-            masked: vec![".envrc".to_string()],
+            masked: vec![".envrc".to_string(), ".aws/".to_string()],
             protected: Vec::new(),
             hygiene_default: false,
             multiplexer: crate::config::Multiplexer::None,
@@ -12570,7 +12482,9 @@ mod final_message_tests {
         let findings = deny_scan_walk(&merged, &base.join("repo"));
         let joined = findings.join("\n");
         // The unmasked .env in the workspace IS a finding; the masked
-        // .envrc is NOT (the mask covers it).
+        // .envrc is NOT (the mask covers it), and neither is the
+        // shaped file INSIDE the masked `.aws/` directory — a masked
+        // tree produces no coverage noise.
         assert!(joined.contains(".env"), "{joined}");
         assert!(joined.contains("server.pem"), "{joined}");
         assert!(
@@ -12580,6 +12494,14 @@ mod final_message_tests {
         assert!(
             !joined.contains(".envrc"),
             "a masked path is no finding: {joined}"
+        );
+        assert!(
+            !joined.contains(".aws/"),
+            "a masked directory covers its shaped files: {joined}"
+        );
+        assert!(
+            joined.contains(".awsx/id_rsa"),
+            "a lookalike prefix sibling is NOT covered by the mask: {joined}"
         );
         assert!(
             !joined.contains(".npmrc"),

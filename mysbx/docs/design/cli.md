@@ -1151,7 +1151,11 @@ Landlock-fenced, E1/E10). The same sentence rides the log's `deny`
 `why` ([egress.md](./egress.md) E4's `why` vocabulary), and
 `mysbx diagnose egress` renders it as the run's `guidance:` line
 — one vocabulary, extracted verbatim, never re-worded, so the
-live answer and the report cannot drift. The response is data,
+live answer and the report cannot drift (since bd
+myconfig-urlf: one line PER DENIAL — the hint names its own
+target — and the marker that pairs the answer body with the
+extraction is a single named constant, `diagnose::DENY_MARKER`).
+The response is data,
 never a dialog (the non-interactive doctrine): no approval prompt
 lives in the channel, and the operator's edit is a separate act
 between runs.
@@ -1217,6 +1221,42 @@ to leak one descriptor and pin its deleted inode), and a poll that
 finds a different identity on disk — a later run REUSING the swept
 pid's directory — re-opens and re-tails the new file instead of
 staying silent on the old inode.
+
+**urlf amendments (bd myconfig-urlf).** The source enumeration
+moved into `diagnose::sources`, shared with the summarizing
+verb's `read_logs` — the "the same sources `diagnose egress`
+reads" claim of this record is now a compiler-checked fact, not
+prose. The teaching marker is one named constant
+(`diagnose::DENY_MARKER`): the broker's deny answer body is BUILT
+from it and the report's guidance extraction SEARCHES for it, so a
+rewording can no longer break the pair. And the report renders one
+`guidance:` line PER DENIAL — the hint names its own target, so a
+multi-denial run no longer hides its second and later targets
+behind `--verbose`.
+
+**70zp amendment — terminal-escape sanitization (bd
+myconfig-70zp, the idea file's item 6).** The one untrusted string
+that rides mysbx's own output is the CONNECT target inside a deny
+`why` (the payload authors the request line; `parse_line` unquotes
+the broker's JSON escapes back into raw bytes). Every operator-
+facing rendering of it — `diagnose egress`'s `guidance:` lines and
+`--verbose` trailing lines, `watch egress`'s live decision lines —
+goes through `diagnose::terminal_safe`: terminal-control sequences
+(CSI, OSC, the bare-ESC forms), the remaining C0/C1/DEL and the bidi
+overrides each collapse to one visible U+FFFD, so a hostile target
+cannot color, retitle, overstrike or reorder the operator's terminal
+and cannot silently shrink into a lookalike hostname either. The
+boundary is deliberately NOT everything mysbx prints: the log file
+keeps faithful bytes (it is data, already JSON-escaped by the
+broker's writer), the deny ANSWER body rides the payload's own
+connection, `--json` output quotes its strings, and broker-authored
+prose, config paths and session names (grammar-validated) stay
+verbatim. The same reasoning hardened the marker extraction
+(`deny_guidance` now takes the LAST marker): the broker appends its
+hint at the end of the `why`, so a payload planting the marker text
+inside its own target cannot select what the report renders as
+guidance.
+
 ### D34: `mysbx check` — the merged-config printout and the static invariants (bd myconfig-nj1s)
 
 `mysbx check` is the pure verb of the transparency workstream
@@ -1358,6 +1398,38 @@ host-adaptive test (`a_real_run_warns_the_sysctl_gate…`) holds on
 a hardened host (no warnings) and a permissive one alike.
 Informational on `podman-gvisor` (Sentry's own kernel surface),
 irrelevant on the VM backends (a guest kernel).
+
+**Every-file completion (bd myconfig-4g4s).** AC2's "every
+exit-70 refusal path" is closed beyond lib.rs: the host-side
+verbs (`detach.rs`'s attach/launch/inner registry paths,
+`sessionverbs.rs`, `worktreeverbs.rs`, `handoff.rs`, `tui.rs`,
+`status.rs`, `diagnose.rs`, `watch.rs`) print their IDs the same
+way — reusing the existing rows wherever the problem class is
+the same (`repo-unusable` for the cwd resolver, `session-invalid`
+for unknown sessions and broken clones, `detach-refused` for the
+one-per-workspace and no-run-to-attach refusals), and appending
+one row per genuinely NEW class: `dtach-unavailable`,
+`session-in-use` (a live detached run owns the clone),
+`session-work-unmerged` (destroy's data-loss guard),
+`session-merge-refused` (detached HEAD, dirty tree, conflict) and
+`worktree-invalid`. The nono grant builder gained the
+error→hint `hint()` twin the podman/krun builders already have —
+its ListenPortsOnly/DomainUrlForm refusals print
+`allowlist-not-enforced` (the rows the upstream gates print for
+the same refusals), and the call site's blanket `mount-invalid`
+is gone. The merge-error collapse is gone from the read-only
+verbs too: `status`/`check` print `hint_for_merge_error(&e)`
+instead of the blanket `config-broken`, so a `check` run on a
+home-exposing or env-overriding configuration emits the same
+specific row a run would. The sysctl gate's podman-gvisor arm
+is the informational form of `sysctl_checks`: an out-of-range
+value renders as an OK line carrying the note (the payload runs
+under Sentry's own kernel surface), never a counted WARN — the
+host's posture cannot flip doctor's summary on that backend. A
+dead-row census test guards the registry itself: every row's
+constant must be named outside `hints.rs` (a print site, a map
+twin or a pinning assertion), so a row can no longer go dead
+silently.
 
 ## Non-goals
 

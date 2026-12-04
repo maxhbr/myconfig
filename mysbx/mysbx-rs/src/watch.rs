@@ -5,7 +5,9 @@
 //! docs/design/egress.md E4/E7).
 //!
 //! A `tail -f` with the reader's line model: the same sources
-//! `mysbx diagnose egress` reads — the surviving per-run
+//! `mysbx diagnose egress` reads — by construction, both verbs
+//! enumerate them through [`crate::diagnose::sources`] (bd
+//! myconfig-urlf): the surviving per-run
 //! `<sidecar>/egress/<pid>/decisions.jsonl` files plus the durable
 //! `<sidecar>/egress/log.jsonl` — but followed until interrupted
 //! instead of summarized. The live per-run files show a running
@@ -120,8 +122,7 @@ pub fn run(args: &[String], verbose_flag: bool) -> i32 {
     let repo = match crate::repo::resolve_cwd() {
         Ok(repo) => repo,
         Err(e) => {
-            eprintln!("mysbx: {e}");
-            return crate::EXIT_INFRASTRUCTURE;
+            return crate::hints::refuse(e, crate::hints::REPO_UNUSABLE);
         }
     };
     let log_root = repo.sidecar.join("egress");
@@ -193,7 +194,6 @@ fn dedupe_remember(seen: &mut std::collections::HashSet<String>, line: &str) {
 fn follow(root: &std::path::Path, only: Option<u32>, verbose: bool) -> i32 {
     use std::os::unix::fs::MetadataExt as _;
     let mut sources: Vec<Tailed> = Vec::new();
-    let durable = root.join("log.jsonl");
     // The dedupe memory (finding 13): lines already printed from a
     // per-run source, keyed by exact line bytes — recorded on the
     // per-run prints, consulted ONLY for lines read from
@@ -202,28 +202,23 @@ fn follow(root: &std::path::Path, only: Option<u32>, verbose: bool) -> i32 {
     loop {
         // Re-discover the run directories every poll: a new broker
         // binds a new `<pid>/decisions.jsonl`, and a swept one is
-        // gone. `read_logs`'s sources are exactly the diagnose
-        // reader's.
-        let mut candidates: Vec<PathBuf> = Vec::new();
-        if let Ok(entries) = std::fs::read_dir(root) {
-            for entry in entries.flatten() {
-                let name = entry.file_name().to_string_lossy().into_owned();
-                let Ok(pid) = name.parse::<u32>() else {
-                    continue;
-                };
-                if only.map(|want| pid != want).unwrap_or(false) {
-                    continue;
-                }
-                candidates.push(entry.path().join("decisions.jsonl"));
-            }
-        }
-        candidates.push(durable.clone());
+        // gone. The discovery IS `diagnose::sources` (bd
+        // myconfig-urlf) — the same helper `read_logs` summarizes
+        // from, so the two verbs cannot drift on what counts as a
+        // source. A poll that cannot list the root retries next
+        // cycle (the diagnose verb is the one that reports an
+        // unreadable sidecar; the watcher's `follow` loop must keep
+        // tailing what it can).
+        let (runs, durable) = crate::diagnose::sources(root, only)
+            .unwrap_or_else(|_| (Vec::new(), crate::diagnose::durable_path(root)));
+        let mut candidates: Vec<PathBuf> = runs.into_iter().map(|(_, path)| path).collect();
         // PR-119 round-2 I: a source that is no longer a candidate —
         // its run swept, or the `--run` filter changed nothing but
         // the directory vanished — is DROPPED, handle and all: the
         // handle held a deleted inode open (one leaked descriptor
         // per swept run) and a later run reusing the pid would have
         // appended to a NEW file the stale handle never saw.
+        candidates.push(durable.clone());
         sources.retain(|t| candidates.contains(&t.path));
         for path in candidates {
             let tailed = match sources.iter_mut().find(|t| t.path == path) {
@@ -352,6 +347,13 @@ fn follow(root: &std::path::Path, only: Option<u32>, verbose: bool) -> i32 {
                     if is_durable && only.is_some_and(|want| decision.pid != Some(want)) {
                         continue;
                     }
+                    // The `why` is the one field that can carry
+                    // payload-controlled bytes (a CONNECT target
+                    // inside a deny), so the live line renders through
+                    // the same terminal boundary the summarizing verb
+                    // uses (bd myconfig-70zp); the `raw:` print below
+                    // needs nothing — the broker's JSON writer already
+                    // escapes every control byte.
                     println!(
                         "{} {} {}  {}",
                         decision
@@ -363,7 +365,7 @@ fn follow(root: &std::path::Path, only: Option<u32>, verbose: bool) -> i32 {
                             .map(|p| p.to_string())
                             .unwrap_or_else(|| "-".to_owned()),
                         decision.event,
-                        decision.why
+                        crate::diagnose::terminal_safe(&decision.why)
                     );
                     if verbose {
                         println!("  raw: {line}");
