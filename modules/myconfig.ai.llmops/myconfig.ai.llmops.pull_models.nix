@@ -24,6 +24,7 @@ let
     name = "pull-models";
     runtimeInputs = with pkgs; [
       python3Packages.huggingface-hub
+      curl
       jq
       coreutils
     ];
@@ -63,6 +64,38 @@ let
 
       [[ -f "$MODELS_JSON" ]] || err "File $MODELS_JSON not found"
 
+      # Fallback path when `hf download` fails (e.g. 429 from the
+      # HuggingFace API rate limit): enumerate the repo files via the
+      # public tree API and fetch each matching file directly from
+      # https://huggingface.co/<repo>/resolve/main/<path> with curl,
+      # which retries on 429/5xx (`--retry`) and resumes partial files
+      # (`-C -`, relevant when the interrupted `hf download` left a
+      # partial file behind).
+      download_curl() {
+          local repo="$1" include="$2" target_dir="$3"
+          local ref="main"
+
+          local tree_json
+          tree_json=$(curl -fsSL --retry 5 --retry-delay 10 --retry-all-errors \
+              "https://huggingface.co/api/models/$repo/tree/$ref?recursive=true") || return 1
+
+          local path
+          while IFS= read -r path; do
+              [[ -z "$path" ]] && continue
+              local out="$target_dir/$path"
+              mkdir -p "$(dirname "$out")"
+              curl -fsSL --retry 5 --retry-delay 10 --retry-all-errors -C - \
+                  "https://huggingface.co/$repo/resolve/$ref/$path" \
+                  -o "$out" || return 1
+          done < <(jq -r --arg include "$include" '
+              .[] | select(.type == "file") | .path |
+              select(
+                if $include == "*" then true
+                elif $include endswith "/*" then startswith($include[:-2])
+                else . == $include end
+              )' <<<"$tree_json")
+      }
+
       download() {
           local repo="$1" include="$2" target_dir="$3"
           target_dir="''${target_dir/#\~/$HOME}"
@@ -76,7 +109,10 @@ let
           set -x
           if ! hf download "$repo" --include "$include" --local-dir "$target_dir"; then
               set +x
-              err "hf download failed for $repo (include=$include)"
+              warn "hf download failed for $repo (include=$include), falling back to direct curl download"
+              download_curl "$repo" "$include" "$target_dir" || err "fallback download failed for $repo (include=$include)"
+          else
+              set +x
           fi
           set +x
 
