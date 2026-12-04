@@ -13401,6 +13401,63 @@ fn diagnose_egress_renders_the_teaching_guidance_of_a_denial() {
 }
 
 #[test]
+fn diagnose_egress_renders_a_payload_crafted_hint_without_terminal_controls() {
+    // bd myconfig-70zp: the guidance line carries the payload's own
+    // CONNECT target inside the recorded hint — a hostile target
+    // smuggles CSI/OSC bytes into the hostname, the reader unquotes
+    // them back, and the report must render them inert (one visible
+    // U+FFFD per sequence) instead of letting them color, retitle
+    // or hide text in the operator's terminal.
+    let (inv, _repo, sidecar) = fixture("diagnose-egress-sanitize", &[]);
+    let dir = sidecar.join("egress").join("4242");
+    std::fs::create_dir_all(&dir).unwrap();
+    // The broker's own writer escapes control bytes into `\u001b`-style
+    // JSON escapes (the ESC, the OSC's BEL); `parse_line` unquotes them
+    // back into the `why`, which is how the untrusted bytes reach the
+    // report's println. The `[8m`/`]0;` payload rides them verbatim.
+    let hostile = r"git\u001b[8m\u001b]0;pwned\u0007hub.example";
+    let why = format!(
+        "pid 9 uid 0 -> {h}:443: host {h} is not in the allowed domains; \
+         mysbx: egress denied: {h}:443 is not in the broker's CONNECT lane. \
+         The operator allows a target with the `allow-domains`/`connect-ports` or \
+         `[[host-services]]` keys of the sidecar config.toml (`mysbx edit`), and \
+         `mysbx diagnose egress` reads past decisions back.",
+        h = hostile
+    );
+    std::fs::write(
+        dir.join("decisions.jsonl"),
+        format!("{{\"ts\":11,\"pid\":4242,\"event\":\"deny\",\"why\":\"{why}\"}}\n"),
+    )
+    .unwrap();
+    let (code, stdout, stderr) = run_command(spawn_with_args(&inv, &["diagnose", "egress"]));
+    assert_eq!(code, 0, "stderr: {stderr}");
+    let guidance = stdout
+        .lines()
+        .find(|l| l.contains("guidance:"))
+        .unwrap_or_else(|| panic!("the guidance line prints: {stdout}"));
+    assert!(
+        !guidance.contains('\u{1b}'),
+        "no ESC reaches the terminal: {guidance:?}"
+    );
+    assert!(
+        !guidance.contains('\u{7}'),
+        "no BEL reaches the terminal: {guidance:?}"
+    );
+    assert!(
+        guidance.contains('\u{fffd}'),
+        "the hostile target stays visible: {guidance:?}"
+    );
+    // `--verbose`'s trailing deny line is sanitized the same way.
+    let (code, verbose, stderr) =
+        run_command(spawn_with_args(&inv, &["diagnose", "egress", "--verbose"]));
+    assert_eq!(code, 0, "stderr: {stderr}");
+    assert!(
+        !verbose.contains('\u{1b}'),
+        "no ESC in the verbatim lines either: {verbose:?}"
+    );
+}
+
+#[test]
 fn diagnose_egress_json_is_one_object_per_run() {
     let (inv, _repo, sidecar) = fixture("diagnose-egress-json", &[]);
     for pid in ["7", "9"] {
@@ -13708,6 +13765,66 @@ fn watch_egress_run_filter_prints_a_live_runs_lines_whose_pids_are_the_brokers()
     );
     // A run directory the filter excludes joins nothing.
     assert!(!out.contains("4242"), "unfiltered runs stay away: {out}");
+}
+
+#[test]
+fn watch_egress_renders_a_payload_crafted_deny_line_without_terminal_controls() {
+    // bd myconfig-70zp: the deny `why` carries the payload's own
+    // CONNECT target — a hostile target smuggles a CSI sequence and
+    // an OSC title-set into the hostname. The watcher's pretty line
+    // renders them inert (one visible U+FFFD per sequence, nothing
+    // the terminal interprets), while the raw JSONL `--verbose` print
+    // keeps the broker's own escaping.
+    let (inv, _repo, sidecar) = fixture("watch-sanitize", &[]);
+    let egress = sidecar.join("egress");
+    let run = egress.join("4242");
+    std::fs::create_dir_all(&run).unwrap();
+    std::fs::write(
+        run.join("decisions.jsonl"),
+        concat!(
+            r#"{"ts":10,"pid":4242,"event":"listen","why":"chan -> 127.0.0.1:4000"}"#,
+            "\n",
+        ),
+    )
+    .unwrap();
+    // The broker's own writer escapes the ESC bytes (\u001b) in the
+    // JSONL file — `parse_line` unquotes them back into the `why`, so
+    // the untrusted bytes reach the println exactly this way.
+    let fresh = concat!(
+        r#"{"ts":11,"pid":4242,"event":"deny","why":"pid 9 uid 0 -> git\u001b[31m\u001b]0;pwned\u0007hub.example:443: host not in the allowed domains; mysbx: egress denied: git\u001b[31m\u001b]0;pwned\u0007hub.example:443 is not in the broker's CONNECT lane."}"#,
+        "\n",
+    );
+    let (_code, out) = watch_until(
+        &inv,
+        &["watch", "egress"],
+        &run.join("decisions.jsonl"),
+        fresh,
+        "11 4242 deny",
+    );
+    // The pretty line carries no byte a terminal interprets: no ESC,
+    // no BEL — each stripped sequence leaves one visible U+FFFD, so
+    // the hostile target cannot hide (and cannot shrink into a
+    // lookalike hostname either).
+    let pretty = out
+        .lines()
+        .find(|l| l.starts_with("11 4242 deny"))
+        .unwrap_or_else(|| panic!("the deny line prints: {out}"));
+    assert!(
+        !pretty.contains('\u{1b}'),
+        "no ESC reaches the terminal: {pretty:?}"
+    );
+    assert!(
+        !pretty.contains('\u{7}'),
+        "no BEL reaches the terminal: {pretty:?}"
+    );
+    assert!(
+        pretty.contains('\u{fffd}'),
+        "the stripped sequences stay visible: {pretty:?}"
+    );
+    assert!(
+        pretty.contains("443 is not in the broker's CONNECT lane"),
+        "{pretty}"
+    );
 }
 
 #[test]
