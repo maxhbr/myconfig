@@ -21,22 +21,22 @@ let
   qwen4_35B-A3B = import ./Qwen4-35B-A3B.nix { inherit modelsPullDir; };
   qwen3_6_35B-A3B-multiGpu = qwen3_6_35B-A3B.multiGpuModels;
   qwen3_8_27B-multiGpu = qwen3_8_27B.multiGpuModels;
-  hy3-multiGpu = hy3.multiGpuModels;
-  ornith = import ./Ornith-1.0-35B.nix { inherit modelsPullDir; };
+  # hy3-multiGpu = hy3.multiGpuModels;
+  # ornith = import ./Ornith-1.0-35B.nix { inherit modelsPullDir; };
   qwen3_235B = import ./Qwen3-235B-A22B.nix { inherit modelsPullDir; };
   qwen3_8_27B = import ./Qwen3.8-27B.nix {
     inherit modelsPullDir;
     sharpTemplate = ../../../modules/myconfig.ai.llmops/myconfig.ai.llmops.llama-cpp/templates/sharp.jinja;
   };
-  hy3 = import ./Hy3-Q2_K_L.nix { inherit modelsPullDir; };
-  nanbeige4_3_33B = import ./Nanbeige4.3-33B-GGUF.nix { inherit modelsPullDir; };
+  # hy3 = import ./Hy3-Q2_K_L.nix { inherit modelsPullDir; };
+  # nanbeige4_3_33B = import ./Nanbeige4.3-33B-GGUF.nix { inherit modelsPullDir; };
   # The `-MTP` entries need a llama.cpp build with the qwen4exp MTP
   # graph — mainline ships it since the merge of #29761 (llama.cpp
   # v0.6.0), which the pinned nixpkgs already builds, so the stock
   # build is used everywhere.
-  qwen38_flash_next = import ./Qwen3.8-Flash-Next.nix {
-    inherit modelsPullDir;
-  };
+  # qwen38_flash_next = import ./Qwen3.8-Flash-Next.nix {
+  # inherit modelsPullDir;
+  # };
   nex_n25_mini = import ./Nex-N2.5-mini.nix { inherit modelsPullDir; };
   # Inkling-2-Mini (ggml-org GGUF, inkling2_loop layout): needs a
   # llama.cpp newer than the pinned nixpkgs v1.0.0 (see
@@ -67,7 +67,7 @@ let
   ++ gemma4.rtxModels
   ++ agentsA1.rtxModels
   ++ withGroup "MoE" nex_n25_mini.rtxModels
-  ++ withGroup "dense" (qwen3_8_27B.rtxModels ++ nanbeige4_3_33B.rtxModels)
+  # ++ withGroup "dense" (qwen3_8_27B.rtxModels ++ nanbeige4_3_33B.rtxModels)
   ++ inkling.rtxModels;
 
   amdModels = map (model: model // { params = (model.params or [ ]) ++ [ "--no-mmap" ]; }) (
@@ -95,17 +95,17 @@ let
     ]
     ++ withGroup "MoE" qwen3_6_35B-A3B.amdModels
     ++ withGroup "MoE" qwen4_35B-A3B.amdModels
-    ++ withGroup "MoE" ornith.amdModels
+    # ++ withGroup "MoE" ornith.amdModels
     ++ gemma4.amdModels
     ++ nemotron3Super.amdModels
     ++ agentsA1.amdModels
     ++ qwen3_235B.amdModels
     ++ qwen3_8_27B.amdModels
     ++ kolibri1_1.amdModels
-    ++ qwen38_flash_next.amdModels
+    # ++ qwen38_flash_next.amdModels
     ++ nex_n25_mini.amdModels
-    ++ hy3.amdModels
-    ++ nanbeige4_3_33B.amdModels
+    # ++ hy3.amdModels
+    # ++ nanbeige4_3_33B.amdModels
     ++ inkling.amdModels
   );
   # Names of all models that get a host-side Vulkan1 wrapper through
@@ -292,7 +292,7 @@ let
       ++ kolibri1_1.amdModels
       ++ qwen3_8_27B-multiGpu
       ++ qwen3_6_35B-A3B-multiGpu
-      ++ hy3-multiGpu
+      # ++ hy3-multiGpu
       ++ qwen3_8_27B.candidateModels;
   };
 in
@@ -339,12 +339,11 @@ in
               amdModels
               ++ qwen3_8_27B-multiGpu
               ++ qwen3_6_35B-A3B-multiGpu
-              ++ hy3-multiGpu
+              # ++ hy3-multiGpu
               ++ qwen3_8_27B.candidateModels
               ++ qwen4_35B-A3B.amdModels
-              ++ qwen38_flash_next.amdModels
-              ++ nex_n25_mini.amdModels
-              ++ nanbeige4_3_33B.amdModels
+              # ++ nex_n25_mini.amdModels
+              # ++ nanbeige4_3_33B.amdModels
               # Inkling is served via serverPackage everywhere (no
               # device-default twin), so nothing auto-collects its specs;
               # list them explicitly.
