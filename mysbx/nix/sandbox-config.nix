@@ -67,7 +67,12 @@
   #               configuration). A `dir/<child>` spelling excludes
   #               the child and everything below it. The `mounts`
   #               are UNCHANGED: the mounted tree simply does not
-  #               carry the excluded paths.
+  #               carry the excluded paths. Excluding EVERY entry of
+  #               a listed subtree is refused at eval time (the
+  #               throw rides the tree's derivation attributes): drop
+  #               the subtree from `subtrees` instead, or narrow
+  #               `exclude` — otherwise the sandbox binds the
+  #               empty-directory fallback over the subtree's dest.
   #
   # Returns `{ tree, mounts }`:
   #   `tree`   — the dereferenced copy derivation;
@@ -135,27 +140,25 @@
       # The D37 exclusion filter: an excluded target (or anything
       # below an excluded directory) never reaches the copy list.
       excluded = target: builtins.any (ex: target == ex || lib.hasPrefix "${ex}/" target) exclude;
-      entries = lib.mapAttrs' (target: v: lib.nameValuePair (normalize target) v) (
-        lib.filterAttrs (target: _: inSubtree (normalize target) && !excluded (normalize target)) homeFile
+      inSubtreeEntries = lib.filterAttrs (target: _: inSubtree (normalize target)) homeFile;
+      entries = lib.filterAttrs (target: _: !excluded target) (
+        lib.mapAttrs' (target: v: lib.nameValuePair (normalize target) v) inSubtreeEntries
       );
 
       # `extraFiles` are entries the host does NOT deploy through
       # `home.file` (framework-synced skills: the agent-skills activation
       # rsyncs them at switch time), shaped to match `home.file` entries so
       # the copy pipeline below treats them identically.
-      extraEntries =
-        lib.mapAttrs'
-          (
-            target: source:
-            lib.nameValuePair (normalize target) {
-              inherit source;
-              target = normalize target;
-              enable = true;
-            }
-          )
-          (
-            lib.filterAttrs (target: _: inSubtree (normalize target) && !excluded (normalize target)) extraFiles
-          );
+      extraEntries = lib.filterAttrs (target: _: !excluded target) (
+        lib.mapAttrs' (
+          target: source:
+          lib.nameValuePair (normalize target) {
+            inherit source;
+            target = normalize target;
+            enable = true;
+          }
+        ) (lib.filterAttrs (target: _: inSubtree (normalize target)) extraFiles)
+      );
 
       # Home-manager's own deployment skips `enable = false` entries
       # (modules/files.nix `enabledFiles`); the copies must match, or a
@@ -167,6 +170,45 @@
       sorted = lib.sortOn (e: builtins.stringLength e.target) (
         lib.filter (e: e.enable) (lib.attrValues (entries // extraEntries))
       );
+
+      # The emptied-subtree guard (bd myconfig-68v8): `exclude` filters
+      # only the copy list — the mounts below are generated from the
+      # FULL `subtrees` list — so a subtree whose every enabled entry is
+      # excluded falls through to the emptySubtrees fallback and would
+      # be bound as an EMPTY DIRECTORY over its dest. Fail loudly at
+      # eval time: the throw rides `tree`'s derivation attributes, and
+      # every caller forces `tree` through the mount `path`.
+      subtreeHasEntries =
+        es: sub: builtins.any (e: e.target == sub || lib.hasPrefix "${sub}/" e.target) es;
+      enabledSorted =
+        let
+          # The pre-exclude entry set: everything `homeFile`/`extraFiles`
+          # deploy below the subtrees, enabled entries only (a disabled
+          # entry never reaches the host's tree either, so it does not
+          # count as emptied by exclude).
+          unfiltered =
+            lib.mapAttrs' (target: v: lib.nameValuePair (normalize target) v) inSubtreeEntries
+            // extraEntriesPreExclude;
+        in
+        lib.sortOn (e: builtins.stringLength e.target) (
+          lib.filter (e: e.enable) (lib.attrValues unfiltered)
+        );
+      extraEntriesPreExclude = lib.mapAttrs' (
+        target: source:
+        lib.nameValuePair (normalize target) {
+          inherit source;
+          target = normalize target;
+          enable = true;
+        }
+      ) (lib.filterAttrs (target: _: inSubtree (normalize target)) extraFiles);
+      emptiedByExclude = builtins.filter (
+        sub: subtreeHasEntries enabledSorted sub && !subtreeHasEntries sorted sub
+      ) subtrees;
+      emptiedSubtreesGuard =
+        if emptiedByExclude != [ ] then
+          throw "mkSandboxConfig (${name}): exclude empties listed subtree(s) entirely: ${lib.concatStringsSep ", " emptiedByExclude} — mounts come from the full subtrees list, so the sandbox would bind an empty directory over the dest. Drop the subtree from subtrees or narrow exclude."
+        else
+          "ok";
       copyLine =
         e:
         let
@@ -185,7 +227,7 @@
       subtreeCopied = sub: builtins.any (e: e.target == sub || lib.hasPrefix "${sub}/" e.target) sorted;
       emptySubtrees = builtins.filter (sub: !subtreeCopied sub) subtrees;
 
-      tree = runCommand name { } (
+      tree = runCommand name { guard = emptiedSubtreesGuard; } (
         ''
           mkdir -p "$out"
         ''

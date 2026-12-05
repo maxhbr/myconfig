@@ -88,12 +88,17 @@ let
   # package; the host's `home.packages` entry below keeps the raw
   # binary, whose config.json is right on the host). A plain
   # writeShellApplication wrapper that execs the real binary with
-  # FREEHAND_HOME repointed at a per-run directory when
+  # FREEHAND_HOME repointed at a per-run WRITABLE directory on every
+  # run: `config.json` is mounted read-only below `$FREEHAND_HOME`, but
+  # the slash commands (`/model`, `/effort`, `/theme`, `/thinking`)
+  # WRITE it, so a direct exec would EROFS on every backend. When
   # FREEHAND_GATEWAY_API_BASE names a URL the mounted config.json does
-  # not carry. The state subtrees (sessions, history, workspaces) are
-  # symlinked from the real home so they keep flowing into the SAME
-  # `state-dirs`-backed paths. Same repointing the other agent modules
-  # get from their tools' own env overrides (opencode's
+  # not carry, the per-run copy additionally carries the gateway URL
+  # repointed at the backend-reachable endpoint; unset, the copy keeps
+  # the config verbatim. The state subtrees (sessions, history,
+  # workspaces) are symlinked from the real home so they keep flowing
+  # into the SAME `state-dirs`-backed paths. Same repointing the other
+  # agent modules get from their tools' own env overrides (opencode's
   # OPENCODE_CONFIG_CONTENT, pi's generated extensions) — expressed as
   # a shim because FreeHand has no env override of its config.json.
   freehandSandbox = pkgs.writeShellApplication {
@@ -105,18 +110,18 @@ let
     ];
     text = ''
       freehand_bin="${lib.getExe freehand}"
-      if [ -z "''${FREEHAND_GATEWAY_API_BASE:-}" ]; then
-        exec "$freehand_bin" "$@"
-      fi
 
       real_home="''${FREEHAND_HOME:-$HOME/.freehand}"
       run_home="$(mktemp -d "''${TMPDIR:-/tmp}/freehand-shim.XXXXXX")"
       # The settings the mounted (read-only) config.json carries, with
-      # the gateway URL repointed at the backend-reachable endpoint;
-      # every other key is kept. jq failing (no config.json at all)
-      # falls back to the raw binary and FreeHand's own defaults.
-      if ! jq --arg base "$FREEHAND_GATEWAY_API_BASE" \
-          '.gateway.api_base = $base' \
+      # the gateway URL repointed at the backend-reachable endpoint when
+      # FREEHAND_GATEWAY_API_BASE is set; every other key is kept, and
+      # an unset variable keeps the config verbatim. jq failing (no
+      # config.json at all) falls back to the raw binary and FreeHand's
+      # own defaults.
+      if ! jq --arg base "''${FREEHAND_GATEWAY_API_BASE:-}" \
+          --arg do_repoint "''${FREEHAND_GATEWAY_API_BASE:+1}" \
+          '(if $do_repoint == "1" then .gateway.api_base = $base else . end)' \
           "$real_home/config.json" > "$run_home/config.json" 2>/dev/null; then
         exec "$freehand_bin" "$@"
       fi
@@ -182,19 +187,18 @@ let
         extraFiles = mysbxFreehandSkillsBundle;
         dir = ".freehand";
       };
-      # Per-kind excluded files (config.md D37, bd myconfig-f852):
-      # `config.json` is READ at startup but also WRITTEN by the
-      # slash commands (`/model`, `/effort`, `/theme`, `/thinking`
-      # write it) — a read-only mount would kill every `/model` in a
-      # sandboxed session with EROFS. It is generated below from
-      # `settings` instead, mounted from this repo's own tree.
-      # `auth.json` needs no exclude: nobody deploys it, but a stray
+      # Per-kind excluded files (config.md D37, bd myconfig-f852).
+      # `auth.json` needs the exclude: nobody deploys it, but a stray
       # `home.file` entry would otherwise be copied into the sandbox
-      # tree — the filter is the guard.
-      exclude = [
-        ".freehand/config.json"
-        ".freehand/auth.json"
-      ];
+      # tree — the filter is the guard. `config.json` is NOT excluded:
+      # `exclude` only filters the COPY list while mounts are generated
+      # from the full subtree list, so excluding it made the helper
+      # bind an EMPTY DIRECTORY over the settings file's dest
+      # (bd myconfig-68v8); it is mounted read-only like the rest, and
+      # the write-EROFS of the slash commands (`/model`, `/effort`,
+      # `/theme`, `/thinking`) is solved by the shim's unconditional
+      # per-run writable copy instead.
+      exclude = [ ".freehand/auth.json" ];
       name = "freehand-sandbox-config";
       homeDirectory = hmHomeDirectory;
       extraFiles = mysbxFreehandSkillsBundle;
