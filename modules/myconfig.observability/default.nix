@@ -24,6 +24,7 @@ in
     ./host.co2.nix
     ./host.co2-relay.nix
     ./host.weather.nix
+    ./host.ble-census.nix
     ./host.temperature-humidity.nix
     ./host.llama-server.nix
     ./host.llama-swap.nix

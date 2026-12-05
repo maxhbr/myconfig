@@ -43,6 +43,7 @@ in
   };
 
   imports = [
+    ./client.ble-census.nix
     ./client.dcgm-exporter.nix
     ./client.amd-smi-exporter.nix
     ./client.system-age.nix
