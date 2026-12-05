@@ -47,12 +47,19 @@
 #   3. FreeHand's *state* persists across runs -> `state-dirs` entries
 #      (`…mysbx.config.stateDirs`, ../../../../mysbx/docs/design/
 #      config.md D15) backed by `<repo>.mysbx/state/` in the sidecar:
-#      `sessions/` (the per-session runtime directories), `history`
-#      (the input history the up arrow reads) and `workspaces/`
-#      (persistent working directories of no-project sessions).
-#      `models.json` (the cached model list) is cache, not state worth
-#      persisting; `auth.json` must NEVER persist (credentials must not
-#      reach the sidecar).
+#      `sessions/` (the per-session runtime directories) and
+#      `workspaces/` (persistent working directories of no-project
+#      sessions) — both directories upstream. `history` (the input
+#      history the up arrow reads) is a FILE upstream (prompt_toolkit's
+#      FileHistory, `open(…, "ab")` in ProjectHistory.store_string)
+#      and a state-dir is a DIRECTORY by construction (D15: a
+#      sidecar-backed dir bound rw), so it can never persist as one —
+#      binding the dir over `~/.freehand/history` made FreeHand die at
+#      startup with `[Errno 21] Is a directory` on the first history
+#      write; it stays ephemeral in the tmpfs home instead (bd
+#      myconfig-68v8 follow-up). `models.json` (the cached model list)
+#      is cache, not state worth persisting; `auth.json` must NEVER
+#      persist (credentials must not reach the sidecar).
 #
 # The workmux tier: a `freehand-worktree` launcher like the other
 # agents (../../fns/workmux-worktree.nix), so
@@ -290,7 +297,6 @@ in
       config.mounts = mysbxFreehandMounts;
       config.stateDirs = [
         ".freehand/sessions"
-        ".freehand/history"
         ".freehand/workspaces"
       ];
       # Per-backend gateway endpoints. The mounted config.json names the
