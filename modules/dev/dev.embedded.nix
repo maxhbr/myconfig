@@ -140,6 +140,14 @@ in
       SUBSYSTEM=="usb", ATTR{idVendor}=="0483", ATTR{idProduct}=="3748", TAG+="uaccess"
       SUBSYSTEM=="usb", ATTR{idVendor}=="0483", ATTR{idProduct}=="374b", TAG+="uaccess"
 
+      # SEGGER J-Link probes (1366:*): raw USB access for JLinkExe,
+      # nrfutil device, probe-rs, pyocd and friends. Without this they
+      # see the probe but fail with LIBUSB_ERROR_ACCESS when opening
+      # it. (The udev rules shipped in segger-jlink-headless would do
+      # this, but that package is currently unfetchable.)
+      SUBSYSTEM=="usb", ATTR{idVendor}=="1366", TAG+="uaccess"
+      KERNEL=="hidraw*", SUBSYSTEM=="hidraw", ATTRS{idVendor}=="1366", TAG+="uaccess"
+
       # Nordic Semiconductor USB devices (1915:*): the Raytac
       # MDBT50Q-CX-40 dongle (nRF52840) exposes a Nordic DFU-trigger
       # vendor interface next to its CDC ACM port. nrfutil needs raw
