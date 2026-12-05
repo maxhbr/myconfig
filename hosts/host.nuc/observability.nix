@@ -27,9 +27,14 @@
     # via host.ble-census.nix (uid `myconfig-ble-census`).
     client.bleCensus = {
       enable = true;
-      # The CDC ECM interface name is assigned by the kernel when the
-      # board enumerates; adjust if it differs on this host.
-      interfaceName = "usb0";
+      # The kernel names a CDC ECM interface after the USB product
+      # string (truncated to 15 chars), so the board appears as
+      # something like "zephyrusbn" — NOT "usb0". Verify after
+      # plugging it in with:
+      #   ip -br link | grep -v -E '^(lo|enp|wlp)'
+      # The unit also matches the USB product string, so a rename is
+      # tolerated once the name below is at least approximately right.
+      interfaceName = "zephyrusbn";
     };
 
     # Outdoor weather metrics for Augsburg, fetched from Open-Meteo
