@@ -18,11 +18,6 @@
 # Regenerate with: ./hosts/shared.localModels.update.sh
 [
   {
-    name = "gfx1151:Hy3-Q2_K_L";
-    contextWindow = 131072;
-    maxOutputTokens = 32768;
-  }
-  {
     name = "gfx1151:Inkling-2-Mini-Q8_0";
     contextWindow = 524288;
     maxOutputTokens = 65536;
@@ -48,77 +43,9 @@
     contextWindow = 262144;
     maxOutputTokens = 65536;
   }
-  {
-    name = "gfx1151:MiniMax-M2.7-UD-IQ4_NL";
-    contextWindow = 131072;
-    maxOutputTokens = 32768;
-  }
-  {
-    name = "gfx1151:MiniMax-M2.7-UD-IQ4_NL-196k";
-    contextWindow = 196608;
-    maxOutputTokens = 49152;
-  }
-  {
-    name = "gfx1151:MiniMax-M2.7-UD-IQ4_NL-49k";
-    contextWindow = 49152;
-    maxOutputTokens = 12288;
-  }
-  {
-    name = "gfx1151:MiniMax-M2.7-UD-IQ4_XS";
-    contextWindow = 131072;
-    maxOutputTokens = 32768;
-  }
-  {
-    name = "gfx1151:MiniMax-M2.7-UD-IQ4_XS-196k";
-    contextWindow = 196608;
-    maxOutputTokens = 49152;
-  }
-  {
-    name = "gfx1151:MiniMax-M2.7-UD-IQ4_XS-49k";
-    contextWindow = 49152;
-    maxOutputTokens = 12288;
-  }
-  {
-    name = "gfx1151:MiniMax-M2.7-UD-Q3_K_S";
-    contextWindow = 131072;
-    maxOutputTokens = 32768;
-  }
-  {
-    name = "gfx1151:MiniMax-M2.7-UD-Q3_K_S-196k";
-    contextWindow = 196608;
-    maxOutputTokens = 49152;
-  }
-  {
-    name = "gfx1151:MiniMax-M2.7-UD-Q3_K_S-49k";
-    contextWindow = 49152;
-    maxOutputTokens = 12288;
-  }
-  "gfx1151:NVIDIA-Nemotron-3-Nano-Omni-Q8_0"
-  "gfx1151:NVIDIA-Nemotron-3-Super-120B-A12B-Q5_K_M"
-  {
-    name = "gfx1151:Nanbeige4.3-33B-Q4_K_M";
-    contextWindow = 262144;
-    maxOutputTokens = 65536;
-  }
-  {
-    name = "gfx1151:Nanbeige4.3-33B-Q5_K_M";
-    contextWindow = 262144;
-    maxOutputTokens = 65536;
-  }
-  {
-    name = "gfx1151:Nanbeige4.3-33B-Q6_K_S";
-    contextWindow = 262144;
-    maxOutputTokens = 65536;
-  }
-  {
-    name = "gfx1151:Nanbeige4.3-33B-Q8_0";
-    contextWindow = 262144;
-    maxOutputTokens = 65536;
-  }
   "gfx1151:Nex-N2.5-mini-Q4_K_L"
   "gfx1151:Nex-N2.5-mini-Q6_K_L"
   "gfx1151:Nex-N2.5-mini-Q6_K_L-mmproj"
-  "gfx1151:Ornith-1.0-35B-Q8_0"
   {
     name = "gfx1151:Qwen3-235B-A22B-Instruct-Q2_K_L";
     contextWindow = 262144;
@@ -236,16 +163,6 @@
     maxOutputTokens = 65536;
   }
   {
-    name = "gfx1151:Qwen3.8-27B-ABL-Q5_K_M";
-    contextWindow = 262144;
-    maxOutputTokens = 65536;
-  }
-  {
-    name = "gfx1151:Qwen3.8-27B-MTP-Q4_0";
-    contextWindow = 131072;
-    maxOutputTokens = 32768;
-  }
-  {
     name = "gfx1151:Qwen3.8-27B-MTP-Q8_0";
     contextWindow = 262144;
     maxOutputTokens = 65536;
@@ -281,11 +198,6 @@
     maxOutputTokens = 65536;
   }
   {
-    name = "gfx1151:Qwen3.8-27B-Q6_K-MTP";
-    contextWindow = 131072;
-    maxOutputTokens = 32768;
-  }
-  {
     name = "gfx1151:Qwen3.8-27B-Q8_0";
     contextWindow = 262144;
     maxOutputTokens = 65536;
@@ -316,21 +228,6 @@
     maxOutputTokens = 65536;
   }
   {
-    name = "gfx1151:Qwen3.8-27B-UD-Q4_K_XL";
-    contextWindow = 262144;
-    maxOutputTokens = 65536;
-  }
-  {
-    name = "gfx1151:Qwen3.8-27B-UD-Q5_K_XL";
-    contextWindow = 262144;
-    maxOutputTokens = 65536;
-  }
-  {
-    name = "gfx1151:Qwen3.8-27B-UD-Q6_K_XL";
-    contextWindow = 196608;
-    maxOutputTokens = 49152;
-  }
-  {
     name = "gfx1151:Qwen3.8-27B-UD-Q8_K_XL";
     contextWindow = 262144;
     maxOutputTokens = 65536;
@@ -355,16 +252,65 @@
     contextWindow = 262144;
     maxOutputTokens = 65536;
   }
-  "gfx1151:Qwen3.8-Flash-Next-UD-IQ4_XS"
-  "gfx1151:Qwen3.8-Flash-Next-UD-IQ4_XS-mmproj"
-  "gfx1151:Qwen3.8-Flash-Next-UD-IQ4_XS-sequential"
-  "gfx1151:Qwen3.8-Flash-Next-UD-Q4_K_XL"
-  "gfx1151:Qwen3.8-Flash-Next-UD-Q4_K_XL-mmproj"
-  "gfx1151:Qwen3.8-Flash-Next-UD-Q4_K_XL-sequential"
   {
-    name = "gfx1151:ROCm0:Hy3-Q2_K_L";
+    name = "gfx1151:Qwen4-35B-A3B-Q8_0";
+    contextWindow = 262144;
+    maxOutputTokens = 65536;
+  }
+  {
+    name = "gfx1151:Qwen4-35B-A3B-Q8_0-MTP";
+    contextWindow = 262144;
+    maxOutputTokens = 65536;
+  }
+  {
+    name = "gfx1151:Qwen4-35B-A3B-Q8_0-MTP-instruct-general";
+    contextWindow = 262144;
+    maxOutputTokens = 65536;
+  }
+  {
+    name = "gfx1151:Qwen4-35B-A3B-Q8_0-MTP-thinking-general";
+    contextWindow = 262144;
+    maxOutputTokens = 65536;
+  }
+  {
+    name = "gfx1151:Qwen4-35B-A3B-Q8_0-instruct-general";
+    contextWindow = 262144;
+    maxOutputTokens = 65536;
+  }
+  {
+    name = "gfx1151:Qwen4-35B-A3B-Q8_0-thinking-general";
+    contextWindow = 262144;
+    maxOutputTokens = 65536;
+  }
+  {
+    name = "gfx1151:Qwen4-35B-A3B-UD-IQ4_XS";
     contextWindow = 131072;
     maxOutputTokens = 32768;
+  }
+  {
+    name = "gfx1151:Qwen4-35B-A3B-UD-IQ4_XS-MTP";
+    contextWindow = 131072;
+    maxOutputTokens = 32768;
+  }
+  {
+    name = "gfx1151:Qwen4-35B-A3B-ggml-Q8_0";
+    contextWindow = 262144;
+    maxOutputTokens = 65536;
+  }
+  {
+    name = "gfx1151:Qwen4-35B-A3B-ggml-Q8_0-instruct-general";
+    contextWindow = 262144;
+    maxOutputTokens = 65536;
+  }
+  {
+    name = "gfx1151:Qwen4-35B-A3B-ggml-Q8_0-mtp";
+    contextWindow = 262144;
+    maxOutputTokens = 65536;
+  }
+  {
+    name = "gfx1151:Qwen4-35B-A3B-ggml-Q8_0-thinking-general";
+    contextWindow = 262144;
+    maxOutputTokens = 65536;
   }
   {
     name = "gfx1151:ROCm0:Inkling-2-Mini-Q8_0";
@@ -382,77 +328,9 @@
     maxOutputTokens = 65536;
   }
   "gfx1151:ROCm0:InternScience-Agents-A1-Q8_0"
-  {
-    name = "gfx1151:ROCm0:MiniMax-M2.7-UD-IQ4_NL";
-    contextWindow = 131072;
-    maxOutputTokens = 32768;
-  }
-  {
-    name = "gfx1151:ROCm0:MiniMax-M2.7-UD-IQ4_NL-196k";
-    contextWindow = 196608;
-    maxOutputTokens = 49152;
-  }
-  {
-    name = "gfx1151:ROCm0:MiniMax-M2.7-UD-IQ4_NL-49k";
-    contextWindow = 49152;
-    maxOutputTokens = 12288;
-  }
-  {
-    name = "gfx1151:ROCm0:MiniMax-M2.7-UD-IQ4_XS";
-    contextWindow = 131072;
-    maxOutputTokens = 32768;
-  }
-  {
-    name = "gfx1151:ROCm0:MiniMax-M2.7-UD-IQ4_XS-196k";
-    contextWindow = 196608;
-    maxOutputTokens = 49152;
-  }
-  {
-    name = "gfx1151:ROCm0:MiniMax-M2.7-UD-IQ4_XS-49k";
-    contextWindow = 49152;
-    maxOutputTokens = 12288;
-  }
-  {
-    name = "gfx1151:ROCm0:MiniMax-M2.7-UD-Q3_K_S";
-    contextWindow = 131072;
-    maxOutputTokens = 32768;
-  }
-  {
-    name = "gfx1151:ROCm0:MiniMax-M2.7-UD-Q3_K_S-196k";
-    contextWindow = 196608;
-    maxOutputTokens = 49152;
-  }
-  {
-    name = "gfx1151:ROCm0:MiniMax-M2.7-UD-Q3_K_S-49k";
-    contextWindow = 49152;
-    maxOutputTokens = 12288;
-  }
-  "gfx1151:ROCm0:NVIDIA-Nemotron-3-Nano-Omni-Q8_0"
-  "gfx1151:ROCm0:NVIDIA-Nemotron-3-Super-120B-A12B-Q5_K_M"
-  {
-    name = "gfx1151:ROCm0:Nanbeige4.3-33B-Q4_K_M";
-    contextWindow = 262144;
-    maxOutputTokens = 65536;
-  }
-  {
-    name = "gfx1151:ROCm0:Nanbeige4.3-33B-Q5_K_M";
-    contextWindow = 262144;
-    maxOutputTokens = 65536;
-  }
-  {
-    name = "gfx1151:ROCm0:Nanbeige4.3-33B-Q6_K_S";
-    contextWindow = 262144;
-    maxOutputTokens = 65536;
-  }
-  {
-    name = "gfx1151:ROCm0:Nanbeige4.3-33B-Q8_0";
-    contextWindow = 262144;
-    maxOutputTokens = 65536;
-  }
   "gfx1151:ROCm0:Nex-N2.5-mini-Q4_K_L"
   "gfx1151:ROCm0:Nex-N2.5-mini-Q6_K_L"
   "gfx1151:ROCm0:Nex-N2.5-mini-Q6_K_L-mmproj"
-  "gfx1151:ROCm0:Ornith-1.0-35B-Q8_0"
   {
     name = "gfx1151:ROCm0:Qwen3-235B-A22B-Instruct-Q2_K_L";
     contextWindow = 262144;
@@ -570,16 +448,6 @@
     maxOutputTokens = 65536;
   }
   {
-    name = "gfx1151:ROCm0:Qwen3.8-27B-ABL-Q5_K_M";
-    contextWindow = 262144;
-    maxOutputTokens = 65536;
-  }
-  {
-    name = "gfx1151:ROCm0:Qwen3.8-27B-MTP-Q4_0";
-    contextWindow = 131072;
-    maxOutputTokens = 32768;
-  }
-  {
     name = "gfx1151:ROCm0:Qwen3.8-27B-MTP-Q8_0";
     contextWindow = 262144;
     maxOutputTokens = 65536;
@@ -608,11 +476,6 @@
     name = "gfx1151:ROCm0:Qwen3.8-27B-MTP-Q8_0-q8_0";
     contextWindow = 262144;
     maxOutputTokens = 65536;
-  }
-  {
-    name = "gfx1151:ROCm0:Qwen3.8-27B-Q6_K-MTP";
-    contextWindow = 131072;
-    maxOutputTokens = 32768;
   }
   {
     name = "gfx1151:ROCm0:Qwen3.8-27B-Q8_0";
@@ -645,21 +508,6 @@
     maxOutputTokens = 65536;
   }
   {
-    name = "gfx1151:ROCm0:Qwen3.8-27B-UD-Q4_K_XL";
-    contextWindow = 262144;
-    maxOutputTokens = 65536;
-  }
-  {
-    name = "gfx1151:ROCm0:Qwen3.8-27B-UD-Q5_K_XL";
-    contextWindow = 262144;
-    maxOutputTokens = 65536;
-  }
-  {
-    name = "gfx1151:ROCm0:Qwen3.8-27B-UD-Q6_K_XL";
-    contextWindow = 196608;
-    maxOutputTokens = 49152;
-  }
-  {
     name = "gfx1151:ROCm0:Qwen3.8-27B-UD-Q8_K_XL";
     contextWindow = 262144;
     maxOutputTokens = 65536;
@@ -684,12 +532,66 @@
     contextWindow = 262144;
     maxOutputTokens = 65536;
   }
-  "gfx1151:ROCm0:Qwen3.8-Flash-Next-UD-IQ4_XS"
-  "gfx1151:ROCm0:Qwen3.8-Flash-Next-UD-IQ4_XS-mmproj"
-  "gfx1151:ROCm0:Qwen3.8-Flash-Next-UD-IQ4_XS-sequential"
-  "gfx1151:ROCm0:Qwen3.8-Flash-Next-UD-Q4_K_XL"
-  "gfx1151:ROCm0:Qwen3.8-Flash-Next-UD-Q4_K_XL-mmproj"
-  "gfx1151:ROCm0:Qwen3.8-Flash-Next-UD-Q4_K_XL-sequential"
+  {
+    name = "gfx1151:ROCm0:Qwen4-35B-A3B-Q8_0";
+    contextWindow = 262144;
+    maxOutputTokens = 65536;
+  }
+  {
+    name = "gfx1151:ROCm0:Qwen4-35B-A3B-Q8_0-MTP";
+    contextWindow = 262144;
+    maxOutputTokens = 65536;
+  }
+  {
+    name = "gfx1151:ROCm0:Qwen4-35B-A3B-Q8_0-MTP-instruct-general";
+    contextWindow = 262144;
+    maxOutputTokens = 65536;
+  }
+  {
+    name = "gfx1151:ROCm0:Qwen4-35B-A3B-Q8_0-MTP-thinking-general";
+    contextWindow = 262144;
+    maxOutputTokens = 65536;
+  }
+  {
+    name = "gfx1151:ROCm0:Qwen4-35B-A3B-Q8_0-instruct-general";
+    contextWindow = 262144;
+    maxOutputTokens = 65536;
+  }
+  {
+    name = "gfx1151:ROCm0:Qwen4-35B-A3B-Q8_0-thinking-general";
+    contextWindow = 262144;
+    maxOutputTokens = 65536;
+  }
+  {
+    name = "gfx1151:ROCm0:Qwen4-35B-A3B-UD-IQ4_XS";
+    contextWindow = 131072;
+    maxOutputTokens = 32768;
+  }
+  {
+    name = "gfx1151:ROCm0:Qwen4-35B-A3B-UD-IQ4_XS-MTP";
+    contextWindow = 131072;
+    maxOutputTokens = 32768;
+  }
+  {
+    name = "gfx1151:ROCm0:Qwen4-35B-A3B-ggml-Q8_0";
+    contextWindow = 262144;
+    maxOutputTokens = 65536;
+  }
+  {
+    name = "gfx1151:ROCm0:Qwen4-35B-A3B-ggml-Q8_0-instruct-general";
+    contextWindow = 262144;
+    maxOutputTokens = 65536;
+  }
+  {
+    name = "gfx1151:ROCm0:Qwen4-35B-A3B-ggml-Q8_0-mtp";
+    contextWindow = 262144;
+    maxOutputTokens = 65536;
+  }
+  {
+    name = "gfx1151:ROCm0:Qwen4-35B-A3B-ggml-Q8_0-thinking-general";
+    contextWindow = 262144;
+    maxOutputTokens = 65536;
+  }
   {
     name = "gfx1151:ROCm0:gemma-4-26B-A4B-it-UD-Q6_K_XL";
     contextWindow = 262144;
@@ -713,7 +615,6 @@
     contextWindow = 65536;
     maxOutputTokens = 16384;
   }
-  "gfx1151:ROCm0:qwen3.5-122B-A10B-Q5_K_M"
   {
     name = "gfx1151:gemma-4-26B-A4B-it-UD-Q6_K_XL";
     contextWindow = 262144;
@@ -737,7 +638,6 @@
     contextWindow = 65536;
     maxOutputTokens = 16384;
   }
-  "gfx1151:qwen3.5-122B-A10B-Q5_K_M"
   "localhost:22545:localhost:22545"
   "localhost:22546:localhost:22546"
   {
@@ -759,21 +659,6 @@
     name = "rtx5090:InternScience-Agents-A1-Q4_K_M-mmproj";
     contextWindow = 262144;
     maxOutputTokens = 65536;
-  }
-  {
-    name = "rtx5090:Nanbeige4.3-33B-Q4_K_M";
-    contextWindow = 65536;
-    maxOutputTokens = 16384;
-  }
-  {
-    name = "rtx5090:Nanbeige4.3-33B-Q5_K_M";
-    contextWindow = 65536;
-    maxOutputTokens = 16384;
-  }
-  {
-    name = "rtx5090:Nanbeige4.3-33B-Q6_K_S";
-    contextWindow = 32768;
-    maxOutputTokens = 8192;
   }
   {
     name = "rtx5090:Nex-N2.5-mini-Q4_K_L";
@@ -841,134 +726,34 @@
     maxOutputTokens = 262144;
   }
   {
-    name = "rtx5090:Qwen3.8-27B-ABL-Q5_K_M";
-    contextWindow = 262144;
-    maxOutputTokens = 65536;
-  }
-  {
-    name = "rtx5090:Qwen3.8-27B-ABL-Q5_K_M-general-tasks";
-    contextWindow = 262144;
-    maxOutputTokens = 65536;
-  }
-  {
-    name = "rtx5090:Qwen3.8-27B-ABL-Q5_K_M-instruct-general-tasks";
-    contextWindow = 262144;
-    maxOutputTokens = 65536;
-  }
-  {
-    name = "rtx5090:Qwen3.8-27B-ABL-Q5_K_M-instruct-reasoning-tasks";
-    contextWindow = 262144;
-    maxOutputTokens = 65536;
-  }
-  {
-    name = "rtx5090:Qwen3.8-27B-ABL-Q5_K_M-precise-coding-tasks";
-    contextWindow = 262144;
-    maxOutputTokens = 65536;
-  }
-  {
-    name = "rtx5090:Qwen3.8-27B-MTP-Q4_0";
+    name = "rtx5090:Qwen4-35B-A3B-UD-IQ4_XS";
     contextWindow = 131072;
     maxOutputTokens = 32768;
   }
   {
-    name = "rtx5090:Qwen3.8-27B-MTP-Q4_0-general-tasks";
+    name = "rtx5090:Qwen4-35B-A3B-UD-IQ4_XS-MTP";
     contextWindow = 131072;
     maxOutputTokens = 32768;
   }
   {
-    name = "rtx5090:Qwen3.8-27B-MTP-Q4_0-instruct-general-tasks";
+    name = "rtx5090:Qwen4-35B-A3B-UD-IQ4_XS-MTP-instruct-general";
     contextWindow = 131072;
     maxOutputTokens = 32768;
   }
   {
-    name = "rtx5090:Qwen3.8-27B-MTP-Q4_0-instruct-reasoning-tasks";
+    name = "rtx5090:Qwen4-35B-A3B-UD-IQ4_XS-MTP-thinking-general";
     contextWindow = 131072;
     maxOutputTokens = 32768;
   }
   {
-    name = "rtx5090:Qwen3.8-27B-MTP-Q4_0-precise-coding-tasks";
+    name = "rtx5090:Qwen4-35B-A3B-UD-IQ4_XS-instruct-general";
     contextWindow = 131072;
     maxOutputTokens = 32768;
   }
   {
-    name = "rtx5090:Qwen3.8-27B-Q6_K-MTP";
+    name = "rtx5090:Qwen4-35B-A3B-UD-IQ4_XS-thinking-general";
     contextWindow = 131072;
     maxOutputTokens = 32768;
-  }
-  {
-    name = "rtx5090:Qwen3.8-27B-UD-Q4_K_XL";
-    contextWindow = 262144;
-    maxOutputTokens = 65536;
-  }
-  {
-    name = "rtx5090:Qwen3.8-27B-UD-Q4_K_XL-general-tasks";
-    contextWindow = 262144;
-    maxOutputTokens = 65536;
-  }
-  {
-    name = "rtx5090:Qwen3.8-27B-UD-Q4_K_XL-instruct-general-tasks";
-    contextWindow = 262144;
-    maxOutputTokens = 65536;
-  }
-  {
-    name = "rtx5090:Qwen3.8-27B-UD-Q4_K_XL-instruct-reasoning-tasks";
-    contextWindow = 262144;
-    maxOutputTokens = 65536;
-  }
-  {
-    name = "rtx5090:Qwen3.8-27B-UD-Q4_K_XL-precise-coding-tasks";
-    contextWindow = 262144;
-    maxOutputTokens = 65536;
-  }
-  {
-    name = "rtx5090:Qwen3.8-27B-UD-Q5_K_XL";
-    contextWindow = 262144;
-    maxOutputTokens = 65536;
-  }
-  {
-    name = "rtx5090:Qwen3.8-27B-UD-Q5_K_XL-general-tasks";
-    contextWindow = 262144;
-    maxOutputTokens = 65536;
-  }
-  {
-    name = "rtx5090:Qwen3.8-27B-UD-Q5_K_XL-instruct-general-tasks";
-    contextWindow = 262144;
-    maxOutputTokens = 65536;
-  }
-  {
-    name = "rtx5090:Qwen3.8-27B-UD-Q5_K_XL-instruct-reasoning-tasks";
-    contextWindow = 262144;
-    maxOutputTokens = 65536;
-  }
-  {
-    name = "rtx5090:Qwen3.8-27B-UD-Q5_K_XL-precise-coding-tasks";
-    contextWindow = 262144;
-    maxOutputTokens = 65536;
-  }
-  {
-    name = "rtx5090:Qwen3.8-27B-UD-Q6_K_XL";
-    contextWindow = 196608;
-    maxOutputTokens = 49152;
-  }
-  {
-    name = "rtx5090:Qwen3.8-27B-UD-Q6_K_XL-general-tasks";
-    contextWindow = 196608;
-    maxOutputTokens = 49152;
-  }
-  {
-    name = "rtx5090:Qwen3.8-27B-UD-Q6_K_XL-instruct-general-tasks";
-    contextWindow = 196608;
-    maxOutputTokens = 49152;
-  }
-  {
-    name = "rtx5090:Qwen3.8-27B-UD-Q6_K_XL-instruct-reasoning-tasks";
-    contextWindow = 196608;
-    maxOutputTokens = 49152;
-  }
-  {
-    name = "rtx5090:Qwen3.8-27B-UD-Q6_K_XL-precise-coding-tasks";
-    contextWindow = 196608;
-    maxOutputTokens = 49152;
   }
   {
     name = "rtx5090:gemma-4-26B-A4B-it-UD-Q6_K_XL";
@@ -1038,7 +823,6 @@
   {
     name = "trustedtokens/google/diffusiongemma-26B-A4B-it";
     contextWindow = 262144;
-    maxOutputTokens = 262144;
   }
   {
     name = "trustedtokens/google/gemma-4-26B-A4B-it";
