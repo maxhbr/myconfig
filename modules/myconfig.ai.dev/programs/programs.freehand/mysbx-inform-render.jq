@@ -2,11 +2,12 @@
 # SPDX-License-Identifier: MIT
 #
 # Renders the freehand `/mysbx-inform` skill from the shared fragments
-# (../../skills/mysbx-inform/): `{{key}}` placeholders in the template
-# are substituted with this run's MYSBX_* environment. The semantics
-# mirror pi's renderer (programs.pi-coding-agent/
-# mysbx-inform-extension.ts): known keys get their value, unknown keys
-# render empty. Inputs: --arg backend, --arg network, --slurpfile
+# (the mysbx flake's `lib.mysbxInformFragments`, passed in below):
+# `{{key}}` placeholders in the template are substituted with this
+# run's MYSBX_* environment. The semantics mirror pi's renderer
+# (programs.pi-coding-agent/mysbx-inform-extension.ts): known keys get
+# their value, unknown keys render empty.
+# Inputs: --arg backend, --arg network, --slurpfile
 # backends backends.json, --slurpfile networks networks.json,
 # --rawfile text template.md.
 $backends[0] as $backends

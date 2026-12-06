@@ -11,6 +11,16 @@
 #                         that tool modules use to mount their
 #                         home-manager-deployed configuration into a
 #                         sandbox.
+#   lib.mysbxInformFragments  the shared fragments of the
+#                         `/mysbx-inform` skill (nix/mysbx-inform/:
+#                         template.md, backends.json, networks.json):
+#                         the briefing template and the backend/
+#                         network capability prose. The agent-harness
+#                         integrations (pi's generated extension,
+#                         freehand's sandbox shim renderer) substitute
+#                         the `{{placeholders}}` from the run's
+#                         MYSBX_* environment; harnesses that want a
+#                         rendered example use `renderMysbxInform`.
 #   nixosModules.mysbx    the NixOS module (default.nix, podman.nix, mcp.nix).
 #                         It defines `myconfig.ai.dev.mysbx.*` and reads the
 #                         umbrella options around it — a host that imports it
@@ -33,6 +43,16 @@
     in
     {
       lib.sandboxConfigLib = import ./nix/sandbox-config.nix;
+
+      # The `/mysbx-inform` skill fragments — mysbx's own briefing
+      # material, kept next to the design docs they summarize. The
+      # backends/networks maps mirror mysbx-rs/src/backends.rs
+      # REGISTRY and docs/design/config.md D20/D21/D27.
+      lib.mysbxInformFragments = {
+        template = ./nix/mysbx-inform/template.md;
+        backends = ./nix/mysbx-inform/backends.json;
+        networks = ./nix/mysbx-inform/networks.json;
+      };
 
       nixosModules.mysbx = import ./default.nix;
 

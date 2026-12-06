@@ -1193,7 +1193,10 @@ let
       # every markdown character (backticks, quotes, newlines) safe
       # inside the generated TypeScript source, with no Nix-string
       # escaping of the template body to get right.
-      templateJson = builtins.toJSON (builtins.readFile ../../skills/mysbx-inform/template.md);
+      # The shared mysbx-inform template (bd myconfig-b0nt): mysbx's
+      # own briefing material, exposed by the mysbx flake
+      # (`lib.mysbxInformFragments.template`).
+      templateJson = builtins.toJSON (builtins.readFile inputs.mysbx.lib.mysbxInformFragments.template);
       # The extension body with the template substituted for the
       # `{{template}}` placeholder. `replaceStrings` on the literal
       # marker avoids `${...}` interpolation entirely (the body

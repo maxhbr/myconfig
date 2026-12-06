@@ -111,19 +111,18 @@ let
   # The `/mysbx-inform` skill for freehand (bd myconfig-xum2): the same
   # generated briefing pi gets from its mysbx-inform extension
   # (../../programs.pi-coding-agent/mysbx-inform-extension.ts), built
-  # from the SAME shared fragments (../../skills/mysbx-inform/:
-  # template.md, backends.json, networks.json — one source of truth for
-  # both harnesses). freehand has no extension hook to render per-run
-  # state into a skill, so the sandbox shim does it: inside a mysbx
-  # sandbox (MYSBX_BACKEND set) the shim runs mysbx-inform-render.jq,
-  # which substitutes the template's `{{placeholders}}` from the
-  # MYSBX_* environment (config.md D14's identity class) and writes the
-  # skill below the per-run FREEHAND_HOME, where freehand discovers
-  # skills. Outside a sandbox the shim contributes nothing.
+  # from the SAME shared fragments — mysbx's own briefing material,
+  # exposed by the mysbx flake as `lib.mysbxInformFragments` (bd
+  # myconfig-b0nt): one source of truth for both harnesses. freehand
+  # has no extension hook to render per-run state into a skill, so the
+  # sandbox shim does it: inside a mysbx sandbox (MYSBX_BACKEND set)
+  # the shim runs mysbx-inform-render.jq, which substitutes the
+  # template's `{{placeholders}}` from the MYSBX_* environment
+  # (config.md D14's identity class) and writes the skill below the
+  # per-run FREEHAND_HOME, where freehand discovers skills. Outside a
+  # sandbox the shim contributes nothing.
   mysbxInformSkillInputs = {
-    backends = ../../skills/mysbx-inform/backends.json;
-    networks = ../../skills/mysbx-inform/networks.json;
-    template = ../../skills/mysbx-inform/template.md;
+    inherit (inputs.mysbx.lib.mysbxInformFragments) backends networks template;
     jq = ./mysbx-inform-render.jq;
   };
 

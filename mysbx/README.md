@@ -619,9 +619,12 @@ layer that spells them out shows up in the `--dry-run` audit but
 never reaches the payload.
 
 An in-sandbox pi session does not even have to read them: the
-`/mysbx-inform` skill (bd myconfig-a2nj, deployed by the
-pi-coding-agent module's `myconfig-mysbx-inform.ts` extension)
-renders these variables into a per-run skill at session start, so
+`/mysbx-inform` skill (bd myconfig-a2nj; the fragments live in
+this repository at `nix/mysbx-inform/` — exposed as the flake's
+`lib.mysbxInformFragments` — and each enabled agent harness renders
+them at session start: pi via its generated
+`myconfig-mysbx-inform.ts` extension, freehand via its sandbox
+shim) renders these variables into a per-run skill, so
 the agent gets its backend's capabilities, its network policy and
 its persistence rules (what survives the run: the repo, the
 worktrees sibling, the `state-dirs` store; what does not: the
