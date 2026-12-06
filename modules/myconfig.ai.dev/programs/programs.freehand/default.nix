@@ -280,9 +280,11 @@ in
           module deploys to `~/.freehand/config.json` and mounts
           read-only into mysbx sandboxes. Every key is optional
           (upstream's schema); the module seeds the local LiteLLM
-          `gateway` here, and these values are merged OVER the seeded
-          gateway block (so `settings.gateway` can override it, e.g.
-          `api_key_env`).
+          `gateway` and the new-session default `model` (from
+          `myconfig.ai.dev.defaultHugeModel`) here, and these values are
+          merged OVER the seeded blocks (so `settings.gateway` can
+          override the gateway, e.g. `api_key_env`, and
+          `settings.model` the seeded default model).
         '';
       };
     };
@@ -314,6 +316,13 @@ in
             gateway = {
               api_base = "http://127.0.0.1:${toString osconfig.services.litellm.port}/v1";
             };
+          })
+          # The new-session default model (the config.json key the
+          # `/model` slash command writes): the umbrella's
+          # `defaultHugeModel` through the gateway, overridable per host
+          # or user via `settings.model`.
+          // (lib.optionalAttrs (osconfig.myconfig.ai.dev.defaultHugeModel != null) {
+            model = osconfig.myconfig.ai.dev.defaultHugeModel;
           })
           // config.myconfig.ai.dev.freehand.settings
         );

@@ -31,10 +31,8 @@ in
       description = ''
         Model name of the default huge (hosted flagship) model routed
         through the LiteLLM proxy. Used as the umbrella default for the
-        agent tools' model options (pi-coding-agent's `defaultModel`,
-        hermes' `model.default`, opencode's `settings.model` and aichat's
-        `settings.model`). Null (default) leaves those unset, so
-        hosts that want one set it explicitly.
+        agent tools' model options. Null (default) leaves those unset,
+        so hosts that want one set it explicitly.
       '';
     };
 
