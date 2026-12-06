@@ -277,6 +277,12 @@ let
       # Matching llama-server script — used to capture
       # runtime metadata via /props before benchmarking.
       serverScript = mkLlamaScript { inherit model device; };
+      # Same split flags as the server script, but with llama-bench's
+      # short forms (-sm/-ts): without them llama-bench falls back to
+      # the default equal split across the listed devices, which can
+      # OOM on the smaller device (e.g. RTX 5090 half of a "2,3"
+      # Vulkan0,Vulkan1 pair).
+      multiDeviceFlags = lib.optionalString (isMultiDevice device) ("-sm layer -ts ${model.tensorSplit}");
     in
     pkgs.writeShellApplication {
       name = scriptName;
@@ -296,6 +302,7 @@ let
             -m "${model.path}" \
             -dev "${device}" \
             -ngl 999 \
+            ${multiDeviceFlags} \
             -fa 1 \
             -d 0,8192,16384 `# ,4096,32768` \
             -p 2048 \
@@ -326,6 +333,7 @@ let
                   -m "${model.path}" \
                   -dev "${device}" \
                   -ngl 999 \
+                  ${multiDeviceFlags} \
                   -fa 1 \
                   -d 8192 \
                   -p 4096 \
