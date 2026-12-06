@@ -25,11 +25,16 @@ model=""
 
 # --- harness ---------------------------------------------------------------
 # pi sets PI_CODING_AGENT=true in its shell tool's environment;
-# opencode sets OPENCODE=1.
+# opencode sets OPENCODE=1. freehand exports FREEHAND_SESSION (the
+# session directory) into every bash command it runs; FREEHAND_HOME
+# alone is NOT the signal — it is also set by the sandbox shim for
+# runs that are not inside a freehand session.
 if [ "${PI_CODING_AGENT:-}" = "true" ]; then
     harness="pi"
 elif [ "${OPENCODE:-}" = "1" ]; then
     harness="opencode"
+elif [ -n "${FREEHAND_SESSION:-}" ]; then
+    harness="freehand"
 fi
 
 # --- model -----------------------------------------------------------------
@@ -62,6 +67,14 @@ if [ -z "$model" ] && [ "$harness" = "opencode" ] && command -v jq >/dev/null 2>
         if [ -f "$f" ]; then
             model="$(jq -r '.model // empty' "$f" 2>/dev/null || true)"
         fi
+    fi
+fi
+
+# freehand: the session directory FREEHAND_SESSION points at carries
+# the run's config.json, whose "model" key is the model of THIS session.
+if [ -z "$model" ] && [ "$harness" = "freehand" ] && command -v jq >/dev/null 2>&1; then
+    if [ -f "${FREEHAND_SESSION}/config.json" ]; then
+        model="$(jq -r '.model // empty' "${FREEHAND_SESSION}/config.json" 2>/dev/null || true)"
     fi
 fi
 
