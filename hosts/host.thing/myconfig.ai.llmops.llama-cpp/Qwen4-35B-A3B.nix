@@ -243,9 +243,11 @@ in
   # lib/scripts.nix pass `--split-mode layer --tensor-split`, with
   # Vulkan0 = RTX 5090 (32 GB) first and Vulkan1 = gfx1151 (124 GiB
   # GTT/TTM pool) second. The Q8_0 weights (~60 GB: 38.2 + 21.8 GB
-  # shards) do not fit either GPU alone; "2,3" puts ~24 GB on the 5090
-  # (leaving ~8 GB for activations + the hybrid KV cache) and ~36 GB
-  # on gfx1151. To spill further layers to the CPU instead, add
+  # shards) do not fit either GPU alone; "4,5" puts ~26.7 GB of
+  # weights on the 5090 (~29.5 GB total with the share-proportional
+  # KV/compute overhead, measured 26.6 GB at the previous "2,3") and
+  # ~33 GB on gfx1151 — the 5090 is the faster device, so give it as
+  # much as fits with ~2.5 GB headroom. To spill further layers to the CPU instead, add
   # `--gpu-layers <N>` (N < 40) to `params` — it overrides the
   # hardcoded `--gpu-layers all` because the generated script puts
   # `params` last and llama.cpp keeps the final flag value.
@@ -265,7 +267,7 @@ in
         ];
       };
       devices = [ "Vulkan0,Vulkan1" ];
-      tensorSplit = "2,3";
+      tensorSplit = "4,5";
       ctxSize = 262144;
       parallel = 1;
       kvUnified = true;
