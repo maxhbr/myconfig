@@ -1,0 +1,5 @@
+{
+  "none": "There is NO network at all: no egress, no DNS, no loopback\nservices beyond the sandbox's own. Do not attempt to fetch, clone\nor dial anything — every connect fails. Work from what is in the\nworkspace and the mounted configuration.",
+  "proxy-only": "The ONLY reachable endpoint is the host's model\nproxy, through the in-sandbox egress relay. There is no direct\nnetwork egress: no DNS resolver (a fixed /etc/hosts maps\nlocalhost only), no other hosts, no other ports. Route model\nrequests through the endpoint below; do not attempt to connect\nanywhere else.",
+  "shared": "The sandbox shares the host's network (namespace, or the\nbackend's own routed net device). Everything the host reaches is\nreachable, except services bound to the host loopback — a VM or\ncontainer backend has its own loopback, and host-loopback\nendpoints are reached through the forwarded/pinned URLs the\nconfiguration carries (for example the model proxy URL override)."
+}

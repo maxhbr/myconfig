@@ -63,6 +63,9 @@ let
     )
     // lib.optionalAttrs (config.myconfig.ai.dev ? pi-coding-agent) (
       when (config.myconfig.ai.dev.pi-coding-agent.enable or false) "agents"
+    )
+    // lib.optionalAttrs (config.myconfig.ai.dev ? freehand) (
+      when (config.myconfig.ai.dev.freehand.enable or false) "freehand"
     );
 
   # Whether each agent harness is enabled on this host. Used to gate the
@@ -73,6 +76,7 @@ let
     claude-code = config.myconfig.ai.dev.claude-code.enable or false;
     codex = config.myconfig.ai.dev.codex.enable or false;
     pi = config.myconfig.ai.dev.pi-coding-agent.enable or false;
+    freehand = config.myconfig.ai.dev.freehand.enable or false;
   };
 
   # Registry of locally-defined ("handcrafted") skills, populated by the
@@ -263,23 +267,33 @@ in
           programs.opencode.skills = lib.mkIf (harnessEnabled.opencode && !cfg.enable) handcrafted;
           programs.claude-code.skills = lib.mkIf (harnessEnabled.claude-code && !cfg.enable) handcrafted;
           programs.codex.skills = lib.mkIf (harnessEnabled.codex && !cfg.enable) handcrafted;
-          home.file = lib.mkIf harnessEnabled.pi (
-            (lib.optionalAttrs (!cfg.enable) (
+          home.file =
+            (lib.mkIf (harnessEnabled.freehand && !cfg.enable) (
               lib.mapAttrs' (
                 name: src:
-                lib.nameValuePair ".agents/skills/${name}" {
+                lib.nameValuePair ".freehand/skills/${name}" {
                   source = src;
                   recursive = true;
                 }
               ) handcrafted
             ))
-            // (lib.mapAttrs' (
-              name: src: lib.nameValuePair ".pi/agent/prompts/${name}.md" { source = src; }
-            ) handcraftedPrompts)
-            // (lib.mapAttrs' (
-              name: src: lib.nameValuePair ".pi/agent/agents/${name}.md" { source = src; }
-            ) handcraftedAgents)
-          );
+            // (lib.mkIf harnessEnabled.pi (
+              (lib.optionalAttrs (!cfg.enable) (
+                lib.mapAttrs' (
+                  name: src:
+                  lib.nameValuePair ".agents/skills/${name}" {
+                    source = src;
+                    recursive = true;
+                  }
+                ) handcrafted
+              ))
+              // (lib.mapAttrs' (
+                name: src: lib.nameValuePair ".pi/agent/prompts/${name}.md" { source = src; }
+              ) handcraftedPrompts)
+              // (lib.mapAttrs' (
+                name: src: lib.nameValuePair ".pi/agent/agents/${name}.md" { source = src; }
+              ) handcraftedAgents)
+            ));
         }
       ];
     }

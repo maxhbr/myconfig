@@ -108,6 +108,25 @@ let
   # agent modules get from their tools' own env overrides (opencode's
   # OPENCODE_CONFIG_CONTENT, pi's generated extensions) — expressed as
   # a shim because FreeHand has no env override of its config.json.
+  # The `/mysbx-inform` skill for freehand (bd myconfig-xum2): the same
+  # generated briefing pi gets from its mysbx-inform extension
+  # (../../programs.pi-coding-agent/mysbx-inform-extension.ts), built
+  # from the SAME shared fragments (../../skills/mysbx-inform/:
+  # template.md, backends.json, networks.json — one source of truth for
+  # both harnesses). freehand has no extension hook to render per-run
+  # state into a skill, so the sandbox shim does it: inside a mysbx
+  # sandbox (MYSBX_BACKEND set) the shim runs mysbx-inform-render.jq,
+  # which substitutes the template's `{{placeholders}}` from the
+  # MYSBX_* environment (config.md D14's identity class) and writes the
+  # skill below the per-run FREEHAND_HOME, where freehand discovers
+  # skills. Outside a sandbox the shim contributes nothing.
+  mysbxInformSkillInputs = {
+    backends = ../../skills/mysbx-inform/backends.json;
+    networks = ../../skills/mysbx-inform/networks.json;
+    template = ../../skills/mysbx-inform/template.md;
+    jq = ./mysbx-inform-render.jq;
+  };
+
   freehandSandbox = pkgs.writeShellApplication {
     name = "freehand";
     runtimeInputs = [
@@ -120,6 +139,33 @@ let
 
       real_home="''${FREEHAND_HOME:-$HOME/.freehand}"
       run_home="$(mktemp -d "''${TMPDIR:-/tmp}/freehand-shim.XXXXXX")"
+
+      # The mysbx-inform briefing (see `mysbxInformSkillInputs`):
+      # rendered from this run's MYSBX_* environment when the shim runs
+      # inside a mysbx sandbox; outside one (MYSBX_BACKEND unset)
+      # nothing is contributed. The skill is MERGED into the per-run
+      # skills view: the deployed (read-only mounted) skills are linked
+      # entry-by-entry below, and the rendered skill joins them —
+      # linking the whole `skills` dir would be read-only, and a nested
+      # symlink would hide it.
+      if [ -n "''${MYSBX_BACKEND:-}" ]; then
+        mkdir -p "$run_home/skills"
+        if jq -n -r \
+            --arg backend "$MYSBX_BACKEND" \
+            --arg network "''${MYSBX_NETWORK:-shared}" \
+            --slurpfile backends ${mysbxInformSkillInputs.backends} \
+            --slurpfile networks ${mysbxInformSkillInputs.networks} \
+            --rawfile text ${mysbxInformSkillInputs.template} \
+            -f ${mysbxInformSkillInputs.jq} \
+            > "$run_home/skills/.mysbx-inform.SKILL.md"; then
+          mkdir "$run_home/skills/mysbx-inform"
+          mv "$run_home/skills/.mysbx-inform.SKILL.md" \
+            "$run_home/skills/mysbx-inform/SKILL.md"
+        else
+          rm -f "$run_home/skills/.mysbx-inform.SKILL.md"
+          echo "freehand shim: mysbx-inform rendering failed" >&2
+        fi
+      fi
       # The settings the mounted (read-only) config.json carries, with
       # the gateway URL repointed at the backend-reachable endpoint when
       # FREEHAND_GATEWAY_API_BASE is set; every other key is kept, and
@@ -137,6 +183,17 @@ let
           ln -s "$real_home/$entry" "$run_home/$entry"
         fi
       done
+      # `skills` entry-by-entry, not as a whole: the per-run view also
+      # carries the rendered mysbx-inform skill, which must not end up
+      # inside the read-only deployed tree (nor the deployed skills
+      # under a stray `skills/skills` — `ln -s` over a directory nests).
+      if [ -d "$real_home/skills" ]; then
+        mkdir -p "$run_home/skills"
+        for entry in "$real_home/skills"/*; do
+          [ -e "$entry" ] || continue
+          ln -s "$entry" "$run_home/skills/''${entry##*/}"
+        done
+      fi
       export FREEHAND_HOME="$run_home"
       exec "$freehand_bin" "$@"
     '';

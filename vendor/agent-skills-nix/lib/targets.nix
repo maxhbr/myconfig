@@ -82,6 +82,16 @@ let
       enable = false;
       systems = [ ];
     };
+    freehand = {
+      # FreeHand reads the person's skills from `$FREEHAND_HOME/skills`
+      # (default `~/.freehand/skills`); FREEHAND_HOME has no shell-expansion
+      # form in the sync script's destination grammar, so the default home
+      # is used.
+      dest = "$HOME/.freehand/skills";
+      structure = "symlink-tree";
+      enable = false;
+      systems = [ ];
+    };
   };
 
   # Default local targets for project-local skill installation.
@@ -98,6 +108,7 @@ let
     antigravity = { dest = ".agents/skills"; structure = "copy-tree"; enable = false; systems = [ ]; };
     gemini = { dest = ".gemini/skills"; structure = "copy-tree"; enable = false; systems = [ ]; };
     pi = { dest = ".pi/skills"; structure = "copy-tree"; enable = false; systems = [ ]; };
+    freehand = { dest = ".freehand/skills"; structure = "copy-tree"; enable = false; systems = [ ]; };
   };
 
   # Default exclude patterns for rsync synchronization.
