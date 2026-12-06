@@ -20,6 +20,7 @@ let
   qwen3_6_35B-A3B = import ./Qwen3.6-35B-A3B.nix { inherit modelsPullDir; };
   qwen4_35B-A3B = import ./Qwen4-35B-A3B.nix { inherit modelsPullDir; };
   qwen3_6_35B-A3B-multiGpu = qwen3_6_35B-A3B.multiGpuModels;
+  qwen4_35B-A3B-multiGpu = qwen4_35B-A3B.multiGpuModels;
   qwen3_8_27B-multiGpu = qwen3_8_27B.multiGpuModels;
   # hy3-multiGpu = hy3.multiGpuModels;
   # ornith = import ./Ornith-1.0-35B.nix { inherit modelsPullDir; };
@@ -292,6 +293,7 @@ let
       ++ kolibri1_1.amdModels
       ++ qwen3_8_27B-multiGpu
       ++ qwen3_6_35B-A3B-multiGpu
+      ++ qwen4_35B-A3B-multiGpu
       # ++ hy3-multiGpu
       ++ qwen3_8_27B.candidateModels;
   };
@@ -339,6 +341,7 @@ in
               amdModels
               ++ qwen3_8_27B-multiGpu
               ++ qwen3_6_35B-A3B-multiGpu
+              ++ qwen4_35B-A3B-multiGpu
               # ++ hy3-multiGpu
               ++ qwen3_8_27B.candidateModels
               ++ qwen4_35B-A3B.amdModels

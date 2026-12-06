@@ -238,4 +238,39 @@ in
       }
     )
   ];
+  # Split across BOTH GPUs via the host's llama-server_<Device> wrapper
+  # (scriptOnlyModels in default.nix): "Vulkan0,Vulkan1" makes
+  # lib/scripts.nix pass `--split-mode layer --tensor-split`, with
+  # Vulkan0 = RTX 5090 (32 GB) first and Vulkan1 = gfx1151 (124 GiB
+  # GTT/TTM pool) second. The Q8_0 weights (~60 GB: 38.2 + 21.8 GB
+  # shards) do not fit either GPU alone; "2,3" puts ~24 GB on the 5090
+  # (leaving ~8 GB for activations + the hybrid KV cache) and ~36 GB
+  # on gfx1151. To spill further layers to the CPU instead, add
+  # `--gpu-layers <N>` (N < 40) to `params` — it overrides the
+  # hardcoded `--gpu-layers all` because the generated script puts
+  # `params` last and llama.cpp keeps the final flag value.
+  multiGpuModels = [
+    {
+      name = "Qwen4-35B-A3B-Q8_0-split";
+      capabilities = [
+        "thinking"
+        "tools"
+        "agentic"
+      ];
+      path = "/models/unsloth-Qwen4-35B-A3B-GGUF/Q8_0/Qwen4-35B-A3B-Q8_0-00001-of-00002.gguf";
+      pull-models = {
+        target_directory = modelsPullDir;
+        hf_spec = [
+          "unsloth/Qwen4-35B-A3B-GGUF/Q8_0" # both LLM shards
+        ];
+      };
+      devices = [ "Vulkan0,Vulkan1" ];
+      tensorSplit = "2,3";
+      ctxSize = 262144;
+      parallel = 1;
+      kvUnified = true;
+      variants = recommended_variants_Qwen4_35B_A3B;
+      ttl = 3600;
+    }
+  ];
 }
