@@ -111,6 +111,14 @@ let
       "--parallel"
       "1"
       "--jinja"
+      # llama-bench sweep (pp4096 @ d8192, CUDA0, 2026-12-07):
+      # ubatch dominates — UB1024 is ~+5 % over the default 512 at
+      # every batch size, UB2048 regresses; B is within noise.
+      # B2048/UB1024 measured best (5805 t/s, σ 5).
+      "--batch-size"
+      "2048"
+      "--ubatch-size"
+      "1024"
       "--spec-type"
       "draft-dspark"
       "--spec-draft-model"
