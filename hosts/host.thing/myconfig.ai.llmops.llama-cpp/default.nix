@@ -72,6 +72,7 @@ let
   ++ inkling.rtxModels;
 
   amdModels = map (model: model // { params = (model.params or [ ]) ++ [ "--no-mmap" ]; }) (
+    [ ]
     ++ withGroup "MoE" qwen3_6_35B-A3B.amdModels
     ++ withGroup "MoE" qwen4_35B-A3B.amdModels
     # ++ withGroup "MoE" ornith.amdModels

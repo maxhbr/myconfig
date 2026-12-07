@@ -21,7 +21,55 @@ sources:
 [linux]
 [macos]
 test host='':
-    ./scripts/test.sh {{host}}
+    ./scripts/test.sh {{ host }}
+
+# Build the `pull-models` helper as configured for a host and run it
+# against that host's models — a simulation of what the deployed
+# system's pull-models (systemd user service / home package) would do
+# once built and activated. Takes a short host name (without the
+# `test-` prefix); defaults to the current machine's hostname.
+# Extra args after the host are passed to pull-models (e.g.
+# `just pull_models thing --dry-run`).
+[linux]
+pull_models host='' *args:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    host={{ host }}
+    if [[ -z "$host" ]]; then
+        host=$(hostname 2>/dev/null || cat /proc/sys/kernel/hostname)
+    fi
+    if [[ "$host" == "jail" ]]; then
+        echo "Refusing to run for host 'jail' (jailed environment); pass an explicit host." >&2
+        exit 1
+    fi
+    # This just version does not pass variadic recipe arguments to
+    # shebang recipes as positional parameters; interpolate them and
+    # re-split, stripping a leading `--` separator if present.
+    set -- {{ args }}
+    if [[ "${1:-}" == "--" ]]; then
+        shift
+    fi
+
+    # build-pkg-for-host.sh prints a banner before the store path;
+    # only the last line is the path.
+    out=$(./build-pkg-for-host.sh pull-models "$host" | tail -1)
+    echo "==> built $out"
+
+    # The embedded models JSON of THIS build, passed explicitly via
+    # --models-json so the run reflects exactly what the built package
+    # would use (and the provenance is visible in the log).
+    models_json=$(sed -n 's,^MODELS_JSON="\(.*\)"$,\1,p' "$out/bin/pull-models" | head -1)
+    if [[ -z "$models_json" || ! -f "$models_json" ]]; then
+        echo "ERROR: could not locate the embedded models JSON in $out" >&2
+        exit 1
+    fi
+    tmp_json=$(mktemp --suffix=.pull-models.json)
+    cp "$models_json" "$tmp_json"
+    echo "==> models for host '$host':"
+    jq -r 'to_entries[] | "  \(.key)" as $dir | .value[] | "    \($dir)  \(.)"' "$tmp_json"
+
+    echo "==> running pull-models for host '$host'${*:+ with args: $*}"
+    exec "$out/bin/pull-models" --models-json "$tmp_json" "$@"
 
 remote := 'gitolite'
 branch := 'main'
