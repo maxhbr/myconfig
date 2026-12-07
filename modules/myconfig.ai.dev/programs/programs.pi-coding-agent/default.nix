@@ -190,6 +190,149 @@ let
   # ends up with a consistent budget.
   deriveMaxOutputTokens = contextWindow: lib.min (contextWindow / 4) 65536;
 
+  # Build a lookup: model name -> pi `reasoning`/`compat` fragment for
+  # thinking-capable models. The mirror of `contextWindowLookup`: same two
+  # sources, same first-occurrence-wins merge, but keyed on the capability
+  # declaration instead of a number.
+  #
+  #  1. `myconfig.ai.llmops.localModels` — the per-backend registry.
+  #     The llama-cpp publishers attach the source model's `capabilities`
+  #     as `cap:<capability>` tags (e.g. `cap:thinking`); the shared
+  #     forward lists (hosts/shared.localModels.litellm.models.nix) carry
+  #     the plain names in `capabilities`, re-published by
+  #     litellm.proxy.nix as `model_info.capabilities`.
+  #
+  #  2. `services.litellm.settings.model_list` — the LiteLLM proxy's own
+  #     model list: `litellm_params.tags` carries `cap:thinking` for the
+  #     llama-cpp deployments (modules/myconfig.ai.llmops/services.litellm.nix
+  #     generates them from the same capabilities), and forwarded entries
+  #     (modules/myconfig.ai.llmops/litellm.proxy.nix, hosts that use the
+  #     local-proxy pattern) carry `model_info.capabilities` instead — the
+  #     tag-less GLM family declares its thinking capability there.
+  #
+  # The two declaration spellings encode different wire behavior, so they
+  # map to different pi fragments (verified against llama.cpp server-common
+  # v1.1.1 and the zai upstream behind litellm):
+  #
+  #  - `cap:thinking` TAG (llama-cpp publisher chain): the backend is
+  #    llama.cpp, which takes a top-level `reasoning_effort` validated
+  #    against the chat template's `reasoning_effort_levels`; `"none"`
+  #    disables thinking. Honored steplessly (inkling template grades
+  #    minimal..max), so declare graded effort with a `thinkingLevelMap`
+  #    that maps off→"none" and surfaces the extended xhigh/max levels
+  #    (pi hides xhigh/max unless the map defines them).
+  #
+  #  - `capabilities` FIELD (hand-maintained, external upstreams via
+  #    litellm): per-request control is a binary `thinking: {type:
+  #    enabled|disabled}` toggle — the zai convention, which is also what
+  #    pi's own zai catalog declares (`supportsReasoningEffort: false`,
+  #    `thinkingFormat: "zai"`). Empirically the zai API's
+  #    `reasoning_effort` is not graded through litellm (none/low/high
+  #    produce comparable thinking volume), so advertise only the honest
+  #    off/medium binary: pi maps null-valued levels to their nearest
+  #    non-null neighbor.
+  #
+  # A model is reasoning-capable when EITHER source says so; entries that
+  # neither source describes stay absent (pi keeps `reasoning: false`).
+  #
+  # `reasoningLookup` (defined after `thinkingLookup`) is the `reasoning`
+  # boolean view of this map for `mkOpenAiCompatibleProvider`; the full
+  # fragment (compat + thinkingLevelMap) is merged in below, and the
+  # dynamic litellm extension bakes the whole map as JSON.
+  # llama.cpp-style: graded `reasoning_effort`
+  piThinkingGraded = {
+    reasoning = true;
+    compat = {
+      supportsReasoningEffort = true;
+    };
+    thinkingLevelMap = {
+      off = "none";
+      xhigh = "xhigh";
+      max = "max";
+    };
+  };
+  # zai-style: binary `thinking: {type: enabled|disabled}` toggle
+  piThinkingBinary = {
+    reasoning = true;
+    compat = {
+      supportsReasoningEffort = false;
+      thinkingFormat = "zai";
+    };
+    # collapse the graded menu to off/medium (pi picks the nearest
+    # non-null level for the hidden ones)
+    thinkingLevelMap = {
+      minimal = null;
+      low = null;
+      high = null;
+      xhigh = null;
+      max = null;
+    };
+  };
+  thinkingLookup =
+    let
+      fromLocalModels = lib.concatMap (
+        provider:
+        let
+          hostPort = "${provider.host}:${toString provider.port}";
+          providerName = if provider.name != null then provider.name else hostPort;
+          rawModels = if provider.models != [ ] then provider.models else [ ];
+        in
+        lib.concatMap (
+          m:
+          if builtins.isAttrs m && (m.tags or [ ] != [ ] || m.capabilities or [ ] != [ ]) then
+            let
+              # Which spelling carries the declaration decides the wire
+              # behavior (see the `piThinkingGraded` / `piThinkingBinary`
+              # block comment): llama-cpp publishers put `cap:thinking` in
+              # `tags`, the shared forward lists put plain `thinking` in
+              # `capabilities`.
+              fromTags = builtins.any (t: t == "cap:thinking") (m.tags or [ ]);
+              fromCaps = builtins.any (c: c == "thinking") (m.capabilities or [ ]);
+              fragment = if fromTags then piThinkingGraded else piThinkingBinary;
+            in
+            lib.optionals (fromTags || fromCaps) [
+              {
+                name = m.name;
+                value = fragment;
+              }
+              {
+                name = "${providerName}:${m.name}";
+                value = fragment;
+              }
+            ]
+          else
+            [ ]
+        ) rawModels
+      ) osconfig.myconfig.ai.llmops.localModels;
+
+      fromLitellm = lib.concatMap (
+        e:
+        let
+          lp = e.litellm_params or { };
+          mi = e.model_info or { };
+          fromTags = builtins.any (t: t == "cap:thinking") (lp.tags or [ ]);
+          fromCaps = builtins.any (c: c == "thinking") (mi.capabilities or [ ]);
+          fragment = if fromTags then piThinkingGraded else piThinkingBinary;
+          name = e.model_name or null;
+        in
+        lib.optional (name != null && (fromTags || fromCaps)) {
+          inherit name;
+          value = fragment;
+        }
+      ) (osconfig.services.litellm.settings.model_list or [ ]);
+    in
+    # Same first-occurrence-wins merge as `contextWindowLookup` (see the
+    # NOTE there): a multi-deployment model group must produce one stable
+    # answer regardless of which deployment carries the declaration.
+    lib.foldl' (
+      acc: e@{ name, value }: if acc ? "${name}" then acc else acc // { "${name}" = value; }
+    ) { } (fromLocalModels ++ fromLitellm);
+
+  # `reasoning` boolean view of `thinkingLookup` for the static provider
+  # tables; the full fragment (compat + thinkingLevelMap) is merged in
+  # below.
+  reasoningLookup = lib.mapAttrs (_: v: v.reasoning) thinkingLookup;
+
   # Build a provider entry for an OpenAI-compatible base URL.
   mkOpenAiCompatibleProvider =
     {
@@ -222,11 +365,11 @@ let
           modelId:
           let
             cw = contextWindowLookup.${modelId} or null;
+            reasoning = reasoningLookup.${modelId} or false;
           in
           {
             id = modelId;
             name = modelId;
-            reasoning = false;
             input = [ "text" ];
             cost = {
               input = 0;
@@ -252,6 +395,16 @@ let
               # See ../docs/debug-litellm-max-output-tokens.md.
               maxTokens = maxOutputTokensLookup.${modelId} or (deriveMaxOutputTokens contextWindow);
             }
+            // (lib.optionalAttrs reasoning (
+              let
+                # Full per-class fragment: graded `reasoning_effort` for
+                # llama.cpp backends, binary zai `thinking` toggle for
+                # hand-declared external upstreams (GLM). See the
+                # `piThinkingGraded` / `piThinkingBinary` block comment.
+                fragment = thinkingLookup.${modelId};
+              in
+              fragment // { inherit reasoning; }
+            ))
           )
         ) models;
       };
@@ -570,6 +723,14 @@ let
       const FALLBACK_CONTEXT_WINDOW = 131072;
       const FALLBACK_MAX_OUTPUT = 65536;
 
+      // Full per-model fragments for thinking-capable models, baked from
+      // the Nix eval (`thinkingLookup` in the generating module — see its
+      // block comment for what distinguishes the two shapes). litellm's
+      // /v1/models carries no capability data, so the eval-time lookup is
+      // baked here and keyed by model id. Proxy-side model additions land
+      // with `reasoning: false` until the next nix rebuild adds them here.
+      const THINKING_MODELS: Record<string, object> = ${builtins.toJSON thinkingLookup};
+
       function toPiModel(entry: LitellmModelEntry) {
         const contextWindow =
           typeof entry.max_input_tokens === "number" && entry.max_input_tokens > 0
@@ -579,14 +740,19 @@ let
           typeof entry.max_output_tokens === "number" && entry.max_output_tokens > 0
             ? entry.max_output_tokens
             : Math.min(Math.floor(contextWindow / 4), FALLBACK_MAX_OUTPUT);
+        const thinking = THINKING_MODELS[entry.id];
         return {
           id: entry.id,
           name: entry.id,
-          reasoning: false,
           input: ["text"] as const,
           cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
           contextWindow,
           maxTokens,
+          // Graded `reasoning_effort` for llama.cpp backends, binary zai
+          // `thinking` toggle for hand-declared external upstreams (GLM) —
+          // same fragments the build-time path in myconfig-providers.ts
+          // gets from `mkOpenAiCompatibleProvider`.
+          ...(thinking ?? {}),
         };
       }
 
@@ -1526,9 +1692,56 @@ in
 
     home-manager.sharedModules = [
       (
-        { lib, ... }:
+        { lib, pkgs, ... }:
         {
           myconfig.persistence.directories = [ ".pi" ];
+          # Delegate settings.json and keybindings.json to the pinned
+          # home-manager's `programs.pi-coding-agent` module
+          # (modules/programs/pi-coding-agent.nix in the HM input) instead
+          # of raw `home.file` writes:
+          #
+          #  - `settings` uses `mutableSettings = true` (the jq merge at
+          #    activation): pi WRITES settings.json at runtime — theme via
+          #    /settings, `lastChangelogVersion` after the changelog popup,
+          #    and the jail-marker extension's self-heal persists through
+          #    `ctx.ui.setTheme()` — so an immutable store symlink would
+          #    break all three. The merger enforces the DECLARED keys
+          #    (`$dynamic * $static`, static wins) while pi's runtime keys
+          #    survive every activation.
+          #
+          #  - `keybindings` is immutable: pi never writes it; the module
+          #    links the jsonFormat-generated file into
+          #    `~/.pi/agent/keybindings.json`. Same target as the
+          #    `home.file.".pi/agent/keybindings.json"` write it replaces,
+          #    and `mkSandboxConfig` normalizes the module's absolute
+          #    `home.file` key ("${homeDirectory}/.pi/…") back to the
+          #    relative spelling, so the mysbx subtree matching in
+          #    pi-sandbox-subtrees.nix is unaffected.
+          #
+          #  - models.json is NOT delegated: the repo's providers need
+          #    runtime behavior static models.json cannot express — the
+          #    litellm dynamic discovery extension (`litellmUrl`), the
+          #    sandbox baseUrl override (`MYCONFIG_LITELLM_BASE_URL`, baked
+          #    into `registerProvider` calls) and the built-in-provider
+          #    blanking loop in `providersExtension`. Those stay generated
+          #    TypeScript extensions under `home.file`.
+          #
+          #  - `package = null`: pi is installed via `home.packages` below
+          #    (nixos-unstable channel), which the module's own
+          #    `mkPackageOption` default would duplicate.
+          programs.pi-coding-agent = {
+            enable = true;
+            package = null;
+            mutableSettings = true;
+            # `defaultThinkingLevel` is the startup thinking level pi
+            # clamps per model via `clampThinkingLevel`: "medium" maps to
+            # graded `reasoning_effort = "medium"` on llama.cpp backends
+            # and to the zai `thinking: {type: enabled}` toggle on GLM —
+            # both honest declarations under the now-derived `reasoning`
+            # flags (see `thinkingLookup` in the generating module).
+            settings.defaultThinkingLevel = "medium";
+            keybindings = builtins.fromJSON (builtins.readFile ./keybindings.json);
+          };
           home.file = lib.mkMerge [
             {
               ".pi/agent/extensions/myconfig-providers.ts".source = providersExtension;
@@ -1537,13 +1750,6 @@ in
               ".pi/agent/extensions/myconfig-mysbx-inform.ts".source = mysbxInformExtension;
               ".pi/agent/extensions/handoff.ts".source = handoffExtension;
               ".pi/agent/themes/unjailed.json".source = unjailedTheme;
-              # Override the default `app.interrupt` (escape) with `ctrl+c`
-              # for reliability across SSH and tmux; `app.clear` moves to
-              # `ctrl+q` to avoid the conflict. `app.model.cycleForward`
-              # (default `ctrl+p`) and `app.model.cycleBackward` (default
-              # `shift+ctrl+p`) are disabled so those keys are never swallowed
-              # by model cycling. See ./keybindings.json.
-              ".pi/agent/keybindings.json".source = ./keybindings.json;
             }
             subagentExtensionFiles
             subagentAgentFiles
