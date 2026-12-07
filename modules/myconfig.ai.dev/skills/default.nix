@@ -128,6 +128,7 @@ in
   imports = [
     ./bro.nix
     ./commit.nix
+    ./commit-all.nix
     ./grafana-core.nix
     ./implement-and-review-and-commit.nix
     ./implement-and-review-and-commit-until-done.nix

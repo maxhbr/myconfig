@@ -191,6 +191,12 @@ let
             echo "[pull] model file not found at ${lib.escapeShellArg model.path} and target directory '$target_dir' is not writable; skipping pull" >&2
           else
             echo "[pull] model file not found at ${lib.escapeShellArg model.path}; pulling from HuggingFace into '$target_dir'..." >&2
+            # Xet tuning against HuggingFace 429s — see the pull-models
+            # helper's comment (hf-xet high-performance mode trips
+            # server-side rate limits on multi-shard pulls).
+            export HF_XET_HIGH_PERFORMANCE=0
+            export HF_XET_FIXED_DOWNLOAD_CONCURRENCY=2
+            export HF_XET_CLIENT_RETRY_MAX_ATTEMPTS=10
             pull_model() {
               local target_dir="$1" spec="$2"
               local slash_count org rest repo_id path_in_repo local_dir
@@ -198,7 +204,7 @@ let
               if [[ "$slash_count" -eq 1 ]]; then
                 # "org/repo" -> full repo download into "<dir>/org-repo"
                 local_dir="$target_dir/''${spec//\//-}"
-                hf download "$spec" --include "*" --local-dir "$local_dir"
+                hf download "$spec" --include "*" --local-dir "$local_dir" --max-workers 1
               else
                 # "org/repo[/path/in/repo]" — repo_id is always the
                 # first two segments; the in-repo path may itself contain
@@ -211,9 +217,9 @@ let
                 path_in_repo="''${rest#*/}"
                 local_dir="$target_dir/''${repo_id//\//-}"
                 if [[ "$path_in_repo" == *.* ]]; then
-                  hf download "$repo_id" --include "$path_in_repo" --local-dir "$local_dir"
+                  hf download "$repo_id" --include "$path_in_repo" --local-dir "$local_dir" --max-workers 1
                 else
-                  hf download "$repo_id" --include "$path_in_repo/*" --local-dir "$local_dir"
+                  hf download "$repo_id" --include "$path_in_repo/*" --local-dir "$local_dir" --max-workers 1
                 fi
               fi
             }

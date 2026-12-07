@@ -32,7 +32,14 @@
 #   - rtx5090 (32 GB VRAM): IQ4_NL at 262144 ctx + q8_0 KV ≈ 19 GB;
 #     Q8_0 at 32768 ctx + q4_0 KV ≈ 28 GB — the tightest entry,
 #     mirroring Nanbeige4.3-33B-Q6_K_S; halve its ctxSize if it fails
-#     to load.
+#     to load. The tngtech NVFP4 entry (RTX-only, see below) runs
+#     458752 ctx + q8_0 KV + drafter at the DEFAULT ubatch — the
+#     card's 600K figure is optimistic on this machine (524288 still
+#     OOM'd), so the base sits at 448 Ki (0.75 x 512k-class KV ≈
+#     7.3 GiB, ≈ 28 GiB total). The sweep's UB1024 optimum grows the
+#     pp compute buffer from ~3 to ~6 GiB; the fastpp variant buys
+#     that back with context (393216) instead of stretching the base
+#     past what fits.
 #
 # Loop guardrails: the model card warns the model "sometimes became stuck in
 # long reasoning loops" and recommends output-token limits. The reasoning
@@ -44,12 +51,15 @@
 # that send no max_tokens (LiteLLM always sends one); reasoning-budget then
 # binds the thinking part of the same budget.
 #
-# DSpark speculative decoding is WIRED BUT OFF: the only published drafter
-# (unsloth dspark-Inkling-2-Mini-Q8_0.gguf, arch `dflash`) fails to load on
-# mainline with a vocab-padding shape mismatch (markov_w1 expects the
-# unpadded 200058 vocab, the file stores 201024). Flip `dspark` to true to
-# re-try once a compatible drafter or upstream fix exists; the hf_spec
-# entry and params are generated conditionally.
+# DSpark speculative decoding on the ggml-org entries is WIRED BUT OFF:
+# their only published drafter (unsloth dspark-Inkling-2-Mini-Q8_0.gguf,
+# arch `dflash`) fails to load on mainline with a vocab-padding shape
+# mismatch (markov_w1 expects the unpadded 200058 vocab, the file stores
+# 201024). Flip `dspark` to true to re-try once a compatible drafter or
+# upstream fix exists; the hf_spec entry and params are generated
+# conditionally. The tngtech NVFP4 entry below pairs with tngtech's own
+# DSpark conversion (from the original's mtp.safetensors) instead, which
+# the model card reports working on stock upstream builds.
 {
   lib,
   modelsPullDir,
@@ -64,6 +74,86 @@ let
     IQ4_NL = "cbdf3fa9dc50a4124977980f37da4f1fa764b0cfe800d275cd43d26ce2a81af4";
     "mmproj-Q8_0" = "233287272ec5ac39b4168677aba54a4c024f202410f5629fac1830e1059f8abb";
     dspark = "2ec78510da837e8fc3be54a14757a0c5fbd2d8d9e85a0d92853fafdf674f3773";
+  };
+
+  # tngtech repackage: the NVFP4 expert weights are a bit-exact copy of
+  # the original checkpoint (no dequantize→re-quantize round trip) run
+  # on llama.cpp's native Blackwell FP4 tensor-core path. NVFP4 has no
+  # Vulkan/ROCm kernels, hence RTX-only — the `lib.hasInfix "NVFP4"`
+  # filter in default.nix keeps it out of the gfx1151 container. The
+  # DSpark drafter here is tngtech's own conversion (NOT the unsloth
+  # file described as broken in the header); n-max 1 is the card's
+  # measured optimum at temperature 1 (+15 % decode on a desktop
+  # 5090). The GGUF bakes the native sampling defaults (temp 1.0,
+  # top-k 0, top-p/min-p untruncated), so no sampler flags are needed.
+  nvfp4Dir = "/models/tngtech-Inkling-2-Mini-NVFP4-GGUF";
+  nvfp4 = {
+    name = "tngtech-Inkling-2-Mini-NVFP4-GGUF";
+    # `-a Inkling-2-Mini` from the model card's server command.
+    aliases = [ "Inkling-2-Mini" ];
+    capabilities = [
+      "thinking"
+      "tools"
+      "agentic"
+    ];
+    path = "${nvfp4Dir}/Inkling-2-Mini-NVFP4.gguf";
+    sha256 = "1c0bd89f92e1a156a3d7ad177db9d899f3e4a8bcd94d3dd401a97e98b86f3958";
+    pull-models = {
+      target_directory = modelsPullDir;
+      hf_spec = [
+        "tngtech/Inkling-2-Mini-NVFP4-GGUF/Inkling-2-Mini-NVFP4.gguf"
+        "tngtech/Inkling-2-Mini-NVFP4-GGUF/Inkling-2-Mini-DSpark-Q8_0.gguf"
+      ];
+    };
+    ctxSize = 458752;
+    cacheType = "q8_0";
+    parallel = 1;
+    ttl = 1800;
+    params = [
+      # Pin the slot count to 1 (same rationale as mkInkling): the
+      # auto mode would quarter the per-request context.
+      "--parallel"
+      "1"
+      "--jinja"
+      # No --batch-size/--ubatch-size in the base: the llama-bench sweep
+      # (pp4096 @ d8192, CUDA0, 2026-12-07) found UB1024 ~+5 % over the
+      # default UB512 — but the bigger compute buffer OOMs at the
+      # 600k-class context this base profile targets (see header). The
+      # trade is exposed as the `fastpp` variant instead: same model,
+      # ~400k ctx, UB1024 batches.
+      "--spec-type"
+      "draft-dspark"
+      "--spec-draft-model"
+      "${nvfp4Dir}/Inkling-2-Mini-DSpark-Q8_0.gguf"
+      "--spec-draft-n-max"
+      "1"
+      "--spec-draft-ngl"
+      "all"
+      # Loop guardrail, same rationale as the ggml-org entries.
+      "--reasoning-budget"
+      "6144"
+      "--reasoning-budget-message"
+      "Reasoning budget exhausted. Summarize what you established and give the final answer now."
+      "--n-predict"
+      "16384"
+    ];
+    # Second profile for the same weights: keep the sweep's UB1024
+    # prefill win (~+5 %) by paying with context. 393216 ctx frees the
+    # ~3 GiB the UB1024 compute buffer needs on top of the UB512 one
+    # (KV q8_0 ≈ 16 KiB/tok → 6.25 GB, ≈ 512k*16KiB − 400k*16KiB),
+    # giving the 600k→512k→400k ladder a fast-prefill rung. Both
+    # profiles carry the drafter; only ctx and batch flags differ.
+    variants = {
+      fastpp = {
+        ctxSize = 393216;
+        params = [
+          "--batch-size"
+          "2048"
+          "--ubatch-size"
+          "1024"
+        ];
+      };
+    };
   };
 
   mkInkling =
@@ -159,6 +249,7 @@ in
     # weights reach 100%, then llama-server exits 1, under both q8_0 and
     # q4_0 KV at 262144 ctx (the Q8_0 entry at 32768/q4_0 loads fine).
     (mkInkling "Q8_0" false 32768 "q4_0")
+    nvfp4
   ];
 
   amdModels = [

@@ -64,6 +64,17 @@ let
 
       [[ -f "$MODELS_JSON" ]] || err "File $MODELS_JSON not found"
 
+      # Xet download tuning against HuggingFace 429 rate limits.
+      # hf-xet's high-performance mode raises transfer concurrency
+      # aggressively, which is what trips the server-side limit on
+      # multi-shard pulls; keep it off and pin a low, fixed
+      # concurrency instead. All three variables exist in hf-xet
+      # >= 1.3 (the pinned nixpkgs ships 1.8.0, where the older
+      # HF_XET_NUM_CONCURRENT_RANGE_GETS is ignored).
+      export HF_XET_HIGH_PERFORMANCE=0
+      export HF_XET_FIXED_DOWNLOAD_CONCURRENCY=2
+      export HF_XET_CLIENT_RETRY_MAX_ATTEMPTS=10
+
       # Fallback path when `hf download` fails (e.g. 429 from the
       # HuggingFace API rate limit): enumerate the repo files via the
       # public tree API and fetch each matching file directly from
@@ -91,7 +102,7 @@ let
               .[] | select(.type == "file") | .path |
               select(
                 if $include == "*" then true
-                elif $include endswith "/*" then startswith($include[:-2])
+                elif $include | endswith("/*") then startswith($include[:-2])
                 else . == $include end
               )' <<<"$tree_json")
       }
@@ -107,7 +118,7 @@ let
           fi
 
           set -x
-          if ! hf download "$repo" --include "$include" --local-dir "$target_dir"; then
+          if ! hf download "$repo" --include "$include" --local-dir "$target_dir" --max-workers 1; then
               set +x
               warn "hf download failed for $repo (include=$include), falling back to direct curl download"
               download_curl "$repo" "$include" "$target_dir" || err "fallback download failed for $repo (include=$include)"
