@@ -33,14 +33,13 @@
 #     Q8_0 at 32768 ctx + q4_0 KV ≈ 28 GB — the tightest entry,
 #     mirroring Nanbeige4.3-33B-Q6_K_S; halve its ctxSize if it fails
 #     to load. The tngtech NVFP4 entry (RTX-only, see below) runs
-#     524288 ctx + q8_0 KV + drafter ≈ 27 GB at the DEFAULT ubatch —
-#     the card's 600K figure holds only for ubatch 512: the sweep's
-#     UB1024 optimum grows the pp compute buffer from ~3 to ~6 GiB
-#     and OOMs at 600k (weights 16.8 + KV 9.6 + drafter 0.5 + compute
-#     6.2 > 32 GiB). Context beats the +5 % prefill here, so the
-#     batch flags stay at the defaults and ctx drops 600k -> 512k
-#     for drafter headroom (the model card warns the drafter needs
-#     "-c lowered slightly" at the 600K limit even without it).
+#     458752 ctx + q8_0 KV + drafter at the DEFAULT ubatch — the
+#     card's 600K figure is optimistic on this machine (524288 still
+#     OOM'd), so the base sits at 448 Ki (0.75 x 512k-class KV ≈
+#     7.3 GiB, ≈ 28 GiB total). The sweep's UB1024 optimum grows the
+#     pp compute buffer from ~3 to ~6 GiB; the fastpp variant buys
+#     that back with context (393216) instead of stretching the base
+#     past what fits.
 #
 # Loop guardrails: the model card warns the model "sometimes became stuck in
 # long reasoning loops" and recommends output-token limits. The reasoning
@@ -106,7 +105,7 @@ let
         "tngtech/Inkling-2-Mini-NVFP4-GGUF/Inkling-2-Mini-DSpark-Q8_0.gguf"
       ];
     };
-    ctxSize = 524288;
+    ctxSize = 458752;
     cacheType = "q8_0";
     parallel = 1;
     ttl = 1800;
