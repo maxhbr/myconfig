@@ -41,11 +41,14 @@ declare -A CTX_SOURCE_URLS=(
 # of whether llama-swap currently has it loaded. See build_budget_map.
 LITELLM_INFO_URL="http://thing.wg0.maxhbr.local:4000/model/info"
 
-# CTX_MAP[<prefix>:<model-or-alias>] = <ctx-size in tokens> and
-# MAXOUT_MAP[<same key>] = <max output tokens>, populated by
-# build_ctx_map / build_budget_map and consulted by write_nix_litellm.
+# CTX_MAP[<prefix>:<model-or-alias>] = <ctx-size in tokens>,
+# MAXOUT_MAP[<same key>] = <max output tokens> and
+# CAPS_MAP[<same key>] = <capabilities, comma-separated> (e.g. "thinking,tools"),
+# populated by build_ctx_map / build_budget_map and consulted by
+# write_nix_litellm.
 declare -A CTX_MAP=()
 declare -A MAXOUT_MAP=()
+declare -A CAPS_MAP=()
 
 # Scrape `--ctx-size` for every model (and alias) each CTX_SOURCE_URLS
 # backend exposes, keyed by the litellm provider prefix. Models without a
@@ -84,9 +87,9 @@ build_ctx_map() {
 # Keys match write_nix_litellm's model names because LiteLLM's
 # `model_name` is already the prefixed form (e.g. `gfx1151:<model>`).
 build_budget_map() {
-    local key ctx maxout n_ctx=0 n_out=0
+    local key ctx maxout caps n_ctx=0 n_out=0 n_caps=0
     echo "Scraping declared budgets from $LITELLM_INFO_URL ..." >&2
-    while IFS=$'\t' read -r key ctx maxout; do
+    while IFS=$'\t' read -r key ctx maxout caps; do
         [[ -z $key ]] && continue
         if [[ -n $ctx && $ctx != null ]]; then
             CTX_MAP["$key"]="$ctx"
@@ -96,16 +99,42 @@ build_budget_map() {
             MAXOUT_MAP["$key"]="$maxout"
             n_out=$((n_out + 1))
         fi
+        if [[ -n $caps && $caps != null ]]; then
+            CAPS_MAP["$key"]="$caps"
+            n_caps=$((n_caps + 1))
+        fi
     done < <(curl -sk --fail --max-time 30 "$LITELLM_INFO_URL" | jq -r '
         .data[]
         | . as $e
         | [ .model_name
           , ((.litellm_params.max_input_tokens // .model_info.max_input_tokens) // "null")
           , ((.litellm_params.max_tokens // .model_info.max_output_tokens) // "null")
+          , (.litellm_params.tags // [] | map(select(startswith("cap:"))) | map(sub("^cap:"; "")) | join(","))
           ]
         | @tsv
     ' || true)
-    echo "Scraped $n_ctx context-window and $n_out max-output entries" >&2
+    echo "Scraped $n_ctx context-window, $n_out max-output and $n_caps capability entries" >&2
+}
+
+# Layer the capabilities already declared in the committed list on top
+# of the scrape: models the upstream describes WITHOUT `cap:*` tags (the
+# hosted GLM family) keep their hand-maintained entry across a regen
+# instead of silently losing `reasoning: true` downstream. A scraped
+# value always wins over the committed one, so an upstream that starts
+# publishing tags takes over the key.
+preserve_hand_caps() {
+    local list="$1"
+    [[ -f $list ]] || return 0
+    local key caps n=0
+    while IFS=$'\t' read -r key caps; do
+        [[ -z $key || -z $caps ]] && continue
+        if [[ -z ${CAPS_MAP[$key]:-} ]]; then
+            CAPS_MAP["$key"]="$caps"
+            n=$((n + 1))
+        fi
+    done < <(nix eval --impure --json --expr "(import ${list})" 2>/dev/null |
+        jq -r '.[] | select((type == "object") and (.capabilities? // [] | length > 0)) | "\\(.name)\\t\\(.capabilities | join(\",\"))"' || true)
+    echo "Preserved $n hand-maintained capability entries" >&2
 }
 
 fetch_models() {
@@ -116,7 +145,7 @@ fetch_models() {
     local models
     models=$(curl -sk --fail "$url" | jq -r '.data[].id' | LC_ALL=C sort -u)
 
-    if [[ -z "$models" ]]; then
+    if [[ -z $models ]]; then
         echo "error: no models returned from $url" >&2
         exit 1
     fi
@@ -185,8 +214,12 @@ NIXEOF
 # hosts/shared.litellm.proxy.nix both `import` this file. Each entry is
 # either a bare model-name string or, when a context size was scraped for
 # it (see build_ctx_map / build_budget_map), a
-# `{ name; contextWindow; maxOutputTokens?; }` attrset — both accepted
-# by the consumers' `models` options.
+# `{ name; contextWindow; maxOutputTokens?; capabilities?; }` attrset —
+# both accepted by the consumers' `models` options. `capabilities` is
+# emitted from the upstream's `cap:*` tags (see build_budget_map); the
+# hand-maintained GLM-family entries carry the same field for models the
+# upstream describes without tags, so a regen overwrites them from the
+# same source of truth when the upstream starts publishing tags.
 write_nix_litellm() {
     local output="$1"
     local url="$2"
@@ -194,15 +227,27 @@ write_nix_litellm() {
     local models=("$@")
 
     local models_nix=""
-    local m ctx maxout
+    local m ctx maxout caps
     for m in "${models[@]}"; do
         ctx="${CTX_MAP[$m]:-}"
         maxout="${MAXOUT_MAP[$m]:-}"
-        if [[ -n $ctx || -n $maxout ]]; then
+        caps="${CAPS_MAP[$m]:-}"
+        if [[ -n $ctx || -n $maxout || -n $caps ]]; then
             models_nix+="  {"$'\n'
             models_nix+="    name = \"${m}\";"$'\n'
             [[ -n $ctx ]] && models_nix+="    contextWindow = ${ctx};"$'\n'
             [[ -n $maxout ]] && models_nix+="    maxOutputTokens = ${maxout};"$'\n'
+            if [[ -n $caps ]]; then
+                models_nix+="    capabilities = [ "
+                local first=true
+                IFS=',' read -ra cap_arr <<<"$caps"
+                for c in "${cap_arr[@]}"; do
+                    [[ $first == false ]] && models_nix+=" "
+                    models_nix+="\"${c}\""
+                    first=false
+                done
+                models_nix+=" ];"$'\n'
+            fi
             models_nix+="  }"$'\n'
         else
             models_nix+="  \"${m}\""$'\n'
@@ -221,11 +266,14 @@ write_nix_litellm() {
 #   - hosts/shared.litellm.proxy.nix          (local LiteLLM proxy: f13, p14)
 #
 # Each entry is either a bare model-name string or a
-# \`{ name; contextWindow; maxOutputTokens?; }\` attrset. Both numbers
+# \`{ name; contextWindow; maxOutputTokens?; capabilities?; }\` attrset. Both numbers
 # come from the upstream LiteLLM's \`/model/info\` (which reports what the
 # llama-cpp module declares), falling back to the backend
 # llama-server's \`--ctx-size\` for models that LiteLLM does not describe;
-# the rest are bare strings.
+# the rest are bare strings. \`capabilities\` mirrors the upstream's
+# \`cap:*\` tags (see build_budget_map); entries the upstream describes
+# without tags keep their hand-maintained value across a regen only while
+# the upstream stays tag-less — a regen re-emits from the scrape.
 #
 # Regenerate with: ./hosts/shared.localModels.update.sh
 [
@@ -238,7 +286,7 @@ NIXEOF
 if [[ $# -eq 0 ]]; then
     mapfile -t TARGETS < <(printf '%s\n' "${!SERVER_URLS[@]}" | LC_ALL=C sort)
 else
-    IFS=' ' read -r -a TARGETS <<< "$*"
+    IFS=' ' read -r -a TARGETS <<<"$*"
 fi
 
 for name in "${TARGETS[@]}"; do
@@ -248,10 +296,10 @@ for name in "${TARGETS[@]}"; do
     fi
     url="${SERVER_URLS[$name]}"
     models_str=$(fetch_models "$name" "$url")
-    mapfile -t models_arr <<< "$models_str"
+    mapfile -t models_arr <<<"$models_str"
 
     case "$name" in
-        rtx5090|gfx1151)
+        rtx5090 | gfx1151)
             write_nix_rtxgfx "hosts/shared.localModels.${name}.nix" "$name" "$url" "${models_arr[@]}"
             ;;
         litellm)
@@ -260,6 +308,7 @@ for name in "${TARGETS[@]}"; do
             # overwrites its keys with the declared values.
             build_ctx_map
             build_budget_map
+            preserve_hand_caps "hosts/shared.localModels.${name}.models.nix"
             write_nix_litellm "hosts/shared.localModels.${name}.models.nix" "$url" "${models_arr[@]}"
             ;;
     esac

@@ -9,11 +9,18 @@
 #   - hosts/shared.litellm.proxy.nix          (local LiteLLM proxy: f13, p14)
 #
 # Each entry is either a bare model-name string or a
-# `{ name; contextWindow; maxOutputTokens?; }` attrset. Both numbers
+# `{ name; contextWindow; maxOutputTokens?; capabilities?; }` attrset. Both numbers
 # come from the upstream LiteLLM's `/model/info` (which reports what the
 # llama-cpp module declares), falling back to the backend
 # llama-server's `--ctx-size` for models that LiteLLM does not describe;
 # the rest are bare strings.
+#
+# `capabilities` is hand-maintained for models the upstream does NOT
+# describe with `cap:*` tags (the hosted GLM family): `thinking` marks a
+# reasoning model. For local llama-cpp models the tags flow automatically
+# (llama-cpp `capabilities` -> localModels `tags` -> this list's scraper,
+# see shared.localModels.update.sh) once the scraper picks them up; do not
+# duplicate them here.
 #
 # Regenerate with: ./hosts/shared.localModels.update.sh
 [
@@ -896,11 +903,13 @@
   {
     name = "trustedtokens/tng-internal/zai-org/GLM-5.2-long-context";
     contextWindow = 1048576;
+    capabilities = [ "thinking" ];
   }
   {
     name = "trustedtokens/tng-internal/zai-org/GLM-5.3-long-context";
     contextWindow = 1048576;
     maxOutputTokens = 1048576;
+    capabilities = [ "thinking" ];
   }
   {
     name = "trustedtokens/tngtech/DeepSeek-TNG-R1T2-Chimera";
@@ -910,15 +919,18 @@
   {
     name = "trustedtokens/zai-org/GLM-5.2";
     contextWindow = 230000;
+    capabilities = [ "thinking" ];
   }
   {
     name = "trustedtokens/zai-org/GLM-5.3";
     contextWindow = 230000;
     maxOutputTokens = 230000;
+    capabilities = [ "thinking" ];
   }
   {
     name = "trustedtokens/zai-org/GLM-5.3-Flash";
     contextWindow = 1048576;
     maxOutputTokens = 1048576;
+    capabilities = [ "thinking" ];
   }
 ]
