@@ -66,16 +66,24 @@ let
     );
 
   # A model spec is either a bare string (the model name, no metadata) or
-  # an attrset { name; contextWindow?; maxOutputTokens?; }. The attrset
-  # form lets a caller advertise the model's context window so LiteLLM can
-  # do context_window fallback routing and clients can size prompts. These
-  # numbers are *not* derivable by LiteLLM from the upstream (its
-  # /v1/models is a fixed OpenAI-schema list and the upstream /model/info
-  # reports null for these local models); they are scraped from the
-  # backends' llama-server `--ctx-size` by
+  # an attrset { name; contextWindow?; maxOutputTokens?; capabilities? }.
+  # The attrset form lets a caller advertise the model's context window so
+  # LiteLLM can do context_window fallback routing and clients can size
+  # prompts. These numbers are *not* derivable by LiteLLM from the upstream
+  # (its /v1/models is a fixed OpenAI-schema list and the upstream
+  # /model/info reports null for these local models); they are scraped from
+  # the backends' llama-server `--ctx-size` by
   # hosts/shared.localModels.update.sh. They surface on the proxy's
   # /model/info endpoint (model_info.max_input_tokens /
   # max_output_tokens), never on /v1/models.
+  #
+  # `capabilities` carries the upstream's capability tags (e.g.
+  # [ "thinking" ]) for models whose deployments declare them. The upstream
+  # publishes them as `cap:<capability>` in `litellm_params.tags`; the
+  # forwarding entries re-publish the plain names in `model_info` so
+  # local clients (the pi module's reasoning detection) can pick them up
+  # without a second proxy hop. `thinking` is the only one consumed so
+  # far; declaring others is future-proofing, not a commitment.
   #
   # `contextWindow` deliberately mirrors the field of the same name on
   # myconfig.ai.llmops.localModels[].models, so the shared model list
@@ -108,6 +116,7 @@ let
         (lib.filterAttrs (_: v: v != null) {
           max_input_tokens = spec.contextWindow or null;
           max_output_tokens = spec.maxOutputTokens or null;
+          capabilities = if (spec.capabilities or [ ]) != [ ] then spec.capabilities else null;
         })
         // {
           # Forwarded entries target on-demand local backends behind the
@@ -222,6 +231,18 @@ in
                 default = null;
                 description = "Max output tokens. Emitted as `model_info.max_output_tokens`.";
               };
+              capabilities = lib.mkOption {
+                type = listOf str;
+                default = [ ];
+                description = ''
+                  Capabilities of the upstream model (e.g. "thinking",
+                  "tools"), as published by the upstream LiteLLM's
+                  `cap:<capability>` tags. Emitted as
+                  `model_info.capabilities`; consumed by downstream tools
+                  (the pi module derives `reasoning: true` from a
+                  "thinking" entry). An empty list emits nothing.
+                '';
+              };
             };
           })
         );
@@ -229,7 +250,7 @@ in
       description = ''
         Models to forward. Each entry is either a bare model-name string
         or an attrset
-        `{ name; provider?; modelName?; apiBase?; contextWindow?; maxOutputTokens?; }`.
+        `{ name; provider?; modelName?; apiBase?; contextWindow?; maxOutputTokens?; capabilities?; }`.
         Each becomes a `<provider>/<name>` entry (default provider
         `openai`) pointing at the upstream API base; the optional fields
         add a `model_info` block. A `*` in `name` creates a LiteLLM

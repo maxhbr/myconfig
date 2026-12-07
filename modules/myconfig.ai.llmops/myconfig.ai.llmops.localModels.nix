@@ -99,6 +99,27 @@
                           list, after the backend tag and before the user tags.
                         '';
                       };
+                      # The un-prefixed spelling of the capability tags
+                      # above, used by shared forward lists
+                      # (hosts/shared.localModels.litellm.models.nix) whose
+                      # entries the upstream LiteLLM describes WITHOUT
+                      # `cap:*` tags: they carry the plain names here and
+                      # re-publish them as `model_info.capabilities` via
+                      # litellm.proxy.nix. llama-cpp publishers never set it
+                      # (they use `tags`); the pi module accepts either
+                      # spelling.
+                      capabilities = mkOption {
+                        type = types.listOf types.str;
+                        default = [ ];
+                        description = ''
+                          Capabilities of the model (e.g. "thinking"),
+                          for upstream-published model lists that do not
+                          carry `cap:`-prefixed tags. Published to
+                          LiteLLM as `model_info.capabilities` by
+                          litellm.proxy.nix; consumed by the pi module's
+                          reasoning detection.
+                        '';
+                      };
                     };
                   })
                 ]

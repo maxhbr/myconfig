@@ -51,6 +51,8 @@ let
     "gemma-4-31B-it-qat-q4_0"
     "gemma-4-31B-it-qat-q4_0-mmproj"
     "gemma-4-31B-it-qat-q4_0-nothink"
+    "tngtech-Inkling-2-Mini-NVFP4-GGUF"
+    "tngtech-Inkling-2-Mini-NVFP4-GGUF-fastpp"
   ];
 in
 {
