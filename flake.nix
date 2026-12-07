@@ -624,6 +624,10 @@
                   # wrapper (`git-branch-to-worktree`); shfmt is not covered
                   # by writeShellApplication's own shellcheck pass.
                   "modules/shell.git/bin/git-branch-to-worktree.sh"
+                  # Standalone script embedded into a writeShellApplication
+                  # wrapper (`git-setup-deploy-keys`); shfmt is not covered
+                  # by writeShellApplication's own shellcheck pass.
+                  "modules/shell.git/bin/git-setup-deploy-keys.sh"
                   # litellm smoke-test harness: standalone script embedded into a
                   # writeShellApplication wrapper (`litellm-smoke-test`); shfmt is
                   # not covered by writeShellApplication's own shellcheck pass.

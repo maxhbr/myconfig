@@ -346,6 +346,17 @@ let
       esac
     '';
   };
+  # `git setup-deploy-keys`: create a repository-local SSH deploy key for
+  # origin and configure the repo to use it exclusively (converting HTTPS
+  # remotes to SSH), so per-repo deploy keys do not touch the agent config.
+  gitSetupDeployKeys = pkgs.writeShellApplication {
+    name = "git-setup-deploy-keys";
+    runtimeInputs = with pkgs; [
+      git
+      openssh
+    ];
+    text = builtins.readFile ./bin/git-setup-deploy-keys.sh;
+  };
   # `git branch-to-worktree`: move a branch out of the main checkout into a
   # workmux-style sibling worktree (`../<repo>__worktrees/<slugified-branch>`).
   gitBranchToWorktree = pkgs.writeShellApplication {
@@ -390,6 +401,7 @@ in
             git-secrets
             gitBranchSummary
             gitBranchToWorktree
+            gitSetupDeployKeys
           ];
 
           programs.git = lib.mkMerge [
