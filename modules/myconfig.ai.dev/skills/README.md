@@ -18,6 +18,7 @@ depends on the *kind* of artefact its `.nix` file registers:
 | Directory | Registered as | Contents |
 | --- | --- | --- |
 | `commit/` | a skill **and** a pi prompt template | `SKILL.md` (the skill) + `prompt.md` (the pi `/commit` template) |
+| `commit-all/` | a skill **and** a pi prompt template | `SKILL.md` (the skill, commits the whole dirty tree in semantic parts) + `prompt.md` (the pi `/commit-all` template) |
 | `implement-and-review-and-commit/` | a skill | `SKILL.md` only |
 | `implement-and-review-and-commit-until-done/` | a skill | `SKILL.md` only |
 | `merge-worktree/` | a skill | `SKILL.md` only (git + herdr worktree merge, no workmux) |
