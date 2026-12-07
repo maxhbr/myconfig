@@ -322,6 +322,25 @@ non-flake (`flake = false`) inputs are supported.
 - Git used for sensitive files (via git-crypt, git-secrets)
 - **All secrets must be stored in the separate `../priv/` repository, never in this repo**
 
+### Protected Repo (`../protected/`)
+`../protected/` is a shared but non-public repository (private GitHub,
+cloned next to this repo, wired into the evaluation via priv). Treat its
+entire contents — including mere existence of modules, options, file
+names, enabled/disabled state, host usage, and anything derived from
+reading it — as confidential with respect to **this public repo**:
+- Do not move, copy, quote, summarize, or reference any information,
+  detail, or artifact from `../protected/` into this repo unless the user
+  explicitly asks for it in the current task.
+- "Not even what is enabled or used": statements like "host X uses
+  module Y from protected" or "protected enables Z" are leaks. Do not
+  record them in code comments, commit messages, docs, issue trackers,
+  module descriptions, or anywhere else inside this repo.
+- Working *on* `../protected/` itself (at the user's request) is fine;
+  the restriction is about information flowing into the public tree.
+- If a change to this repo would only make sense by revealing protected
+  details, ask the user instead of inventing a public-safe paraphrase
+  on your own.
+
 ### Error Handling
 - Nix: Use `lib.mkIf` for conditional logic rather than throwing errors
 - Shell: Use `set -euo pipefail` for robust error handling
