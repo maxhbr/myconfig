@@ -32,7 +32,10 @@
 #   - rtx5090 (32 GB VRAM): IQ4_NL at 262144 ctx + q8_0 KV ≈ 19 GB;
 #     Q8_0 at 32768 ctx + q4_0 KV ≈ 28 GB — the tightest entry,
 #     mirroring Nanbeige4.3-33B-Q6_K_S; halve its ctxSize if it fails
-#     to load.
+#     to load. The tngtech NVFP4 entry (RTX-only, see below) runs
+#     600000 ctx + q8_0 KV + drafter ≈ 28 GB — that combination is the
+#     model card's tested ceiling for a 32 GB card; lower its ctxSize
+#     if it fails to fit.
 #
 # Loop guardrails: the model card warns the model "sometimes became stuck in
 # long reasoning loops" and recommends output-token limits. The reasoning
@@ -44,12 +47,15 @@
 # that send no max_tokens (LiteLLM always sends one); reasoning-budget then
 # binds the thinking part of the same budget.
 #
-# DSpark speculative decoding is WIRED BUT OFF: the only published drafter
-# (unsloth dspark-Inkling-2-Mini-Q8_0.gguf, arch `dflash`) fails to load on
-# mainline with a vocab-padding shape mismatch (markov_w1 expects the
-# unpadded 200058 vocab, the file stores 201024). Flip `dspark` to true to
-# re-try once a compatible drafter or upstream fix exists; the hf_spec
-# entry and params are generated conditionally.
+# DSpark speculative decoding on the ggml-org entries is WIRED BUT OFF:
+# their only published drafter (unsloth dspark-Inkling-2-Mini-Q8_0.gguf,
+# arch `dflash`) fails to load on mainline with a vocab-padding shape
+# mismatch (markov_w1 expects the unpadded 200058 vocab, the file stores
+# 201024). Flip `dspark` to true to re-try once a compatible drafter or
+# upstream fix exists; the hf_spec entry and params are generated
+# conditionally. The tngtech NVFP4 entry below pairs with tngtech's own
+# DSpark conversion (from the original's mtp.safetensors) instead, which
+# the model card reports working on stock upstream builds.
 {
   lib,
   modelsPullDir,
@@ -64,6 +70,63 @@ let
     IQ4_NL = "cbdf3fa9dc50a4124977980f37da4f1fa764b0cfe800d275cd43d26ce2a81af4";
     "mmproj-Q8_0" = "233287272ec5ac39b4168677aba54a4c024f202410f5629fac1830e1059f8abb";
     dspark = "2ec78510da837e8fc3be54a14757a0c5fbd2d8d9e85a0d92853fafdf674f3773";
+  };
+
+  # tngtech repackage: the NVFP4 expert weights are a bit-exact copy of
+  # the original checkpoint (no dequantize→re-quantize round trip) run
+  # on llama.cpp's native Blackwell FP4 tensor-core path. NVFP4 has no
+  # Vulkan/ROCm kernels, hence RTX-only — the `lib.hasInfix "NVFP4"`
+  # filter in default.nix keeps it out of the gfx1151 container. The
+  # DSpark drafter here is tngtech's own conversion (NOT the unsloth
+  # file described as broken in the header); n-max 1 is the card's
+  # measured optimum at temperature 1 (+15 % decode on a desktop
+  # 5090). The GGUF bakes the native sampling defaults (temp 1.0,
+  # top-k 0, top-p/min-p untruncated), so no sampler flags are needed.
+  nvfp4Dir = "/models/tngtech-Inkling-2-Mini-NVFP4-GGUF";
+  nvfp4 = {
+    name = "tngtech-Inkling-2-Mini-NVFP4-GGUF";
+    # `-a Inkling-2-Mini` from the model card's server command.
+    aliases = [ "Inkling-2-Mini" ];
+    capabilities = [
+      "thinking"
+      "tools"
+      "agentic"
+    ];
+    path = "${nvfp4Dir}/Inkling-2-Mini-NVFP4.gguf";
+    sha256 = "1c0bd89f92e1a156a3d7ad177db9d899f3e4a8bcd94d3dd401a97e98b86f3958";
+    pull-models = {
+      target_directory = modelsPullDir;
+      hf_spec = [
+        "tngtech/Inkling-2-Mini-NVFP4-GGUF/Inkling-2-Mini-NVFP4.gguf"
+        "tngtech/Inkling-2-Mini-NVFP4-GGUF/Inkling-2-Mini-DSpark-Q8_0.gguf"
+      ];
+    };
+    ctxSize = 600000;
+    cacheType = "q8_0";
+    parallel = 1;
+    ttl = 1800;
+    params = [
+      # Pin the slot count to 1 (same rationale as mkInkling): the
+      # auto mode would quarter the per-request context.
+      "--parallel"
+      "1"
+      "--jinja"
+      "--spec-type"
+      "draft-dspark"
+      "--spec-draft-model"
+      "${nvfp4Dir}/Inkling-2-Mini-DSpark-Q8_0.gguf"
+      "--spec-draft-n-max"
+      "1"
+      "--spec-draft-ngl"
+      "all"
+      # Loop guardrail, same rationale as the ggml-org entries.
+      "--reasoning-budget"
+      "6144"
+      "--reasoning-budget-message"
+      "Reasoning budget exhausted. Summarize what you established and give the final answer now."
+      "--n-predict"
+      "16384"
+    ];
   };
 
   mkInkling =
@@ -159,6 +222,7 @@ in
     # weights reach 100%, then llama-server exits 1, under both q8_0 and
     # q4_0 KV at 262144 ctx (the Q8_0 entry at 32768/q4_0 loads fine).
     (mkInkling "Q8_0" false 32768 "q4_0")
+    nvfp4
   ];
 
   amdModels = [
