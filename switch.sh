@@ -203,6 +203,22 @@ flake_update_one() (
         fi
     }
 )
+# Fetch and fast-forward `repo` to its upstream with a rebase pull. On
+# conflicts the rebase is aborted and the caller's run is aborted (exit 1
+# from the subshell), leaving the repo untouched for the operator to
+# resolve manually.
+pull_repo_rebase() (
+    local repo="$1"
+    cd "$repo"
+    git fetch -q
+    if git rev-list HEAD.."@{u}" --count 2>/dev/null | grep -q '^[1-9]'; then
+        git pull --rebase || {
+            log_error "git pull --rebase failed in $repo due to conflicts. resolve conflicts and run again"
+            git rebase --abort
+            exit 1
+        }
+    fi
+)
 get_out_link_of_target() {
     local target="$1"
     echo "$RESULTS_DIR/result.$target"
@@ -662,17 +678,19 @@ main() {
     script_dir="$(dirname "$(readlink -f "$0")")"
     if [[ -d "$script_dir/.git" ]]; then
         log_info "checking for upstream commits"
-        (
-            cd "$script_dir"
-            git fetch -q
-            if git rev-list HEAD.."@{u}" --count 2>/dev/null | grep -q '^[1-9]'; then
-                git pull --rebase || {
-                    log_error "git pull --rebase failed due to conflicts. resolve conflicts and run again"
-                    git rebase --abort
-                    exit 1
-                }
-            fi
-        )
+        pull_repo_rebase "$script_dir"
+    fi
+
+    # ../protected carries the shared non-public modules and is wired into
+    # the evaluation by priv. Pull it like the myconfig repo itself, but
+    # only where it is actually checked out on main — hosts without the
+    # repo (no ssh deploy key for it) or with a detached/local checkout
+    # are skipped silently.
+    local protected_dir="$script_dir/../protected"
+    if [[ -d "$protected_dir/.git" ]] &&
+        [[ "$(git -C "$protected_dir" branch --show-current)" == "main" ]]; then
+        log_info "checking for upstream commits in protected"
+        pull_repo_rebase "$protected_dir"
     fi
 
     flake_update "$([[ $MODE == "" ]] && echo "full" || echo "fast")"
