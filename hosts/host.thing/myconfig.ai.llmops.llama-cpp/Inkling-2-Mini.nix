@@ -33,9 +33,14 @@
 #     Q8_0 at 32768 ctx + q4_0 KV ≈ 28 GB — the tightest entry,
 #     mirroring Nanbeige4.3-33B-Q6_K_S; halve its ctxSize if it fails
 #     to load. The tngtech NVFP4 entry (RTX-only, see below) runs
-#     600000 ctx + q8_0 KV + drafter ≈ 28 GB — that combination is the
-#     model card's tested ceiling for a 32 GB card; lower its ctxSize
-#     if it fails to fit.
+#     524288 ctx + q8_0 KV + drafter ≈ 27 GB at the DEFAULT ubatch —
+#     the card's 600K figure holds only for ubatch 512: the sweep's
+#     UB1024 optimum grows the pp compute buffer from ~3 to ~6 GiB
+#     and OOMs at 600k (weights 16.8 + KV 9.6 + drafter 0.5 + compute
+#     6.2 > 32 GiB). Context beats the +5 % prefill here, so the
+#     batch flags stay at the defaults and ctx drops 600k -> 512k
+#     for drafter headroom (the model card warns the drafter needs
+#     "-c lowered slightly" at the 600K limit even without it).
 #
 # Loop guardrails: the model card warns the model "sometimes became stuck in
 # long reasoning loops" and recommends output-token limits. The reasoning
@@ -101,7 +106,7 @@ let
         "tngtech/Inkling-2-Mini-NVFP4-GGUF/Inkling-2-Mini-DSpark-Q8_0.gguf"
       ];
     };
-    ctxSize = 600000;
+    ctxSize = 524288;
     cacheType = "q8_0";
     parallel = 1;
     ttl = 1800;
@@ -111,14 +116,12 @@ let
       "--parallel"
       "1"
       "--jinja"
-      # llama-bench sweep (pp4096 @ d8192, CUDA0, 2026-12-07):
-      # ubatch dominates — UB1024 is ~+5 % over the default 512 at
-      # every batch size, UB2048 regresses; B is within noise.
-      # B2048/UB1024 measured best (5805 t/s, σ 5).
-      "--batch-size"
-      "2048"
-      "--ubatch-size"
-      "1024"
+      # No --batch-size/--ubatch-size in the base: the llama-bench sweep
+      # (pp4096 @ d8192, CUDA0, 2026-12-07) found UB1024 ~+5 % over the
+      # default UB512 — but the bigger compute buffer OOMs at the
+      # 600k-class context this base profile targets (see header). The
+      # trade is exposed as the `fastpp` variant instead: same model,
+      # ~400k ctx, UB1024 batches.
       "--spec-type"
       "draft-dspark"
       "--spec-draft-model"
@@ -135,6 +138,23 @@ let
       "--n-predict"
       "16384"
     ];
+    # Second profile for the same weights: keep the sweep's UB1024
+    # prefill win (~+5 %) by paying with context. 393216 ctx frees the
+    # ~3 GiB the UB1024 compute buffer needs on top of the UB512 one
+    # (KV q8_0 ≈ 16 KiB/tok → 6.25 GB, ≈ 512k*16KiB − 400k*16KiB),
+    # giving the 600k→512k→400k ladder a fast-prefill rung. Both
+    # profiles carry the drafter; only ctx and batch flags differ.
+    variants = {
+      fastpp = {
+        ctxSize = 393216;
+        params = [
+          "--batch-size"
+          "2048"
+          "--ubatch-size"
+          "1024"
+        ];
+      };
+    };
   };
 
   mkInkling =
