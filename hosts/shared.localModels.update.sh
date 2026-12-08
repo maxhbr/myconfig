@@ -133,7 +133,7 @@ preserve_hand_caps() {
             n=$((n + 1))
         fi
     done < <(nix eval --impure --json --expr "(import ${list})" 2>/dev/null |
-        jq -r '.[] | select((type == "object") and (.capabilities? // [] | length > 0)) | "\\(.name)\\t\\(.capabilities | join(\",\"))"' || true)
+        jq -r '.[] | select((type == "object") and (.capabilities? // [] | length > 0)) | "\(.name)\t\(.capabilities | join(","))"' || true)
     echo "Preserved $n hand-maintained capability entries" >&2
 }
 
