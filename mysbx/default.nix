@@ -2315,15 +2315,12 @@ in
               "orca"
               "none"
             ];
-            # `"workmux"` where the integration is wired, the plain
-            # shell everywhere else (./docs/design/config.md D17): the
-            # behaviour-preserving default — a host that never had a
-            # session keeps getting none, and one that had the workmux
-            # session keeps it under the new spelling. A host wanting
-            # something else simply sets this option; the *sidecar* of
-            # a single repository overrides it either way (D17).
-            default = if cfg.workmux.enable then "workmux" else "none";
-            defaultText = literalExpression ''if config.myconfig.ai.dev.mysbx.workmux.enable then "workmux" else "none"'';
+            # `"herdr"` where the host carries it, the plain shell
+            # otherwise (./docs/design/config.md D17). herdr, not
+            # workmux: a tmux-based payload nests awkwardly when mysbx
+            # is started from inside a host tmux.
+            default = if cfg.herdr.package != null then "herdr" else "none";
+            defaultText = literalExpression ''if config.myconfig.ai.dev.mysbx.herdr.package != null then "herdr" else "none"'';
             description = ''
               Which terminal multiplexer the INTERACTIVE payload of
               every sandbox of this user is

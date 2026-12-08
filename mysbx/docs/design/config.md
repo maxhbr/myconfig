@@ -929,8 +929,8 @@ entry remains the way to bind a worktrees directory that lives at a
 different path.
 
 On myconfig hosts `myconfig.ai.dev.mysbx.workmux.enable`
-(`../../default.nix`) selects the generated `multiplexer = "workmux"`
-default when the integration is enabled. The module supplies the
+(`../../default.nix`) makes `multiplexer = "workmux"` selectable; the
+generated default is `herdr` (D17). The module supplies the
 in-sandbox `~/.config/workmux/config.yaml`, plain agent binaries, and
 `MYSBX_MUX_ENTRY_WORKMUX`. The integration lives in
 `../../../modules/myconfig.ai.dev/myconfig.ai.workmux/mysbx.nix`. The obsolete `workmux = true`
@@ -969,7 +969,10 @@ D9/D11).
 layer, like `backend` and `network`), and with neither layer deciding
 the payload is the plain shell. So a host that never mentions the key
 keeps a byte-identical argv — the multiplexer is opt-in, and it is the
-generated user layer that opts in (see below).
+generated user layer that opts in: on myconfig hosts
+`myconfig.ai.dev.mysbx.config.multiplexer` defaults to `"herdr"`
+(`"none"` when `herdr.package = null`). herdr rather than a tmux-based
+payload, because mysbx is often started from inside a host tmux.
 
 **Layering: either layer may decide, and the sidecar wins when both
 do** — like `backend`, not like `network`. Inherited verbatim from D16,

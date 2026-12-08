@@ -486,7 +486,7 @@ configuration layer selects what the **interactive** form
 | `"herdr"` | [herdr](https://herdr.dev), the agent multiplexer ([`modules/myconfig.ai.dev/programs/programs.herdr.nix`](../modules/myconfig.ai.dev/programs/programs.herdr.nix)) |
 | `"aoe"` | Agent of Empires ([`../modules/myconfig.ai.dev/programs/programs.agent-of-empires/`](../modules/myconfig.ai.dev/programs/programs.agent-of-empires)) |
 | `"orca"` | [Orca](https://onorca.dev) ([`modules/myconfig.ai.dev/services.orca.nix`](../modules/myconfig.ai.dev/services.orca.nix)) — the runtime server (`orca serve`) inside the sandbox, reached from the Orca desktop/mobile client over the pairing endpoint; needs the shared network **and the `bubblewrap` backend** (bd myconfig-2m8) |
-| `"none"` | a plain interactive shell (the default) |
+| `"none"` | a plain interactive shell (the default of an omitted key; the generated myconfig user layer defaults to `"herdr"`) |
 
 mysbx execs the entry its wrapper pinned for that value
 (`MYSBX_MUX_ENTRY_<VALUE>`); a value this build did not pin is a refused

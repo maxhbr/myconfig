@@ -237,6 +237,7 @@ let
     # that asserts on TOML bytes would buy nothing.
     workmuxOn = generated [
       {
+        myconfig.ai.dev.mysbx.config.multiplexer = "workmux";
         myconfig.ai.dev.mysbx.workmux = {
           enable = true;
           package = pkgs.hello;
@@ -247,9 +248,10 @@ let
         };
       }
     ];
-    # And without it, the selection must be the plain shell: a host
-    # without any integration keeps the pre-D16 payload.
+    # And without it, the selection is the herdr default.
     workmuxOff = generated [ { } ];
+    # ... which falls back to the plain shell on a host without herdr.
+    muxDefaultNoHerdr = generated [ { myconfig.ai.dev.mysbx.herdr.package = null; } ];
     # The default-agent seed (bd myconfig-fv4h, config.md D32): a
     # registered kind named by `defaultAgent` reaches the generated
     # user layer as the flat `default-agent` string — and nothing
@@ -1041,6 +1043,7 @@ pkgs.runCommand "mysbx-generated-config-test"
       dftOverridden
       workmuxOn
       workmuxOff
+      muxDefaultNoHerdr
       agentOn
       agentOff
       muxHerdr
@@ -1157,8 +1160,10 @@ pkgs.runCommand "mysbx-generated-config-test"
       || fail "the workmux selection is missing" "$workmuxOn"
     grep -q 'dest = "/mysbx-home/.config/workmux/config.yaml"' "$workmuxOn" \
       || fail "the in-sandbox workmux config is not mounted" "$workmuxOn"
-    grep -q '^multiplexer = "none"$' "$workmuxOff" \
-      || fail "the default must be the plain shell without the integration" "$workmuxOff"
+    grep -q '^multiplexer = "herdr"$' "$workmuxOff" \
+      || fail "the default must be herdr" "$workmuxOff"
+    grep -q '^multiplexer = "none"$' "$muxDefaultNoHerdr" \
+      || fail "the default must be the plain shell without herdr" "$muxDefaultNoHerdr"
     if grep -q workmux "$workmuxOff"; then
       fail "workmux must not appear without the integration" "$workmuxOff"
     fi
