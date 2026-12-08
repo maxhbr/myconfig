@@ -100,6 +100,24 @@ let
     "--parallel"
     "1"
   ];
+  # Host-resident Engram for the 5090 entries — CUDA-only, hence
+  # `cudaParams` (not `params`): the same models are re-served on
+  # gfx1151 via the `fromRtxModels` twins (which inherit `params`
+  # verbatim) and get Vulkan0/ROCm0 ad-hoc wrappers, where forced
+  # mmap is actively wrong: upstream disables mmap support on the
+  # integrated Vulkan device (ggml-vulkan.cpp: `mmap_support =
+  # !is_integrated_gpu`, llama-model.cpp falls back to OFF unless
+  # explicitly forced). See the rtxModels comment block for why
+  # exactly these three flags (and why `mmap`, not the router global
+  # `mlock`).
+  rtx_mmap_params = [
+    "--load-mode"
+    "mmap"
+    "--lazy-mode"
+    "on"
+    "--override-tensor"
+    "per_layer_token_embd=CPU"
+  ];
   mk_mtp_model = quant: shards: {
     name = "Qwen4-35B-A3B-${quant}-MTP";
     reasoning = reasoning_Qwen4;
@@ -228,9 +246,35 @@ in
     )
   ];
 
-  # RTX 5090 (32 GB): only the UD-Q4 quants fit. UD-IQ4_XS (~32 GB on
-  # disk) with a trimmed context is the closest to the 5090's limit;
-  # ctxSize 131072 keeps weights + KV within 32 GB.
+  # RTX 5090 (32 GB, CUDA0 router): tuned for ONE interactive coding
+  # agent — low single-stream latency, reliable tool calls, 131072
+  # usable context in one slot. Baseline per the unsloth Qwen4
+  # standalone-CUDA measurements (HF discussion #62): UD-IQ4_XS
+  # weights (~19 GB transformer shard; the ~10.7 GB PLE shard is
+  # mostly NOT resident, see below), FP16 K/V, batch/ubatch 512.
+  #
+  # Memory layout: transformer weights ~19 GB + FP16 KV cache for the
+  # 10 QSA layers + indexer at 131k ctx ~3.8 GB + CUDA context/compute
+  # buffers ~1–2 GB → ~24–25 GB of the 32 GB card, leaving headroom
+  # for the decode-time MoE workspace.
+  #
+  # Engram (PLE n-gram table, ~9.4 GB at IQ4_XS in shard 2) stays on
+  # the HOST, read per-ubatch via mmap:
+  #   - `--load-mode mmap` overrides the router global `load-mode =
+  #     mlock` (llama-swap-style `none` would kill both mmap and lazy
+  #     reads; `mlock` would read the full 30 GB into RAM first).
+  #   - `--lazy-mode on` makes the loader gather only the PLE rows of
+  #     the current ubatch from the mapped file (POSIX_MADV_RANDOM on
+  #     the table range, llama-model-loader.cpp `lazy_read::add`).
+  #     `auto` would also pick the >4 GiB table, `on` pins it.
+  #   - `--override-tensor per_layer_token_embd=CPU` is a defensive
+  #     pin: under `--lazy-mode on` the PLE tensor returns early from
+  #     create_tensor as lazy (CPU buffer) before overrides apply, but
+  #     if mmap/lazy ever falls back (no mmap support), this still
+  #     keeps the table off the GPU.
+  # VRAM numbers above assume the table is NOT GPU-resident — the
+  # previous "~32 GB on disk" framing lumped it in; on the 5090 the
+  # fit only works WITH the mmap+lazy host path.
   rtxModels = [
     {
       name = "Qwen4-35B-A3B-UD-IQ4_XS";
@@ -248,7 +292,37 @@ in
         ];
       };
       ctxSize = 131072;
+      # typed `parallel = 1` is metadata-only (the router only emits the
+      # INI `parallel` key above 1) — llama-server would otherwise
+      # default to auto (4 slots, unified KV), splitting the 131k cache
+      # and halving single-request headroom. The explicit pin lives in
+      # `cudaParams` below, same reasoning as `sequential_params` in
+      # Qwen3.8-Flash-Next.nix. Keeping it CUDA-only preserves the
+      # gfx twins, which run the llama-server auto default today.
       parallel = 1;
+      # FP16 K/V per the baseline. Pinned in `cudaParams` (not via the
+      # typed `cacheType`, which the gfx1151 twins inherit through the
+      # fromRtxModels allowlist — behavior-identical there, but it would
+      # churn the container deployment). f16 is also llama.cpp's
+      # default; the explicit pin guards against a global default
+      # flip and documents the RTX contract. Also covers the MTP
+      # draft cache via the spec-draft keys below.
+      cudaParams = rtx_mmap_params ++ [
+        "--parallel"
+        "1"
+        "--batch-size"
+        "512"
+        "--ubatch-size"
+        "512"
+        "--cache-type-k"
+        "f16"
+        "--cache-type-v"
+        "f16"
+        "--spec-draft-type-k"
+        "f16"
+        "--spec-draft-type-v"
+        "f16"
+      ];
       variants = recommended_variants_Qwen4_35B_A3B;
       ttl = 900;
     }
@@ -256,6 +330,27 @@ in
       mk_mtp_model "UD-IQ4_XS" 2
       // {
         ctxSize = 131072;
+        # cudaParams is replaced wholesale by `//` (mk_mtp_model sets
+        # it to []), so re-state the full CUDA-only list here. The
+        # `--parallel 1` pin already rides in mk_mtp_model's `params`
+        # (via sequential_params, reaching every deployment as before),
+        # so this only adds what's CUDA-specific: the host-Engram
+        # path, batch sizes, and the FP16 KV pins (same rationale as
+        # the base entry).
+        cudaParams = rtx_mmap_params ++ [
+          "--batch-size"
+          "512"
+          "--ubatch-size"
+          "512"
+          "--cache-type-k"
+          "f16"
+          "--cache-type-v"
+          "f16"
+          "--spec-draft-type-k"
+          "f16"
+          "--spec-draft-type-v"
+          "f16"
+        ];
         variants = recommended_variants_Qwen4_35B_A3B;
       }
     )

@@ -78,7 +78,14 @@ let
       # `--mlock`. Translate any legacy `--no-mmap` param into the
       # load-mode flag and drop it from the emitted command line.
       wantsNoMmap = lib.elem "--no-mmap" rawParams;
-      effectiveParams = lib.filter (p: p != "--no-mmap") rawParams;
+      effectiveParams =
+        (lib.filter (p: p != "--no-mmap") rawParams)
+        # Device-scoped tuning (see options.nix `cudaParams`): only on
+        # CUDA devices. Appended AFTER the baked flags above, so a
+        # `--load-mode mmap` here overrides the wrapper's default
+        # `--load-mode mlock` (llama.cpp keeps the final value of a
+        # repeated flag).
+        ++ (lib.optionals (lib.hasPrefix "CUDA" device) model.cudaParams);
       loadModeFlag = if wantsNoMmap then "--load-mode none" else "--load-mode mlock";
       # Sanitise the device string for use in the script/package name:
       # replace commas with dashes so "Vulkan0,Vulkan1" -> "Vulkan0-Vulkan1".

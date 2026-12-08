@@ -58,6 +58,32 @@ let
         default = [ ];
         description = "Additional llama-server parameters";
       };
+      # Device-scoped counterpart of `params`: appended ONLY on CUDA
+      # devices. `params` reaches every deployment of a model — every
+      # `devices`/`unlistedDevices` wrapper, the gfx llama-swap twins
+      # (via the `fromRtxModels` allowlist in
+      # hosts/host.thing/myconfig.ai.llmops.llama-cpp/default.nix, which
+      # inherits `params` but NOT this field), and every router INI
+      # section. `cudaParams` lets a model that spans CUDA and Vulkan
+      # carry CUDA-only tuning (e.g. a `--load-mode mmap --lazy-mode
+      # on` host-memory path that makes no sense on an iGPU, where
+      # upstream disables mmap support) without perturbing the other
+      # deployments. Consumed by lib/scripts.nix (ad-hoc wrappers on
+      # CUDA* devices) and ../router.nix (per-model INI sections for
+      # CUDA* devices). Dropped by the `fromRtxModels` allowlist, so
+      # it never reaches the Vulkan/ROCm twins.
+      cudaParams = mkOption {
+        type = types.listOf types.str;
+        default = [ ];
+        description = ''
+          Additional llama-server parameters appended only when this
+          model runs on a CUDA device (wrapper `device` prefix
+          "CUDA", router INI for CUDA* devices). Use this instead of
+          `params` for CUDA-only tuning so Vulkan/ROCm deployments of
+          the same model (incl. the llama-swap gfx twins, which inherit
+          `params`) stay unaffected.
+        '';
+      };
       aliases = mkOption {
         type = types.listOf types.str;
         default = [ ];
