@@ -19,7 +19,6 @@
             config = {
               memory = lib.mkDefault "8g";
               cpus = lib.mkDefault 5;
-              multiplexer = "herdr";
             };
             # podman.enable = true;
             krun.enable = true;
@@ -46,7 +45,7 @@
 
           thinkrail.enable = true;
 
-          defaultHugeModel = "GLM-5.3";
+          defaultHugeModel = "trustedtokens/zai-org/GLM-5.3";
         };
       };
     };
