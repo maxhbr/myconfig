@@ -11,7 +11,8 @@ Commit the CURRENT STATE of the working tree. Run `git status` and `git diff`
 to see what changed, and `git log --oneline -15` to match the repository's
 existing message style. Write a clear conventional commit message that
 describes the actual changes in the context of the current history — not
-filtered by conversation relevance — stage the changes, and commit.
+filtered by conversation relevance — stage the changes, and commit with
+`git commit -s`.
 
 ## Unrelated changes
 
@@ -34,6 +35,9 @@ must **not**:
 - ask the user to confirm before committing
 
 ## Attribution trailer
+
+Pass `-s` to `git commit` so the message ends with a `Signed-off-by`
+trailer (DCO style) for the configured `user.name` / `user.email`.
 
 End the commit message with a trailer line recording the model and agent
 harness that produced it. Do not derive this from the conversation — run:

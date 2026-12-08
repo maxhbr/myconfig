@@ -10,6 +10,9 @@ commit message matching the repository's existing style (`git log --oneline
 
 ## Attribution trailer
 
+Pass `-s` to `git commit` so the message ends with a `Signed-off-by`
+trailer (DCO style) for the configured `user.name` / `user.email`.
+
 End the commit message with a trailer line recording the model and agent
 harness that produced it. Do not derive this from the conversation — run:
 
