@@ -184,6 +184,12 @@ let
 
   # Build a single `[<model.name>]` section.
   #
+  # On CUDA devices, `cudaParams` (device-scoped tuning, see
+  # options.nix) is translated into extra INI keys merged on top of
+  # the `params` translation — overriding `[*]` globals and same-key
+  # entries from `params` (later section keys win in the cascade
+  # merge). On non-CUDA devices it is ignored, mirroring
+  # lib/scripts.nix.
   # The `tags` key is llama-server's first-class `--tags` flag — a
   # comma-separated string that llama-server splits into the per-
   # model `tags[]` array surfaced in `GET /v1/models`. We assemble a
@@ -237,12 +243,22 @@ let
       // lib.optionalAttrs m.kvUnified { kv-unified = true; }
       // lib.optionalAttrs (m.aliases != [ ]) { alias = lib.concatStringsSep "," m.aliases; }
       // lib.optionalAttrs (tagsList != [ ]) { tags = lib.concatStringsSep "," tagsList; }
-      // translated.keys;
+      // translated.keys
+      // (
+        if backendForDevice device == "cuda" then (router.translateParamsToIni m.cudaParams).keys else { }
+      );
     in
     {
       name = m.name;
       inherit keys;
-      unhandled = translated.unhandled;
+      unhandled =
+        translated.unhandled
+        ++ (
+          if backendForDevice device == "cuda" then
+            (router.translateParamsToIni m.cudaParams).unhandled
+          else
+            [ ]
+        );
     };
 
   # Shared { globals, sections } structure for a device. Used both for
