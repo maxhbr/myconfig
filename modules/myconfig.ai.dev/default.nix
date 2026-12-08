@@ -118,7 +118,7 @@ in
         claude-code.enable = true;
         codex.enable = true;
         skills.enable = true;
-        agent-of-empires.enable = true;
+        agent-of-empires.enable = lib.mkDefault false;
         mysbx = {
           enable = true;
           display.package = pkgs.waypipe;
