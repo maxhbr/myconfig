@@ -7,6 +7,9 @@
   config,
   ...
 }:
+let
+  reasoning = import ./lib/reasoning.nix { inherit lib; };
+in
 {
 
   imports = [
@@ -179,6 +182,7 @@
                 modelKind = if lib.isAttrs modelEntry then (modelEntry.kind or null) else null;
                 modelTags = if lib.isAttrs modelEntry then (modelEntry.tags or [ ]) else [ ];
                 modelContextWindow = if lib.isAttrs modelEntry then (modelEntry.contextWindow or null) else null;
+                modelReasoning = if lib.isAttrs modelEntry then (modelEntry.reasoning or null) else null;
                 # `litellm_params.tags` is LiteLLM's standard tag field
                 # (used by tag-based routing and surfaced on
                 # /model/info). The list assembled here is, in order
@@ -219,8 +223,18 @@
                 # per `models-max`), so a health probe would actually
                 # *start* models — see the general_settings comment
                 # above for why that must not happen.
+                #
+                # `model_info.reasoning` (supported_efforts /
+                # default_effort / mandatory) mirrors what LiteLLM reports
+                # for hosted models, so clients can tell which
+                # `reasoning_effort` values the backend's chat template
+                # honours (`supported_openai_params` lists
+                # reasoning_effort for every openai/ model regardless).
                 modelInfo = {
                   disable_background_health_check = true;
+                }
+                // lib.optionalAttrs (modelReasoning != null) {
+                  reasoning = reasoning.toModelInfo modelReasoning;
                 };
                 entry = {
                   model_name = "${providerName}:${modelName}";

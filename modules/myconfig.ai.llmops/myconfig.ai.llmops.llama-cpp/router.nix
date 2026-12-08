@@ -322,6 +322,7 @@ let
       kind = m._kind;
       contextWindow = effectiveContextWindow m;
       tags = modelTags serviceDevice m;
+      reasoning = m.reasoning or null;
     }) serviceModels)
     ++ (lib.concatMap (
       m:
@@ -330,6 +331,7 @@ let
         kind = "alias";
         contextWindow = effectiveContextWindow m;
         tags = aliasTags serviceDevice m;
+        reasoning = m.reasoning or null;
       }) m.aliases
     ) serviceModels);
 

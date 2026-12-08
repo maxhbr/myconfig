@@ -143,6 +143,9 @@ let
           # the user `tags`.
           capabilities ? [ ],
           tags ? [ ],
+          # Likewise the reasoning-effort metadata (LiteLLM
+          # `model_info.reasoning`).
+          reasoning ? null,
           ...
         }:
         {
@@ -157,6 +160,7 @@ let
             kvUnified
             capabilities
             tags
+            reasoning
             ;
           aliases = lib.filter (a: !lib.elem a allAliasesAndNamesFromAmdModels) aliases;
           # variants are dropped for now

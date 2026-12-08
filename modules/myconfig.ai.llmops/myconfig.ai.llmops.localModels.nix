@@ -5,6 +5,9 @@
   config,
   ...
 }:
+let
+  reasoning = import ./lib/reasoning.nix { inherit lib; };
+in
 {
   options.myconfig.ai.llmops.localModels =
     with lib;
@@ -118,6 +121,18 @@
                           LiteLLM as `model_info.capabilities` by
                           litellm.proxy.nix; consumed by the pi module's
                           reasoning detection.
+                        '';
+                      };
+                      reasoning = mkOption {
+                        type = types.nullOr reasoning.type;
+                        default = null;
+                        description = ''
+                          Reasoning-effort metadata (see
+                          ./lib/reasoning.nix), published to LiteLLM as
+                          `model_info.reasoning`. Copied from the
+                          llama-cpp model's `reasoning` by the publishers
+                          (router.nix / llama-swap.nix) for the base,
+                          variant and alias entries alike.
                         '';
                       };
                     };

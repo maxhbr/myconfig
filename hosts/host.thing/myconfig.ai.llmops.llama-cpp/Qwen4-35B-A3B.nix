@@ -37,6 +37,24 @@
   modelsPullDir,
 }:
 let
+  # reasoning_effort (published as LiteLLM `model_info.reasoning`).
+  # The embedded template accepts xhigh/high/low/off (anything else
+  # raises -> HTTP 400; no effort = high) and renders "Reasoning effort
+  # is set to <effort>." into the system turn. llama-server maps
+  # reasoning_effort=none to enable_thinking=false, which the template
+  # turns into effort "off" (empty <think></think>), so "none" is a real
+  # off switch. The instruct-general variant only changes sampling and
+  # inherits this.
+  reasoning_Qwen4 = {
+    efforts = [
+      "none"
+      "low"
+      "high"
+      "xhigh"
+    ];
+    default = "high";
+  };
+
   # per the model card, thinking-mode defaults
   recommended_variants_Qwen4_35B_A3B = {
     thinking-general = {
@@ -84,6 +102,7 @@ let
   ];
   mk_mtp_model = quant: shards: {
     name = "Qwen4-35B-A3B-${quant}-MTP";
+    reasoning = reasoning_Qwen4;
     capabilities = [
       "thinking"
       "tools"
@@ -117,6 +136,7 @@ in
   amdModels = [
     {
       name = "Qwen4-35B-A3B-Q8_0";
+      reasoning = reasoning_Qwen4;
       capabilities = [
         "thinking"
         "tools"
@@ -146,6 +166,7 @@ in
     # all land in the model's compute memory.
     {
       name = "Qwen4-35B-A3B-ggml-Q8_0";
+      reasoning = reasoning_Qwen4;
       capabilities = [
         "thinking"
         "tools"
@@ -213,6 +234,7 @@ in
   rtxModels = [
     {
       name = "Qwen4-35B-A3B-UD-IQ4_XS";
+      reasoning = reasoning_Qwen4;
       capabilities = [
         "thinking"
         "tools"
@@ -254,6 +276,7 @@ in
   multiGpuModels = [
     {
       name = "Qwen4-35B-A3B-Q8_0-split";
+      reasoning = reasoning_Qwen4;
       capabilities = [
         "thinking"
         "tools"

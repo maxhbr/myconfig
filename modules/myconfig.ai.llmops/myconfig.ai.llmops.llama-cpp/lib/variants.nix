@@ -49,6 +49,10 @@ let
   #                the agents can filter on them, and rendered in
   #                models.md.
   #
+  # `reasoning` is a plain (user-facing) field: a variant inherits the
+  # parent's value unless its own `reasoning` is set — `false` drops it,
+  # an attrset replaces it (see options.nix).
+  #
   # Write `params` (not `args`): every consumer (scripts.nix,
   # llama-swap.nix, router.nix) reads `model.params`. The earlier
   # `args = ...` was a typo that silently dropped per-variant `params`
@@ -64,6 +68,16 @@ let
       _userTags = (model.tags or [ ]) ++ (variant.tags or [ ]);
       _capabilities = lib.unique ((model.capabilities or [ ]) ++ (variant.capabilities or [ ]));
       inherit (variant) aliases;
+      reasoning =
+        let
+          v = variant.reasoning or null;
+        in
+        if v == null then
+          model.reasoning or null
+        else if v == false then
+          null
+        else
+          v;
       params =
         model.params
         ++ variant.params

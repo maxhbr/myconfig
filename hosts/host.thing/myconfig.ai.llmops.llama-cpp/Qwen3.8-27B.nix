@@ -13,8 +13,37 @@ let
   #   presence_penalty=1.5, repetition_penalty=1.0
   #
   # repetition_penalty=1.0 is the llama-cpp default, so it is omitted.
+  # reasoning_effort (published as LiteLLM `model_info.reasoning`).
+  # The unsloth template honours low / medium / xhigh ("high" is an
+  # alias of xhigh, the default; anything else raises -> HTTP 400) as a
+  # system-prompt instruction. llama-server maps reasoning_effort=none to
+  # enable_thinking=false (empty <think></think>) -- but only where no
+  # `--chat-template-kwargs` pins enable_thinking, because the server
+  # kwargs override the request's flag. Hence the variant overrides:
+  # enable_thinking=true variants lose "none" (always thinking), the
+  # enable_thinking=false instruct variants ignore every level.
+  reasoning_Qwen3_8 = {
+    efforts = [
+      "none"
+      "low"
+      "medium"
+      "xhigh"
+    ];
+    default = "xhigh";
+  };
+  reasoning_Qwen3_8_forcedThinking = {
+    efforts = [
+      "low"
+      "medium"
+      "xhigh"
+    ];
+    default = "xhigh";
+    mandatory = true;
+  };
+
   recommended_variants_Qwen3_8-27B = {
     general-tasks = {
+      reasoning = reasoning_Qwen3_8_forcedThinking;
       params = [
         "--temp"
         "1.0"
@@ -31,6 +60,7 @@ let
       ];
     };
     precise-coding-tasks = {
+      reasoning = reasoning_Qwen3_8_forcedThinking;
       params = [
         "--temp"
         "1.0"
@@ -47,6 +77,7 @@ let
       ];
     };
     instruct-general-tasks = {
+      reasoning = false;
       params = [
         "--temp"
         "0.7"
@@ -63,6 +94,7 @@ let
       ];
     };
     instruct-reasoning-tasks = {
+      reasoning = false;
       params = [
         "--temp"
         "1.0"
@@ -83,6 +115,7 @@ let
   # Shared base attributes for all UD quantisations of Qwen3.8-27B.
   baseModel = quant: {
     name = "Qwen3.8-27B-UD-${quant}";
+    reasoning = reasoning_Qwen3_8;
     capabilities = [
       "thinking"
       "tools"
@@ -522,6 +555,7 @@ in
     # resolved MTP head file).
     {
       name = "Qwen3.8-27B-MTP-Q8_0";
+      reasoning = reasoning_Qwen3_8;
       capabilities = [
         "thinking"
         "tools"
@@ -553,6 +587,7 @@ in
     }
     {
       name = "Qwen3.8-27B-Q8_0";
+      reasoning = reasoning_Qwen3_8;
       capabilities = [
         "thinking"
         "tools"

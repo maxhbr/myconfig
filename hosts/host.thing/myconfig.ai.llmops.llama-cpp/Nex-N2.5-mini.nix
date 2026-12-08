@@ -37,6 +37,18 @@
 # the first serving test.
 { modelsPullDir }:
 let
+  # reasoning_effort (published as LiteLLM `model_info.reasoning`). The
+  # embedded template only distinguishes "none" (pre-filled empty
+  # <think></think>, i.e. off) and "high" ("<think>\n"); every other
+  # value renders like no effort at all (thinking on).
+  reasoning = {
+    efforts = [
+      "none"
+      "high"
+    ];
+    default = "high";
+  };
+
   # Shared `:mmproj` variant (auto-generated, see lib/variants.nix):
   # serves the base GGUF plus the bf16 vision projector. The projector
   # is quantisation-independent, so all three entries share this one
@@ -47,6 +59,7 @@ let
   };
   q4 = {
     name = "Nex-N2.5-mini-Q4_K_L";
+    inherit reasoning;
     capabilities = [
       "thinking"
       "tools"
@@ -97,6 +110,7 @@ let
   #  };
   q6 = {
     name = "Nex-N2.5-mini-Q6_K_L";
+    inherit reasoning;
     capabilities = [
       "thinking"
       "tools"

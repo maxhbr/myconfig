@@ -340,6 +340,7 @@ let
           kind = model._kind;
           contextWindow = effectiveContextWindow model;
           tags = modelTags device model;
+          reasoning = model.reasoning or null;
         }
       ]
     ) devices;
@@ -372,6 +373,7 @@ let
       kind = "alias";
       contextWindow = effectiveContextWindow model;
       tags = aliasTags (aliasDeviceForModel model) model;
+      reasoning = model.reasoning or null;
     }) model.aliases)
   ) unpackedModels;
 in

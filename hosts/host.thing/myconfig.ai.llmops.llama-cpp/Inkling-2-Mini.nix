@@ -67,6 +67,31 @@
 let
   modelsDir = "/models/ggml-org-Inkling-2-Mini-GGUF";
 
+  # reasoning_effort (published as LiteLLM `model_info.reasoning`). The
+  # embedded template (same in the ggml-org and tngtech GGUFs) maps the
+  # effort to a numeric "Thinking effort level" system hint: none 0,
+  # minimal 0.1, low 0.2, medium 0.7, high 0.9, xhigh/max 0.99; no
+  # effort = 0.9, i.e. high. llama-server's own probe (GET /props
+  # chat_template_caps.reasoning_effort_levels) reports
+  # none/minimal/low/medium/high/max. Published subset:
+  #   - xhigh is an alias of max (same render) -> max only;
+  #   - minimal (0.1) is next to indistinguishable from low (0.2);
+  #   - none does NOT turn thinking off: llama-server sets
+  #     enable_thinking=false, which this template ignores, and the
+  #     hint is only a hint (measured through LiteLLM, one hard math prompt:
+  #     none 1085 / low 780 / high 2351 / max 4343 completion tokens,
+  #     2850 with no effort). Hence mandatory = true: there is no off.
+  reasoning = {
+    efforts = [
+      "low"
+      "medium"
+      "high"
+      "max"
+    ];
+    default = "high";
+    mandatory = true;
+  };
+
   # LFS oids from
   # https://huggingface.co/api/models/ggml-org/Inkling-2-Mini-GGUF/tree/main?blobs=true
   sha256s = {
@@ -91,6 +116,7 @@ let
     name = "tngtech-Inkling-2-Mini-NVFP4-GGUF";
     # `-a Inkling-2-Mini` from the model card's server command.
     aliases = [ "Inkling-2-Mini" ];
+    inherit reasoning;
     capabilities = [
       "thinking"
       "tools"
@@ -167,6 +193,7 @@ let
     in
     {
       name = "Inkling-2-Mini-${quant}";
+      inherit reasoning;
       capabilities = [
         "thinking"
         "tools"

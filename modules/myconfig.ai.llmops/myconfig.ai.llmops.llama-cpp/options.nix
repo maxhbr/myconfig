@@ -12,6 +12,8 @@
 let
   inherit (lib) types mkOption;
 
+  reasoning = import ../lib/reasoning.nix { inherit lib; };
+
   # Capability enum: what a model can do, independent of the backend
   # it runs on or the llama.cpp flags used to serve it. Values are
   # chosen so that one glance answers the usual routing questions:
@@ -77,6 +79,26 @@ let
           llama-server's INI `tags=` key; they are published via
           `myconfig.ai.llmops.localModels` and the models.md
           overview instead.
+        '';
+      };
+      # Which `reasoning_effort` levels the chat template honours.
+      # Purely descriptive like `capabilities`: published to
+      # localModels and from there as LiteLLM `model_info.reasoning`.
+      reasoning = mkOption {
+        type = types.nullOr reasoning.type;
+        default = null;
+        example = lib.literalExpression ''
+          {
+            efforts = [ "low" "medium" "high" "max" ];
+            default = "high";
+          }
+        '';
+        description = ''
+          Reasoning-effort metadata (see ../lib/reasoning.nix), published
+          as LiteLLM `model_info.reasoning` on the base entry, every
+          variant (unless the variant overrides it) and every alias.
+          null (default) publishes nothing — use that for models whose
+          template has no effort knob.
         '';
       };
       tags = mkOption {
@@ -339,6 +361,16 @@ let
                   with the parent model's `capabilities` (parent
                   first, deduped). See the parent model's
                   `capabilities` option for the semantics.
+                '';
+              };
+              reasoning = mkOption {
+                type = types.nullOr (types.either (types.enum [ false ]) reasoning.type);
+                default = null;
+                description = ''
+                  Override the parent model's `reasoning` for this
+                  variant: null inherits it, `false` drops it (e.g. a
+                  variant that pins `enable_thinking=false`, where no
+                  effort level does anything), an attrset replaces it.
                 '';
               };
               tags = mkOption {
