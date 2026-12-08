@@ -326,6 +326,38 @@ in
       variants = recommended_variants_Qwen4_35B_A3B;
       ttl = 900;
     }
+    {
+      name = "Qwen4-35B-A3B-UD-Q5_K_XL";
+      reasoning = reasoning_Qwen4;
+      capabilities = [
+        "thinking"
+        "tools"
+        "agentic"
+      ];
+      path = "/models/unsloth-Qwen4-35B-A3B-GGUF/UD-Q5_K_XL/Qwen4-35B-A3B-UD-Q5_K_XL-00001-of-00002.gguf";
+      pull-models = {
+        target_directory = modelsPullDir;
+        hf_spec = [
+          "unsloth/Qwen4-35B-A3B-GGUF/UD-Q5_K_XL" # both LLM shards
+        ];
+      };
+      ctxSize = 131072;
+      parallel = 1;
+      cudaParams = rtx_mmap_params ++ [
+        "--parallel"
+        "1"
+        "--batch-size"
+        "512"
+        "--ubatch-size"
+        "512"
+        "--cache-type-k"
+        "f16"
+        "--cache-type-v"
+        "f16"
+      ];
+      variants = recommended_variants_Qwen4_35B_A3B;
+      ttl = 900;
+    }
     (
       mk_mtp_model "UD-IQ4_XS" 2
       // {
