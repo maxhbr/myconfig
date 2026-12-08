@@ -300,13 +300,9 @@ in
       # Qwen3.8-Flash-Next.nix. Keeping it CUDA-only preserves the
       # gfx twins, which run the llama-server auto default today.
       parallel = 1;
-      # FP16 K/V per the baseline. Pinned in `cudaParams` (not via the
-      # typed `cacheType`, which the gfx1151 twins inherit through the
-      # fromRtxModels allowlist — behavior-identical there, but it would
-      # churn the container deployment). f16 is also llama.cpp's
-      # default; the explicit pin guards against a global default
-      # flip and documents the RTX contract. Also covers the MTP
-      # draft cache via the spec-draft keys below.
+      # Typed (not a `cudaParams` pin) so the variants below can
+      # override it — `cudaParams` merges last and would win.
+      cacheType = "f16";
       cudaParams = rtx_mmap_params ++ [
         "--parallel"
         "1"
@@ -314,16 +310,19 @@ in
         "512"
         "--ubatch-size"
         "512"
-        "--cache-type-k"
-        "f16"
-        "--cache-type-v"
-        "f16"
-        "--spec-draft-type-k"
-        "f16"
-        "--spec-draft-type-v"
-        "f16"
       ];
-      variants = recommended_variants_Qwen4_35B_A3B;
+      variants = recommended_variants_Qwen4_35B_A3B // {
+        # Long-context: ctx scaled inversely to the KV bytes so the
+        # VRAM footprint of the f16 131k baseline holds.
+        q8_0 = {
+          ctxSize = 262144;
+          cacheType = "q8_0";
+        };
+        q4_0 = {
+          ctxSize = 524288;
+          cacheType = "q4_0";
+        };
+      };
       ttl = 900;
     }
     {
