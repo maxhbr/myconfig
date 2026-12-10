@@ -31,16 +31,6 @@
     ];
   }
   {
-    name = "Qwen4-35B-A3B-UD-Q5_K_XL-instruct-general";
-    contextWindow = 131072;
-    maxOutputTokens = 32768;
-    capabilities = [
-      "thinking"
-      "tools"
-      "agentic"
-    ];
-  }
-  {
     name = "gfx1151:Inkling-2-Mini-Q8_0";
     contextWindow = 524288;
     maxOutputTokens = 65536;
@@ -508,16 +498,6 @@
   }
   {
     name = "gfx1151:Qwen4-35B-A3B-UD-Q5_K_XL-MTP";
-    contextWindow = 131072;
-    maxOutputTokens = 32768;
-    capabilities = [
-      "thinking"
-      "tools"
-      "agentic"
-    ];
-  }
-  {
-    name = "gfx1151:Qwen4-35B-A3B-UD-Q5_K_XL-plain";
     contextWindow = 131072;
     maxOutputTokens = 32768;
     capabilities = [
@@ -1026,16 +1006,6 @@
     ];
   }
   {
-    name = "gfx1151:ROCm0:Qwen4-35B-A3B-UD-Q5_K_XL-plain";
-    contextWindow = 131072;
-    maxOutputTokens = 32768;
-    capabilities = [
-      "thinking"
-      "tools"
-      "agentic"
-    ];
-  }
-  {
     name = "gfx1151:ROCm0:Qwen4-35B-A3B-ggml-Q8_0";
     contextWindow = 262144;
     maxOutputTokens = 65536;
@@ -1359,6 +1329,46 @@
     ];
   }
   {
+    name = "rtx5090:Qwen4-35B-A3B-UD-IQ4_XS-MTP-instruct-general-q4_0";
+    contextWindow = 524288;
+    maxOutputTokens = 65536;
+    capabilities = [
+      "thinking"
+      "tools"
+      "agentic"
+    ];
+  }
+  {
+    name = "rtx5090:Qwen4-35B-A3B-UD-IQ4_XS-MTP-instruct-general-q8_0";
+    contextWindow = 262144;
+    maxOutputTokens = 65536;
+    capabilities = [
+      "thinking"
+      "tools"
+      "agentic"
+    ];
+  }
+  {
+    name = "rtx5090:Qwen4-35B-A3B-UD-IQ4_XS-MTP-q4_0";
+    contextWindow = 524288;
+    maxOutputTokens = 65536;
+    capabilities = [
+      "thinking"
+      "tools"
+      "agentic"
+    ];
+  }
+  {
+    name = "rtx5090:Qwen4-35B-A3B-UD-IQ4_XS-MTP-q8_0";
+    contextWindow = 262144;
+    maxOutputTokens = 65536;
+    capabilities = [
+      "thinking"
+      "tools"
+      "agentic"
+    ];
+  }
+  {
     name = "rtx5090:Qwen4-35B-A3B-UD-IQ4_XS-MTP-thinking-general";
     contextWindow = 131072;
     maxOutputTokens = 32768;
@@ -1369,9 +1379,49 @@
     ];
   }
   {
+    name = "rtx5090:Qwen4-35B-A3B-UD-IQ4_XS-MTP-thinking-general-q4_0";
+    contextWindow = 524288;
+    maxOutputTokens = 65536;
+    capabilities = [
+      "thinking"
+      "tools"
+      "agentic"
+    ];
+  }
+  {
+    name = "rtx5090:Qwen4-35B-A3B-UD-IQ4_XS-MTP-thinking-general-q8_0";
+    contextWindow = 262144;
+    maxOutputTokens = 65536;
+    capabilities = [
+      "thinking"
+      "tools"
+      "agentic"
+    ];
+  }
+  {
     name = "rtx5090:Qwen4-35B-A3B-UD-IQ4_XS-instruct-general";
     contextWindow = 131072;
     maxOutputTokens = 32768;
+    capabilities = [
+      "thinking"
+      "tools"
+      "agentic"
+    ];
+  }
+  {
+    name = "rtx5090:Qwen4-35B-A3B-UD-IQ4_XS-instruct-general-q4_0";
+    contextWindow = 524288;
+    maxOutputTokens = 65536;
+    capabilities = [
+      "thinking"
+      "tools"
+      "agentic"
+    ];
+  }
+  {
+    name = "rtx5090:Qwen4-35B-A3B-UD-IQ4_XS-instruct-general-q8_0";
+    contextWindow = 262144;
+    maxOutputTokens = 65536;
     capabilities = [
       "thinking"
       "tools"
@@ -1409,6 +1459,26 @@
     ];
   }
   {
+    name = "rtx5090:Qwen4-35B-A3B-UD-IQ4_XS-thinking-general-q4_0";
+    contextWindow = 524288;
+    maxOutputTokens = 65536;
+    capabilities = [
+      "thinking"
+      "tools"
+      "agentic"
+    ];
+  }
+  {
+    name = "rtx5090:Qwen4-35B-A3B-UD-IQ4_XS-thinking-general-q8_0";
+    contextWindow = 262144;
+    maxOutputTokens = 65536;
+    capabilities = [
+      "thinking"
+      "tools"
+      "agentic"
+    ];
+  }
+  {
     name = "rtx5090:Qwen4-35B-A3B-UD-Q5_K_XL";
     contextWindow = 131072;
     maxOutputTokens = 32768;
@@ -1439,9 +1509,69 @@
     ];
   }
   {
+    name = "rtx5090:Qwen4-35B-A3B-UD-Q5_K_XL-MTP-instruct-general-q4_0";
+    contextWindow = 524288;
+    maxOutputTokens = 65536;
+    capabilities = [
+      "thinking"
+      "tools"
+      "agentic"
+    ];
+  }
+  {
+    name = "rtx5090:Qwen4-35B-A3B-UD-Q5_K_XL-MTP-instruct-general-q8_0";
+    contextWindow = 262144;
+    maxOutputTokens = 65536;
+    capabilities = [
+      "thinking"
+      "tools"
+      "agentic"
+    ];
+  }
+  {
+    name = "rtx5090:Qwen4-35B-A3B-UD-Q5_K_XL-MTP-q4_0";
+    contextWindow = 524288;
+    maxOutputTokens = 65536;
+    capabilities = [
+      "thinking"
+      "tools"
+      "agentic"
+    ];
+  }
+  {
+    name = "rtx5090:Qwen4-35B-A3B-UD-Q5_K_XL-MTP-q8_0";
+    contextWindow = 262144;
+    maxOutputTokens = 65536;
+    capabilities = [
+      "thinking"
+      "tools"
+      "agentic"
+    ];
+  }
+  {
     name = "rtx5090:Qwen4-35B-A3B-UD-Q5_K_XL-MTP-thinking-general";
     contextWindow = 131072;
     maxOutputTokens = 32768;
+    capabilities = [
+      "thinking"
+      "tools"
+      "agentic"
+    ];
+  }
+  {
+    name = "rtx5090:Qwen4-35B-A3B-UD-Q5_K_XL-MTP-thinking-general-q4_0";
+    contextWindow = 524288;
+    maxOutputTokens = 65536;
+    capabilities = [
+      "thinking"
+      "tools"
+      "agentic"
+    ];
+  }
+  {
+    name = "rtx5090:Qwen4-35B-A3B-UD-Q5_K_XL-MTP-thinking-general-q8_0";
+    contextWindow = 262144;
+    maxOutputTokens = 65536;
     capabilities = [
       "thinking"
       "tools"
@@ -1459,9 +1589,9 @@
     ];
   }
   {
-    name = "rtx5090:Qwen4-35B-A3B-UD-Q5_K_XL-plain";
-    contextWindow = 131072;
-    maxOutputTokens = 32768;
+    name = "rtx5090:Qwen4-35B-A3B-UD-Q5_K_XL-instruct-general-q4_0";
+    contextWindow = 524288;
+    maxOutputTokens = 65536;
     capabilities = [
       "thinking"
       "tools"
@@ -1469,9 +1599,9 @@
     ];
   }
   {
-    name = "rtx5090:Qwen4-35B-A3B-UD-Q5_K_XL-plain-instruct-general";
-    contextWindow = 131072;
-    maxOutputTokens = 32768;
+    name = "rtx5090:Qwen4-35B-A3B-UD-Q5_K_XL-instruct-general-q8_0";
+    contextWindow = 262144;
+    maxOutputTokens = 65536;
     capabilities = [
       "thinking"
       "tools"
@@ -1502,6 +1632,26 @@
     name = "rtx5090:Qwen4-35B-A3B-UD-Q5_K_XL-thinking-general";
     contextWindow = 131072;
     maxOutputTokens = 32768;
+    capabilities = [
+      "thinking"
+      "tools"
+      "agentic"
+    ];
+  }
+  {
+    name = "rtx5090:Qwen4-35B-A3B-UD-Q5_K_XL-thinking-general-q4_0";
+    contextWindow = 524288;
+    maxOutputTokens = 65536;
+    capabilities = [
+      "thinking"
+      "tools"
+      "agentic"
+    ];
+  }
+  {
+    name = "rtx5090:Qwen4-35B-A3B-UD-Q5_K_XL-thinking-general-q8_0";
+    contextWindow = 262144;
+    maxOutputTokens = 65536;
     capabilities = [
       "thinking"
       "tools"
