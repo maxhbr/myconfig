@@ -87,6 +87,20 @@ let
     };
   };
 
+  # Long-context KV-quant variants shared by the RTX 5090 UD-IQ4_XS
+  # and UD-Q5_K_XL entries: ctx scaled inversely to the KV bytes so
+  # the VRAM footprint of the f16 131k baseline holds.
+  long_ctx_variants = recommended_variants_Qwen4_35B_A3B // {
+    q8_0 = {
+      ctxSize = 262144;
+      cacheType = "q8_0";
+    };
+    q4_0 = {
+      ctxSize = 524288;
+      cacheType = "q4_0";
+    };
+  };
+
   # The MTP head is a STANDALONE draft file in the repo's MTP/ subfolder
   # (base weights NOT included; the head carries only the 1-layer MTP
   # block, 2 GB at Q8_0). Same `-md` + `--spec-type draft-mtp` shape as
@@ -311,18 +325,7 @@ in
         "--ubatch-size"
         "512"
       ];
-      variants = recommended_variants_Qwen4_35B_A3B // {
-        # Long-context: ctx scaled inversely to the KV bytes so the
-        # VRAM footprint of the f16 131k baseline holds.
-        q8_0 = {
-          ctxSize = 262144;
-          cacheType = "q8_0";
-        };
-        q4_0 = {
-          ctxSize = 524288;
-          cacheType = "q4_0";
-        };
-      };
+      variants = long_ctx_variants;
       ttl = 900;
     }
     {
@@ -342,6 +345,9 @@ in
       };
       ctxSize = 131072;
       parallel = 1;
+      # Typed (not a `cudaParams` pin) so the long_ctx_variants can
+      # override it — `cudaParams` merges last and would win.
+      cacheType = "f16";
       cudaParams = rtx_mmap_params ++ [
         "--parallel"
         "1"
@@ -349,12 +355,8 @@ in
         "512"
         "--ubatch-size"
         "512"
-        "--cache-type-k"
-        "f16"
-        "--cache-type-v"
-        "f16"
       ];
-      variants = recommended_variants_Qwen4_35B_A3B;
+      variants = long_ctx_variants;
       ttl = 900;
     }
     (
