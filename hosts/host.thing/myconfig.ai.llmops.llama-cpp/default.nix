@@ -17,9 +17,9 @@ let
     inherit (pkgs) llama-cpp-kolibri;
   };
   # mimoV2_6_flash = import ./MiMo-V2.6-Flash.nix { inherit modelsPullDir; };
-  qwen3_6_35B-A3B = import ./Qwen3.6-35B-A3B.nix { inherit modelsPullDir; };
+  # qwen3_6_35B-A3B = import ./Qwen3.6-35B-A3B.nix { inherit modelsPullDir; }; # replaced by Qwen4
   qwen4_35B-A3B = import ./Qwen4-35B-A3B.nix { inherit modelsPullDir; };
-  qwen3_6_35B-A3B-multiGpu = qwen3_6_35B-A3B.multiGpuModels;
+  # qwen3_6_35B-A3B-multiGpu = qwen3_6_35B-A3B.multiGpuModels;
   qwen4_35B-A3B-multiGpu = qwen4_35B-A3B.multiGpuModels;
   qwen3_8_27B-multiGpu = qwen3_8_27B.multiGpuModels;
   # hy3-multiGpu = hy3.multiGpuModels;
@@ -72,7 +72,7 @@ let
   rtxModels = [
     sidekickModel
   ]
-  ++ withGroup "MoE" qwen3_6_35B-A3B.rtxModels
+  # ++ withGroup "MoE" qwen3_6_35B-A3B.rtxModels
   ++ withGroup "MoE" qwen4_35B-A3B.rtxModels
   ++ gemma4.rtxModels
   ++ agentsA1.rtxModels
@@ -82,7 +82,7 @@ let
 
   amdModels = map (model: model // { params = (model.params or [ ]) ++ [ "--no-mmap" ]; }) (
     [ ]
-    ++ withGroup "MoE" qwen3_6_35B-A3B.amdModels
+    # ++ withGroup "MoE" qwen3_6_35B-A3B.amdModels
     ++ withGroup "MoE" qwen4_35B-A3B.amdModels
     # ++ withGroup "MoE" ornith.amdModels
     ++ gemma4.amdModels
@@ -201,10 +201,10 @@ let
         swap = true;
         exclusive = false;
       };
-      "Qwen3.6-35B-A3B" = {
-        swap = true;
-        exclusive = false;
-      };
+      # "Qwen3.6-35B-A3B" = {
+      #   swap = true;
+      #   exclusive = false;
+      # };
       default = {
         swap = true;
         exclusive = true;
@@ -289,9 +289,9 @@ let
       # "Vulkan0,Vulkan1") and must not have it overridden.
       ++ kolibri1_1.amdModels
       ++ qwen3_8_27B-multiGpu
-      ++ qwen3_6_35B-A3B-multiGpu
       ++ qwen4_35B-A3B-multiGpu
       # ++ hy3-multiGpu
+      # ++ qwen3_6_35B-A3B-multiGpu
       ++ qwen3_8_27B.candidateModels;
   };
 in
@@ -337,8 +337,8 @@ in
             builtins.filter (m: (m.pull-models or null) != null) (
               amdModels
               ++ qwen3_8_27B-multiGpu
-              ++ qwen3_6_35B-A3B-multiGpu
               ++ qwen4_35B-A3B-multiGpu
+              # ++ qwen3_6_35B-A3B-multiGpu
               # ++ hy3-multiGpu
               ++ qwen3_8_27B.candidateModels
               ++ qwen4_35B-A3B.amdModels
