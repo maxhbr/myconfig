@@ -131,8 +131,8 @@
           ];
           directLoginFirstSession = true;
         };
-        imagework.enable = true; # https://github.com/NixOS/nixpkgs/issues/425306
-        imagework.myphoto.enable = true;
+        # imagework.enable = true; # https://github.com/NixOS/nixpkgs/issues/425306
+        # imagework.myphoto.enable = true;
       };
       ai = {
         llmops = {

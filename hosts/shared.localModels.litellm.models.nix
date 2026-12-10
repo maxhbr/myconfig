@@ -31,6 +31,16 @@
     ];
   }
   {
+    name = "Qwen4-35B-A3B-UD-Q5_K_XL-instruct-general";
+    contextWindow = 131072;
+    maxOutputTokens = 32768;
+    capabilities = [
+      "thinking"
+      "tools"
+      "agentic"
+    ];
+  }
+  {
     name = "gfx1151:Inkling-2-Mini-Q8_0";
     contextWindow = 524288;
     maxOutputTokens = 65536;
@@ -488,6 +498,26 @@
   }
   {
     name = "gfx1151:Qwen4-35B-A3B-UD-Q5_K_XL";
+    contextWindow = 131072;
+    maxOutputTokens = 32768;
+    capabilities = [
+      "thinking"
+      "tools"
+      "agentic"
+    ];
+  }
+  {
+    name = "gfx1151:Qwen4-35B-A3B-UD-Q5_K_XL-MTP";
+    contextWindow = 131072;
+    maxOutputTokens = 32768;
+    capabilities = [
+      "thinking"
+      "tools"
+      "agentic"
+    ];
+  }
+  {
+    name = "gfx1151:Qwen4-35B-A3B-UD-Q5_K_XL-plain";
     contextWindow = 131072;
     maxOutputTokens = 32768;
     capabilities = [
@@ -986,6 +1016,26 @@
     ];
   }
   {
+    name = "gfx1151:ROCm0:Qwen4-35B-A3B-UD-Q5_K_XL-MTP";
+    contextWindow = 131072;
+    maxOutputTokens = 32768;
+    capabilities = [
+      "thinking"
+      "tools"
+      "agentic"
+    ];
+  }
+  {
+    name = "gfx1151:ROCm0:Qwen4-35B-A3B-UD-Q5_K_XL-plain";
+    contextWindow = 131072;
+    maxOutputTokens = 32768;
+    capabilities = [
+      "thinking"
+      "tools"
+      "agentic"
+    ];
+  }
+  {
     name = "gfx1151:ROCm0:Qwen4-35B-A3B-ggml-Q8_0";
     contextWindow = 262144;
     maxOutputTokens = 65536;
@@ -1369,9 +1419,79 @@
     ];
   }
   {
+    name = "rtx5090:Qwen4-35B-A3B-UD-Q5_K_XL-MTP";
+    contextWindow = 131072;
+    maxOutputTokens = 32768;
+    capabilities = [
+      "thinking"
+      "tools"
+      "agentic"
+    ];
+  }
+  {
+    name = "rtx5090:Qwen4-35B-A3B-UD-Q5_K_XL-MTP-instruct-general";
+    contextWindow = 131072;
+    maxOutputTokens = 32768;
+    capabilities = [
+      "thinking"
+      "tools"
+      "agentic"
+    ];
+  }
+  {
+    name = "rtx5090:Qwen4-35B-A3B-UD-Q5_K_XL-MTP-thinking-general";
+    contextWindow = 131072;
+    maxOutputTokens = 32768;
+    capabilities = [
+      "thinking"
+      "tools"
+      "agentic"
+    ];
+  }
+  {
     name = "rtx5090:Qwen4-35B-A3B-UD-Q5_K_XL-instruct-general";
     contextWindow = 131072;
     maxOutputTokens = 32768;
+    capabilities = [
+      "thinking"
+      "tools"
+      "agentic"
+    ];
+  }
+  {
+    name = "rtx5090:Qwen4-35B-A3B-UD-Q5_K_XL-plain";
+    contextWindow = 131072;
+    maxOutputTokens = 32768;
+    capabilities = [
+      "thinking"
+      "tools"
+      "agentic"
+    ];
+  }
+  {
+    name = "rtx5090:Qwen4-35B-A3B-UD-Q5_K_XL-plain-instruct-general";
+    contextWindow = 131072;
+    maxOutputTokens = 32768;
+    capabilities = [
+      "thinking"
+      "tools"
+      "agentic"
+    ];
+  }
+  {
+    name = "rtx5090:Qwen4-35B-A3B-UD-Q5_K_XL-q4_0";
+    contextWindow = 524288;
+    maxOutputTokens = 65536;
+    capabilities = [
+      "thinking"
+      "tools"
+      "agentic"
+    ];
+  }
+  {
+    name = "rtx5090:Qwen4-35B-A3B-UD-Q5_K_XL-q8_0";
+    contextWindow = 262144;
+    maxOutputTokens = 65536;
     capabilities = [
       "thinking"
       "tools"
@@ -1509,13 +1629,19 @@
     maxOutputTokens = 1000000;
   }
   {
-    name = "trustedtokens/deepseek-ai/DeepSeek-V4.1-Flash-1017";
+    name = "trustedtokens/Qwen/Qwen4-35B-A3B-FP8";
     contextWindow = 1048576;
     maxOutputTokens = 1048576;
   }
   {
-    name = "trustedtokens/google/diffusiongemma-26B-A4B-it";
-    contextWindow = 262144;
+    name = "trustedtokens/auto";
+    contextWindow = 1000000;
+    maxOutputTokens = 1000000;
+  }
+  {
+    name = "trustedtokens/deepseek-ai/DeepSeek-V4.1-Flash-1017";
+    contextWindow = 1048576;
+    maxOutputTokens = 1048576;
   }
   {
     name = "trustedtokens/google/gemma-4-26B-A4B-it";
@@ -1533,16 +1659,59 @@
     maxOutputTokens = 131072;
   }
   {
-    name = "trustedtokens/tng-internal/Alibaba-NLP/gte-Qwen2-7B-instruct";
+    name = "trustedtokens/tencent/Hy4-flash-FP8";
+    contextWindow = 1048576;
+    maxOutputTokens = 1048576;
+  }
+  {
+    name = "trustedtokens/thinkingmachines/Inkling-2-Mini";
+    contextWindow = 1048576;
+    maxOutputTokens = 1048576;
+  }
+  {
+    name = "trustedtokens/tng-decision/perplexity-ai/pplx-decider-flash-v1.2";
+    contextWindow = 262144;
+    maxOutputTokens = 262144;
+  }
+  {
+    name = "trustedtokens/tng-embedding/Alibaba-NLP/gte-Qwen2-7B-instruct";
     contextWindow = 32768;
+    maxOutputTokens = 32768;
   }
   {
-    name = "trustedtokens/tng-internal/BAAI/bge-large-en-v1.5";
+    name = "trustedtokens/tng-embedding/BAAI/bge-large-en-v1.5";
     contextWindow = 512;
+    maxOutputTokens = 512;
   }
   {
-    name = "trustedtokens/tng-internal/Qwen/Qwen3-Embedding-8B";
+    name = "trustedtokens/tng-embedding/Qwen/Qwen3-Embedding-8B";
     contextWindow = 40960;
+    maxOutputTokens = 40960;
+  }
+  {
+    name = "trustedtokens/tng-embedding/intfloat/e5-large-v2";
+    contextWindow = 512;
+    maxOutputTokens = 512;
+  }
+  {
+    name = "trustedtokens/tng-embedding/intfloat/multilingual-e5-large";
+    contextWindow = 512;
+    maxOutputTokens = 512;
+  }
+  {
+    name = "trustedtokens/tng-embedding/llmrails/ember-v1";
+    contextWindow = 512;
+    maxOutputTokens = 512;
+  }
+  {
+    name = "trustedtokens/tng-embedding/thenlper/gte-large";
+    contextWindow = 512;
+    maxOutputTokens = 512;
+  }
+  {
+    name = "trustedtokens/tng-internal/Amazon-FMR/Ergo";
+    contextWindow = 1048576;
+    maxOutputTokens = 1048576;
   }
   {
     name = "trustedtokens/tng-internal/Qwen/Qwen3Guard-Gen-8B";
@@ -1550,38 +1719,14 @@
     maxOutputTokens = 32768;
   }
   {
-    name = "trustedtokens/tng-internal/auto";
-    contextWindow = 1000000;
-  }
-  {
-    name = "trustedtokens/tng-internal/intfloat/e5-large-v2";
-    contextWindow = 512;
-  }
-  {
-    name = "trustedtokens/tng-internal/intfloat/multilingual-e5-large";
-    contextWindow = 512;
-  }
-  {
-    name = "trustedtokens/tng-internal/llmrails/ember-v1";
-    contextWindow = 512;
-  }
-  {
     name = "trustedtokens/tng-internal/mistralai/Mistral-Small-3.2-24B-Instruct-2506";
     contextWindow = 30001;
     maxOutputTokens = 30001;
   }
   {
-    name = "trustedtokens/tng-internal/thenlper/gte-large";
-    contextWindow = 512;
-  }
-  {
     name = "trustedtokens/tng-internal/tngtech/olmocr-7B-faithful";
     contextWindow = 8192;
     maxOutputTokens = 8192;
-  }
-  {
-    name = "trustedtokens/tng-internal/zai-org/GLM-5.2-long-context";
-    contextWindow = 1048576;
   }
   {
     name = "trustedtokens/tng-internal/zai-org/GLM-5.3-long-context";
@@ -1592,10 +1737,6 @@
     name = "trustedtokens/tngtech/DeepSeek-TNG-R1T2-Chimera";
     contextWindow = 65536;
     maxOutputTokens = 65536;
-  }
-  {
-    name = "trustedtokens/zai-org/GLM-5.2";
-    contextWindow = 230000;
   }
   {
     name = "trustedtokens/zai-org/GLM-5.3";
