@@ -45,6 +45,15 @@ let
   # backends). No serverPackage — the entries are ordinary models on
   # every backend, rtx INI router included.
   inkling = import ./Inkling-2-Mini.nix { inherit lib modelsPullDir; };
+  # Pure meta_variants -> variants expansion helper (same import as
+  # the llama-cpp module's lib/variants.nix): the alias gathering in
+  # `fromRtxModels` below reads `m.variants` DIRECTLY (before any
+  # `unpackModels` pass), so a model declaring `meta_variants` would
+  # contribute its variant aliases only if expanded first.
+  variantsLib =
+    import ../../../modules/myconfig.ai.llmops/myconfig.ai.llmops.llama-cpp/lib/variants.nix
+      { inherit lib; };
+  expandModelVariants = m: variantsLib.withExpandedMetaVariants m;
   # Helper to set the llama-swap group on a list of models.
   withGroup = group: map (m: m // { inherit group; });
 
@@ -103,12 +112,17 @@ let
     let
       # Gather all names and aliases from AMD models, including aliases
       # declared inside variants (which are invisible at the top level
-      # but end up as aliases once variants are unpacked).
+      # but end up as aliases once variants are unpacked) and inside
+      # `meta_variants` cells (expanded via `withExpandedMetaVariants`
+      # so the same cells' aliases are visible here too).
       allAliasesAndNamesFromAmdModels = lib.concatMap (
         m:
-        [ m.name ]
-        ++ (m.aliases or [ ])
-        ++ lib.concatMap (v: v.aliases or [ ]) (lib.attrValues (m.variants or { }))
+        let
+          m' = expandModelVariants m;
+        in
+        [ m'.name ]
+        ++ (m'.aliases or [ ])
+        ++ lib.concatMap (v: v.aliases or [ ]) (lib.attrValues (m'.variants or { }))
       ) amdModels;
     in
     map

@@ -33,6 +33,85 @@ let
     "agentic"
   ];
 
+  # Option set shared between plain `variants` entries and
+  # `meta_variants` cells (see there): every field means the same in
+  # both positions.
+  variantOptions = {
+    aliases = mkOption {
+      type = types.listOf types.str;
+      default = [ ];
+      description = "Aliases for this model in llama-swap";
+    };
+    capabilities = mkOption {
+      type = types.listOf capabilityEnum;
+      default = [ ];
+      description = ''
+        Capabilities specific to this variant. Merged
+        with the parent model's `capabilities` (parent
+        first, deduped). See the parent model's
+        `capabilities` option for the semantics.
+      '';
+    };
+    reasoning = mkOption {
+      type = types.nullOr (types.either (types.enum [ false ]) reasoning.type);
+      default = null;
+      description = ''
+        Override the parent model's `reasoning` for this
+        variant: null inherits it, `false` drops it (e.g. a
+        variant that pins `enable_thinking=false`, where no
+        effort level does anything), an attrset replaces it.
+      '';
+    };
+    tags = mkOption {
+      type = types.listOf types.str;
+      default = [ ];
+      description = ''
+        Additional user-provided tags for this variant.
+        Appended to the parent model's `tags` to form the
+        full user-tag set propagated to this variant entry
+        and its aliases. See the parent model's `tags`
+        option for the merge semantics.
+      '';
+    };
+    ctxSize = mkOption {
+      type = types.nullOr types.int;
+      default = null;
+      description = "Context size (--ctx-size) for llama-server; null to use the model default";
+    };
+    params = mkOption {
+      type = types.listOf types.str;
+      default = [ ];
+      description = "Additional llama-server parameters appended to the parent model params";
+    };
+    mmproj = mkOption {
+      type = types.nullOr types.str;
+      default = null;
+      description = "Path to mmproj file; when set, a :mmproj variant is auto-generated";
+    };
+    cacheType = mkOption {
+      type = types.nullOr (
+        types.enum [
+          "f16"
+          "q8_0"
+          "q5_1"
+          "q4_0"
+        ]
+      );
+      default = null;
+      description = "KV cache quantisation type; null to use the model default";
+    };
+    parallel = mkOption {
+      type = types.nullOr types.int;
+      default = null;
+      description = "Number of llama-server slots (--parallel); null to inherit from the parent model";
+    };
+    kvUnified = mkOption {
+      type = types.nullOr types.bool;
+      default = null;
+      description = "Share one KV buffer across slots (--kv-unified); null to inherit from the parent model";
+    };
+  };
+
   modelSubmodule = types.submodule {
     options = {
       name = mkOption {
@@ -371,87 +450,55 @@ let
         '';
       };
       variants = mkOption {
-        type = types.attrsOf (
-          types.submodule {
-            options = {
-              aliases = mkOption {
-                type = types.listOf types.str;
-                default = [ ];
-                description = "Aliases for this model in llama-swap";
-              };
-              capabilities = mkOption {
-                type = types.listOf capabilityEnum;
-                default = [ ];
-                description = ''
-                  Capabilities specific to this variant. Merged
-                  with the parent model's `capabilities` (parent
-                  first, deduped). See the parent model's
-                  `capabilities` option for the semantics.
-                '';
-              };
-              reasoning = mkOption {
-                type = types.nullOr (types.either (types.enum [ false ]) reasoning.type);
-                default = null;
-                description = ''
-                  Override the parent model's `reasoning` for this
-                  variant: null inherits it, `false` drops it (e.g. a
-                  variant that pins `enable_thinking=false`, where no
-                  effort level does anything), an attrset replaces it.
-                '';
-              };
-              tags = mkOption {
-                type = types.listOf types.str;
-                default = [ ];
-                description = ''
-                  Additional user-provided tags for this variant.
-                  Appended to the parent model's `tags` to form the
-                  full user-tag set propagated to this variant entry
-                  and its aliases. See the parent model's `tags`
-                  option for the merge semantics.
-                '';
-              };
-              ctxSize = mkOption {
-                type = types.nullOr types.int;
-                default = null;
-                description = "Context size (--ctx-size) for llama-server; null to use the model default";
-              };
-              params = mkOption {
-                type = types.listOf types.str;
-                default = [ ];
-                description = "Additional llama-server parameters appended to the parent model params";
-              };
-              mmproj = mkOption {
-                type = types.nullOr types.str;
-                default = null;
-                description = "Path to mmproj file; when set, a :mmproj variant is auto-generated";
-              };
-              cacheType = mkOption {
-                type = types.nullOr (
-                  types.enum [
-                    "f16"
-                    "q8_0"
-                    "q5_1"
-                    "q4_0"
-                  ]
-                );
-                default = null;
-                description = "KV cache quantisation type; null to use the model default";
-              };
-              parallel = mkOption {
-                type = types.nullOr types.int;
-                default = null;
-                description = "Number of llama-server slots (--parallel); null to inherit from the parent model";
-              };
-              kvUnified = mkOption {
-                type = types.nullOr types.bool;
-                default = null;
-                description = "Share one KV buffer across slots (--kv-unified); null to inherit from the parent model";
-              };
-            };
-          }
-        );
+        type = types.attrsOf (types.submodule { options = variantOptions; });
         default = { };
         description = "Named variants of this model. Each variant generates a <model.name>-<variant_name> entry with its params merged on top of the parent params";
+      };
+      meta_variants = mkOption {
+        type = types.listOf (
+          types.listOf (
+            types.submodule {
+              options = {
+                name = mkOption {
+                  type = types.str;
+                  description = ''
+                    Suffix token this option contributes to the names of
+                    the variants generated from its dimension.
+                  '';
+                };
+              }
+              // variantOptions;
+            }
+          )
+        );
+        default = [ ];
+        description = ''
+          Orthogonal variant dimensions, expanded into plain `variants`
+          before any consumer sees the model (lib/variants.nix,
+          `expandMetaVariants`). Each inner list enumerates the
+          alternative options of ONE dimension; every inner list is
+          combined with every other, and each dimension carries an
+          implicit "skip" option (the base model keeps that dimension's
+          behaviour). The all-skip combination is the base model itself
+          and is not emitted.
+
+          Example:
+
+            meta_variants = [
+              [ { name = "a"; ... } { name = "b"; ... } { name = "c"; ... } ]
+              [ { name = "d"; ... } ]
+            ];
+
+          generates the variants `a-d`, `b-d`, `c-d`, `a`, `b`, `c`, `d`
+          (fuller combinations first). A generated variant's fields are
+          the merge of the chosen cells: `params`, `aliases`,
+          `capabilities` and `tags` concatenate in dimension order;
+          the nullable fields (`ctxSize`, `cacheType`, `parallel`,
+          `kvUnified`, `mmproj`, `reasoning`) take the last non-null
+          value, so later dimensions override earlier ones. A generated
+          name colliding with an explicit `variants` entry (or with
+          another generated name) is an evaluation error.
+        '';
       };
     };
   };

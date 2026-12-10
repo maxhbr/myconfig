@@ -4,6 +4,13 @@
 # Model "variant" expansion: a single declarative model entry with
 # `variants = { foo = { ... }; }` is expanded into multiple flat model
 # entries (`<name>` plus `<name>-<variantName>`).
+#
+# `meta_variants = [ [ cell... ] [ cell... ] ]` declares orthogonal
+# DIMENSIONS of variants: the alternatives within one inner list are
+# mutually exclusive, every inner list is combined with every other,
+# and each dimension carries an implicit "skip" option. `expandMetaVariants`
+# lowers such a declaration into plain `variants` before any consumer
+# sees the model, so consumers only ever deal with the flat form.
 { lib }:
 let
   # Each unpacked model entry carries three computed fields that
@@ -111,11 +118,167 @@ let
       in
       applyVariant variantName variant model
     ) (builtins.attrNames model.variants);
+
+  # --- meta_variants -------------------------------------------------------
+
+  # The per-cell fields that CONCATENATE when cells combine (dimension
+  # order, first dimension first), versus the nullable fields where the
+  # LAST non-null value wins (later dimensions override earlier
+  # ones). `name` is the suffix token, never a merged field.
+  concatCellFields = [
+    "params"
+    "aliases"
+    "capabilities"
+    "tags"
+  ];
+  lastNonNullCellFields = [
+    "ctxSize"
+    "cacheType"
+    "parallel"
+    "kvUnified"
+    "mmproj"
+    "reasoning"
+  ];
+
+  # Merge the chosen cells of ONE combination into a plain variant
+  # value. `cells` is the list of non-skipped cells in dimension
+  # order.
+  mergeCells =
+    cells:
+    let
+      concatField = f: lib.concatLists (map (c: c.${f} or [ ]) cells);
+      lastNonNull =
+        f:
+        let
+          nonNull = lib.filter (v: v != null) (map (c: c.${f} or null) cells);
+        in
+        if nonNull == [ ] then null else lib.last nonNull;
+    in
+    builtins.foldl' (acc: f: acc // { ${f} = concatField f; }) { } concatCellFields
+    // builtins.foldl' (acc: f: acc // { ${f} = lastNonNull f; }) { } lastNonNullCellFields;
+
+  # The plain `variants` attrset a `meta_variants` declaration lowers
+  # to.
+  #
+  # Combination order: by DESCENDING number of chosen dimensions
+  # (fullest combinations first), and within equal length in
+  # dimension-major, alternative-minor declaration order. The
+  # all-skip combination is the base model itself and is not
+  # emitted.
+  #
+  # For [[a, b, c], [d]] this generates, in order:
+  #   a-d, b-d, c-d, a, b, c, d
+  expandMetaVariants =
+    metaVariants:
+    let
+      dims = metaVariants;
+      nDims = builtins.length dims;
+
+      # Enumerate all choice patterns: one list per combination, each
+      # entry either null ("skip this dimension") or the chosen cell.
+      # Built by forward recursion over the dimensions, so patterns
+      # come out in dimension-major, alternative-minor order.
+      patterns =
+        let
+          step =
+            acc: dimIdx:
+            let
+              cells = builtins.elemAt dims dimIdx;
+              options = [ null ] ++ cells;
+            in
+            lib.concatMap (prefix: map (cell: prefix ++ [ cell ]) options) acc;
+        in
+        builtins.foldl' step [ [ ] ] (lib.genList (i: i) nDims);
+
+      # Keep every pattern except all-skip; drop the nulls.
+      chosen = builtins.filter (p: p != [ ]) (map (p: lib.filter (c: c != null) p) patterns);
+
+      # Sort by descending length, stable within equal length.
+      # builtins.sort is not stable, so decorate with the generation
+      # sequence number first.
+      decorated = lib.imap1 (seq: value: { inherit seq value; }) chosen;
+      sorted = builtins.sort (
+        a: b:
+        if builtins.length a.value != builtins.length b.value then
+          builtins.length a.value > builtins.length b.value
+        else
+          a.seq < b.seq
+      ) decorated;
+
+      fromPattern =
+        p:
+        let
+          cells = p.value;
+        in
+        {
+          name = lib.concatStringsSep "-" (map (c: c.name) cells);
+          value = mergeCells cells;
+        };
+
+      expanded = map fromPattern sorted;
+
+      # Duplicate detection: attrset construction below silently keeps
+      # the LAST entry for a duplicate name, so check explicitly.
+      names = map (e: e.name) expanded;
+      duplicateName =
+        let
+          go =
+            {
+              seen ? [ ],
+              dup ? null,
+            }:
+            n:
+            if dup != null then
+              { inherit seen dup; }
+            else if lib.elem n seen then
+              {
+                inherit seen;
+                dup = n;
+              }
+            else
+              {
+                seen = seen ++ [ n ];
+                inherit dup;
+              };
+        in
+        (lib.foldl' go { } names).dup;
+    in
+    if metaVariants == [ ] then
+      { }
+    else if duplicateName != null then
+      builtins.throw "meta_variants: generated variant name '${duplicateName}' appears more than once — make the cells' name tokens unique across combinations"
+    else
+      builtins.foldl' (acc: e: acc // { ${e.name} = e.value; }) { } expanded;
+
+  # Expand `meta_variants` on a model into its `variants` attrset,
+  # BEFORE the model is consumed by `unpackModels` or by any direct
+  # `model.variants` reader (e.g. the alias gatherer in the host
+  # default.nix). Generated entries collide-check against the model's
+  # explicit `variants` keys.
+  withExpandedMetaVariants =
+    model:
+    if (model.meta_variants or [ ]) == [ ] then
+      model
+    else
+      let
+        generated = expandMetaVariants model.meta_variants;
+        explicit = model.variants or { };
+        collisions = lib.filter (n: builtins.hasAttr n explicit) (builtins.attrNames generated);
+      in
+      if collisions != [ ] then
+        builtins.throw "model '${model.name}': meta_variants generated variant(s) '${lib.concatStringsSep ", " collisions}' colliding with explicit variants of the same name"
+      else
+        (builtins.removeAttrs model [ "meta_variants" ])
+        // {
+          variants = explicit // generated;
+        };
 in
 {
   inherit applyVariant unpackContainedVariants;
+  inherit expandMetaVariants withExpandedMetaVariants;
 
   # Convenience: expand a list of model definitions into the flat list of
   # post-variant model entries used everywhere else in the module.
-  unpackModels = models: lib.concatMap unpackContainedVariants models;
+  unpackModels =
+    models: lib.concatMap (m: unpackContainedVariants (withExpandedMetaVariants m)) models;
 }

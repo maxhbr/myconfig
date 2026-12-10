@@ -87,28 +87,6 @@ let
     };
   };
 
-  # Long-context KV-quant variants: ctx scaled inversely to the KV
-  # bytes so the VRAM footprint of the f16 131k baseline holds. Only
-  # the KV-quant overrides — no sampling variants ride along, because
-  # the UD-Q5_K_XL bare name now BAKES the thinking sampling into its
-  # base `params` (a sampling variant would append duplicate
-  # `--temp`/`--top-p` flags: harmless on the CLI wrappers, which keep
-  # the last value, but silently shadowed by the INI router, which
-  # keeps the FIRST occurrence — see translateParamsToIni). The
-  # UD-IQ4_XS entry below keeps the full set (it does not bake
-  # sampling).
-  long_ctx_kv_variants = {
-    q8_0 = {
-      ctxSize = 262144;
-      cacheType = "q8_0";
-    };
-    q4_0 = {
-      ctxSize = 524288;
-      cacheType = "q4_0";
-    };
-  };
-  long_ctx_variants = recommended_variants_Qwen4_35B_A3B // long_ctx_kv_variants;
-
   # The MTP head is a STANDALONE draft file in the repo's MTP/ subfolder
   # (base weights NOT included; the head carries only the 1-layer MTP
   # block, 2 GB at Q8_0). Same `-md` + `--spec-type draft-mtp` shape as
@@ -168,67 +146,142 @@ let
     ttl = 3600;
   };
 
-  # RTX serving of the UD-Q5_K_XL quant, shared by the two entries
-  # below. The BARE name carries the model-card thinking sampling
-  # (`thinking-general`, temp 1.0 / top_p 0.95 / top_k 20):
-  # previously the bare name served llama-server's stock sampling
-  # because `variants` params only reach the suffixed
-  # `<name>-thinking-general` deployment. `...-plain` keeps that
-  # stock-sampling deployment reachable.
-  mk_rtx_q5_k_xl =
+  # The three explicit sampling profiles of the rtx matrix below.
+  # Each is its own top-level entry — the previously-bare names are
+  # gone, every entry is explicit about its sampling. The sampling
+  # flags are BAKED into the base `params`: they cannot be variants
+  # of a shared base, because variant params are APPENDED to the
+  # parent's and the INI router keeps the FIRST duplicate flag
+  # (lib/router.nix translateParamsToIni), so a sampling variant on a
+  # base that already pins temp/top-p would silently keep the base's
+  # values on the rtx5090 router.
+  sampling_profiles = {
+    # model-card thinking-mode sampling
+    thinking-general = recommended_variants_Qwen4_35B_A3B.thinking-general;
+    # NO sampler flags: llama-server stock sampling (temp 0.8 /
+    # top_p 0.95 / top_k 40 / min_p 0.05) — what the 62.2% pass_rate_2
+    # aider polyglot run (local-llm-benchmarks, 2026-12-08) used.
+    plain = {
+      params = [ ];
+    };
+    # model-card non-thinking-mode sampling
+    instruct-general = recommended_variants_Qwen4_35B_A3B.instruct-general;
+  };
+  sampling_names = [
+    "thinking-general"
+    "plain"
+    "instruct-general"
+  ];
+
+  # One cell of the rtx matrix (quant x sampling x MTP), shared by
+  # the UD-IQ4_XS and UD-Q5_K_XL quants below. The q8_0/q4_0 KV
+  # variants ride on top via `meta_variants` (lib/variants.nix): a
+  # single dimension, so it lowers to exactly one `<name>-q8_0` /
+  # `<name>-q4_0` variant pair per entry — same shape as a plain
+  # `variants` declaration, but declared dimensionally so a future
+  # second dimension composes instead of being hand-enumerated.
+  mk_rtx_model =
+    quant: shards:
     {
-      name,
-      params ? [ ],
-      variants ? { },
+      sampling,
+      mtp ? false,
     }:
     {
-      inherit
-        name
-        params
-        variants
-        ;
+      name = "Qwen4-35B-A3B-${quant}-${sampling}" + (if mtp then "-MTP" else "");
       reasoning = reasoning_Qwen4;
       capabilities = [
         "thinking"
         "tools"
         "agentic"
       ];
-      path = "/models/unsloth-Qwen4-35B-A3B-GGUF/UD-Q5_K_XL/Qwen4-35B-A3B-UD-Q5_K_XL-00001-of-00002.gguf";
+      path = "/models/unsloth-Qwen4-35B-A3B-GGUF/${quant}/Qwen4-35B-A3B-${quant}-00001-of-0000${toString shards}.gguf";
       pull-models = {
         target_directory = modelsPullDir;
         hf_spec = [
-          "unsloth/Qwen4-35B-A3B-GGUF/UD-Q5_K_XL" # both LLM shards
-        ];
+          "unsloth/Qwen4-35B-A3B-GGUF/${quant}" # all LLM shards
+        ]
+        ++ (
+          if mtp then
+            [
+              "unsloth/Qwen4-35B-A3B-GGUF/MTP/mtp-Qwen4-35B-A3B-Q8_0.gguf"
+            ]
+          else
+            [ ]
+        );
       };
       ctxSize = 131072;
+      # typed `parallel = 1` is metadata-only (the router only emits
+      # the INI `parallel` key above 1) — the explicit pin rides in
+      # `cudaParams` for the non-MTP cells and in `params` (via
+      # sequential_params) for the MTP cells, same reasoning as
+      # `sequential_params` above.
       parallel = 1;
-      # Typed (not a `cudaParams` pin) so variants can override it —
-      # `cudaParams` merges last and would win.
+      # Typed (not a `cudaParams` pin) so the q8_0/q4_0 variants can
+      # override it — `cudaParams` merges last and would win.
       cacheType = "f16";
-      cudaParams = rtx_mmap_params ++ [
-        "--parallel"
-        "1"
-        "--batch-size"
-        "512"
-        "--ubatch-size"
-        "512"
+      params =
+        sampling_profiles.${sampling}.params
+        ++ (
+          if mtp then
+            sequential_params
+            ++ [
+              "--spec-type"
+              "draft-mtp"
+              "--spec-draft-model"
+              "/models/unsloth-Qwen4-35B-A3B-GGUF/MTP/mtp-Qwen4-35B-A3B-Q8_0.gguf"
+              "--spec-draft-n-max"
+              "2"
+            ]
+          else
+            [ ]
+        );
+      cudaParams =
+        rtx_mmap_params
+        ++ [
+          "--batch-size"
+          "512"
+          "--ubatch-size"
+          "512"
+        ]
+        ++ (
+          if mtp then
+            [ ]
+          else
+            [
+              "--parallel"
+              "1"
+            ]
+        );
+      variants = { };
+      meta_variants = [
+        [
+          {
+            name = "q8_0";
+            ctxSize = 262144;
+            cacheType = "q8_0";
+          }
+          {
+            name = "q4_0";
+            ctxSize = 524288;
+            cacheType = "q4_0";
+          }
+        ]
       ];
-      ttl = 900;
+      ttl = if mtp then 3600 else 900;
     };
 
-  # Sampling variants for the PLAIN entry only (see the plain entry's
-  # comment below for why they cannot live on the thinking base).
-  plain_variants = {
-    instruct-general = recommended_variants_Qwen4_35B_A3B.instruct-general // {
-      # Keep the old suffixed name reachable. An alias (not an empty
-      # variant): the params differ from the plain base, so they must
-      # be appended (see applyVariant) — and unlike a top-level alias,
-      # a VARIANT alias is dropped by fromRtxModels for the gfx1151
-      # twin ("variants are dropped for now"), so it cannot collide
-      # with anything on the other provider.
-      aliases = [ "Qwen4-35B-A3B-UD-Q5_K_XL-instruct-general" ];
-    };
-  };
+  # The full explicit rtx matrix per quant: 3 samplings x 2 (plain /
+  # MTP) x 3 KV (f16 base + q8_0/q4_0 variants) = 18 entries.
+  rtx_matrix =
+    quant: shards:
+    map (sampling: mk_rtx_model quant shards { inherit sampling; }) sampling_names
+    ++ map (
+      sampling:
+      mk_rtx_model quant shards {
+        inherit sampling;
+        mtp = true;
+      }
+    ) sampling_names;
 in
 {
   # gfx1151 (llama-swap container, Vulkan0/ROCm0): Q8_0 (~60 GB) fits
@@ -359,136 +412,12 @@ in
   # VRAM numbers above assume the table is NOT GPU-resident — the
   # previous "~32 GB on disk" framing lumped it in; on the 5090 the
   # fit only works WITH the mmap+lazy host path.
-  rtxModels = [
-    {
-      name = "Qwen4-35B-A3B-UD-IQ4_XS";
-      reasoning = reasoning_Qwen4;
-      capabilities = [
-        "thinking"
-        "tools"
-        "agentic"
-      ];
-      path = "/models/unsloth-Qwen4-35B-A3B-GGUF/UD-IQ4_XS/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf";
-      pull-models = {
-        target_directory = modelsPullDir;
-        hf_spec = [
-          "unsloth/Qwen4-35B-A3B-GGUF/UD-IQ4_XS" # both LLM shards
-        ];
-      };
-      ctxSize = 131072;
-      # typed `parallel = 1` is metadata-only (the router only emits the
-      # INI `parallel` key above 1) — llama-server would otherwise
-      # default to auto (4 slots, unified KV), splitting the 131k cache
-      # and halving single-request headroom. The explicit pin lives in
-      # `cudaParams` below, same reasoning as `sequential_params` in
-      # Qwen3.8-Flash-Next.nix. Keeping it CUDA-only preserves the
-      # gfx twins, which run the llama-server auto default today.
-      parallel = 1;
-      # Typed (not a `cudaParams` pin) so the variants below can
-      # override it — `cudaParams` merges last and would win.
-      cacheType = "f16";
-      cudaParams = rtx_mmap_params ++ [
-        "--parallel"
-        "1"
-        "--batch-size"
-        "512"
-        "--ubatch-size"
-        "512"
-      ];
-      variants = long_ctx_variants;
-      ttl = 900;
-    }
-    # Default entry: the bare name now serves the model-card
-    # thinking sampling. The empty `thinking-general` variant keeps
-    # the old suffixed name (`rtx5090:...-thinking-general` in litellm,
-    # `...-thinking-general` in the router INI) resolving to the
-    # identical deployment: applyVariant APPENDS the variant's (empty)
-    # params to the parent's, so the section is byte-identical to the
-    # base. Deliberately an empty variant and NOT a top-level alias —
-    # fromRtxModels propagates top-level `aliases` to the gfx1151 twin,
-    # which would make litellm publish the bare name twice (once per
-    # provider) and turn it into a cross-GPU routed model group.
-    (mk_rtx_q5_k_xl {
-      name = "Qwen4-35B-A3B-UD-Q5_K_XL";
-      params = recommended_variants_Qwen4_35B_A3B.thinking-general.params;
-      # Only the long-ctx KV-quant variants beside the name-keeping
-      # empty variant: they change nothing but ctxSize/cacheType and
-      # compose with the baked-in thinking sampling. The
-      # `instruct-general` sampling variant must NOT ride along — its
-      # appended `--temp`/`--top-p` would be duplicate flags against
-      # the base's: harmless on the CLI wrappers (last value wins)
-      # but silently shadowed by the INI router, which keeps the
-      # FIRST occurrence (see translateParamsToIni).
-      variants = long_ctx_kv_variants // {
-        thinking-general = { };
-      };
-    })
-    # The pre-change bare-name deployment: NO sampler flags, i.e.
-    # llama-server stock sampling (temp 0.8 / top_p 0.95 / top_k 40 /
-    # min_p 0.05) — what the 62.2% pass_rate_2 aider polyglot run
-    # (local-llm-benchmarks, 2026-12-08) used. Sampling variants must
-    # live HERE, not on the thinking base: variant params are
-    # APPENDED to the parent's and the INI router keeps the FIRST
-    # duplicate flag (lib/router.nix translateParamsToIni), so an
-    # instruct variant on the thinking base would silently keep the
-    # thinking temp/top_p on the rtx5090 router.
-    (mk_rtx_q5_k_xl {
-      name = "Qwen4-35B-A3B-UD-Q5_K_XL-plain";
-      variants = plain_variants;
-    })
-    (
-      mk_mtp_model "UD-IQ4_XS" 2
-      // {
-        ctxSize = 131072;
-        # cudaParams is replaced wholesale by `//` (mk_mtp_model sets
-        # it to []), so re-state the full CUDA-only list here. The
-        # `--parallel 1` pin already rides in mk_mtp_model's `params`
-        # (via sequential_params, reaching every deployment as before),
-        # so this only adds what's CUDA-specific: the host-Engram
-        # path, batch sizes, and the FP16 KV pins (same rationale as
-        # the base entry).
-        cudaParams = rtx_mmap_params ++ [
-          "--batch-size"
-          "512"
-          "--ubatch-size"
-          "512"
-          "--cache-type-k"
-          "f16"
-          "--cache-type-v"
-          "f16"
-          "--spec-draft-type-k"
-          "f16"
-          "--spec-draft-type-v"
-          "f16"
-        ];
-        variants = recommended_variants_Qwen4_35B_A3B;
-      }
-    )
-    (
-      mk_mtp_model "UD-Q5_K_XL" 2
-      // {
-        ctxSize = 131072;
-        # cudaParams is replaced wholesale by `//` (mk_mtp_model sets
-        # it to []) — same restatement shape as the UD-IQ4_XS MTP
-        # entry above.
-        cudaParams = rtx_mmap_params ++ [
-          "--batch-size"
-          "512"
-          "--ubatch-size"
-          "512"
-          "--cache-type-k"
-          "f16"
-          "--cache-type-v"
-          "f16"
-          "--spec-draft-type-k"
-          "f16"
-          "--spec-draft-type-v"
-          "f16"
-        ];
-        variants = recommended_variants_Qwen4_35B_A3B;
-      }
-    )
-  ];
+  #
+  # Model surface: the explicit 3 x 2 x 3 matrix per quant — no bare
+  # names. 3 samplings (-thinking-general / -plain / -instruct-general),
+  # each with an -MTP twin, each with the q8_0/q4_0 KV variants on top
+  # of the f16 base. See mk_rtx_model / rtx_matrix above.
+  rtxModels = rtx_matrix "UD-IQ4_XS" 2 ++ rtx_matrix "UD-Q5_K_XL" 2;
   # Split across BOTH GPUs via the host's llama-server_<Device> wrapper
   # (scriptOnlyModels in default.nix): "Vulkan0,Vulkan1" makes
   # lib/scripts.nix pass `--split-mode layer --tensor-split`, with
