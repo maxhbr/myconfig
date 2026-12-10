@@ -387,6 +387,30 @@ in
         variants = recommended_variants_Qwen4_35B_A3B;
       }
     )
+    (
+      mk_mtp_model "UD-Q5_K_XL" 2
+      // {
+        ctxSize = 131072;
+        # cudaParams is replaced wholesale by `//` (mk_mtp_model sets
+        # it to []) — same restatement shape as the UD-IQ4_XS MTP
+        # entry above.
+        cudaParams = rtx_mmap_params ++ [
+          "--batch-size"
+          "512"
+          "--ubatch-size"
+          "512"
+          "--cache-type-k"
+          "f16"
+          "--cache-type-v"
+          "f16"
+          "--spec-draft-type-k"
+          "f16"
+          "--spec-draft-type-v"
+          "f16"
+        ];
+        variants = recommended_variants_Qwen4_35B_A3B;
+      }
+    )
   ];
   # Split across BOTH GPUs via the host's llama-server_<Device> wrapper
   # (scriptOnlyModels in default.nix): "Vulkan0,Vulkan1" makes
