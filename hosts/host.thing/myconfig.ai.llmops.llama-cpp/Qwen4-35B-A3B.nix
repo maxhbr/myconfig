@@ -87,10 +87,17 @@ let
     };
   };
 
-  # Long-context KV-quant variants shared by the RTX 5090 UD-IQ4_XS
-  # and UD-Q5_K_XL entries: ctx scaled inversely to the KV bytes so
-  # the VRAM footprint of the f16 131k baseline holds.
-  long_ctx_variants = recommended_variants_Qwen4_35B_A3B // {
+  # Long-context KV-quant variants: ctx scaled inversely to the KV
+  # bytes so the VRAM footprint of the f16 131k baseline holds. Only
+  # the KV-quant overrides — no sampling variants ride along, because
+  # the UD-Q5_K_XL bare name now BAKES the thinking sampling into its
+  # base `params` (a sampling variant would append duplicate
+  # `--temp`/`--top-p` flags: harmless on the CLI wrappers, which keep
+  # the last value, but silently shadowed by the INI router, which
+  # keeps the FIRST occurrence — see translateParamsToIni). The
+  # UD-IQ4_XS entry below keeps the full set (it does not bake
+  # sampling).
+  long_ctx_kv_variants = {
     q8_0 = {
       ctxSize = 262144;
       cacheType = "q8_0";
@@ -100,6 +107,7 @@ let
       cacheType = "q4_0";
     };
   };
+  long_ctx_variants = recommended_variants_Qwen4_35B_A3B // long_ctx_kv_variants;
 
   # The MTP head is a STANDALONE draft file in the repo's MTP/ subfolder
   # (base weights NOT included; the head carries only the 1-layer MTP
@@ -158,6 +166,68 @@ let
       "2"
     ];
     ttl = 3600;
+  };
+
+  # RTX serving of the UD-Q5_K_XL quant, shared by the two entries
+  # below. The BARE name carries the model-card thinking sampling
+  # (`thinking-general`, temp 1.0 / top_p 0.95 / top_k 20):
+  # previously the bare name served llama-server's stock sampling
+  # because `variants` params only reach the suffixed
+  # `<name>-thinking-general` deployment. `...-plain` keeps that
+  # stock-sampling deployment reachable.
+  mk_rtx_q5_k_xl =
+    {
+      name,
+      params ? [ ],
+      variants ? { },
+    }:
+    {
+      inherit
+        name
+        params
+        variants
+        ;
+      reasoning = reasoning_Qwen4;
+      capabilities = [
+        "thinking"
+        "tools"
+        "agentic"
+      ];
+      path = "/models/unsloth-Qwen4-35B-A3B-GGUF/UD-Q5_K_XL/Qwen4-35B-A3B-UD-Q5_K_XL-00001-of-00002.gguf";
+      pull-models = {
+        target_directory = modelsPullDir;
+        hf_spec = [
+          "unsloth/Qwen4-35B-A3B-GGUF/UD-Q5_K_XL" # both LLM shards
+        ];
+      };
+      ctxSize = 131072;
+      parallel = 1;
+      # Typed (not a `cudaParams` pin) so variants can override it —
+      # `cudaParams` merges last and would win.
+      cacheType = "f16";
+      cudaParams = rtx_mmap_params ++ [
+        "--parallel"
+        "1"
+        "--batch-size"
+        "512"
+        "--ubatch-size"
+        "512"
+      ];
+      ttl = 900;
+    };
+
+  # Sampling variants for the PLAIN entry only (see the plain entry's
+  # comment below for why they cannot live on the thinking base).
+  plain_variants = {
+    instruct-general = recommended_variants_Qwen4_35B_A3B.instruct-general // {
+      # Keep the old suffixed name reachable. An alias (not an empty
+      # variant): the params differ from the plain base, so they must
+      # be appended (see applyVariant) — and unlike a top-level alias,
+      # a VARIANT alias is dropped by fromRtxModels for the gfx1151
+      # twin ("variants are dropped for now"), so it cannot collide
+      # with anything on the other provider.
+      aliases = [ "Qwen4-35B-A3B-UD-Q5_K_XL-instruct-general" ];
+    };
   };
 in
 {
@@ -328,37 +398,44 @@ in
       variants = long_ctx_variants;
       ttl = 900;
     }
-    {
+    # Default entry: the bare name now serves the model-card
+    # thinking sampling. The empty `thinking-general` variant keeps
+    # the old suffixed name (`rtx5090:...-thinking-general` in litellm,
+    # `...-thinking-general` in the router INI) resolving to the
+    # identical deployment: applyVariant APPENDS the variant's (empty)
+    # params to the parent's, so the section is byte-identical to the
+    # base. Deliberately an empty variant and NOT a top-level alias —
+    # fromRtxModels propagates top-level `aliases` to the gfx1151 twin,
+    # which would make litellm publish the bare name twice (once per
+    # provider) and turn it into a cross-GPU routed model group.
+    (mk_rtx_q5_k_xl {
       name = "Qwen4-35B-A3B-UD-Q5_K_XL";
-      reasoning = reasoning_Qwen4;
-      capabilities = [
-        "thinking"
-        "tools"
-        "agentic"
-      ];
-      path = "/models/unsloth-Qwen4-35B-A3B-GGUF/UD-Q5_K_XL/Qwen4-35B-A3B-UD-Q5_K_XL-00001-of-00002.gguf";
-      pull-models = {
-        target_directory = modelsPullDir;
-        hf_spec = [
-          "unsloth/Qwen4-35B-A3B-GGUF/UD-Q5_K_XL" # both LLM shards
-        ];
+      params = recommended_variants_Qwen4_35B_A3B.thinking-general.params;
+      # Only the long-ctx KV-quant variants beside the name-keeping
+      # empty variant: they change nothing but ctxSize/cacheType and
+      # compose with the baked-in thinking sampling. The
+      # `instruct-general` sampling variant must NOT ride along — its
+      # appended `--temp`/`--top-p` would be duplicate flags against
+      # the base's: harmless on the CLI wrappers (last value wins)
+      # but silently shadowed by the INI router, which keeps the
+      # FIRST occurrence (see translateParamsToIni).
+      variants = long_ctx_kv_variants // {
+        thinking-general = { };
       };
-      ctxSize = 131072;
-      parallel = 1;
-      # Typed (not a `cudaParams` pin) so the long_ctx_variants can
-      # override it — `cudaParams` merges last and would win.
-      cacheType = "f16";
-      cudaParams = rtx_mmap_params ++ [
-        "--parallel"
-        "1"
-        "--batch-size"
-        "512"
-        "--ubatch-size"
-        "512"
-      ];
-      variants = long_ctx_variants;
-      ttl = 900;
-    }
+    })
+    # The pre-change bare-name deployment: NO sampler flags, i.e.
+    # llama-server stock sampling (temp 0.8 / top_p 0.95 / top_k 40 /
+    # min_p 0.05) — what the 62.2% pass_rate_2 aider polyglot run
+    # (local-llm-benchmarks, 2026-12-08) used. Sampling variants must
+    # live HERE, not on the thinking base: variant params are
+    # APPENDED to the parent's and the INI router keeps the FIRST
+    # duplicate flag (lib/router.nix translateParamsToIni), so an
+    # instruct variant on the thinking base would silently keep the
+    # thinking temp/top_p on the rtx5090 router.
+    (mk_rtx_q5_k_xl {
+      name = "Qwen4-35B-A3B-UD-Q5_K_XL-plain";
+      variants = plain_variants;
+    })
     (
       mk_mtp_model "UD-IQ4_XS" 2
       // {
