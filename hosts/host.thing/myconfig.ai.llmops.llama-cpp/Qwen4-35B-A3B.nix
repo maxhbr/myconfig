@@ -147,47 +147,57 @@ let
   };
 
   # The three explicit sampling profiles of the rtx matrix below.
-  # Each is its own top-level entry — the previously-bare names are
-  # gone, every entry is explicit about its sampling. The sampling
-  # flags are BAKED into the base `params`: they cannot be variants
-  # of a shared base, because variant params are APPENDED to the
-  # parent's and the INI router keeps the FIRST duplicate flag
-  # (lib/router.nix translateParamsToIni), so a sampling variant on a
-  # base that already pins temp/top-p would silently keep the base's
-  # values on the rtx5090 router.
-  sampling_profiles = {
-    # model-card thinking-mode sampling
-    thinking-general = recommended_variants_Qwen4_35B_A3B.thinking-general;
-    # NO sampler flags: llama-server stock sampling (temp 0.8 /
-    # top_p 0.95 / top_k 40 / min_p 0.05) — what the 62.2% pass_rate_2
-    # aider polyglot run (local-llm-benchmarks, 2026-12-08) used.
-    plain = {
-      params = [ ];
-    };
-    # model-card non-thinking-mode sampling
-    instruct-general = recommended_variants_Qwen4_35B_A3B.instruct-general;
-  };
-  sampling_names = [
-    "thinking-general"
-    "plain"
-    "instruct-general"
+  # The sampling dimension of the rtx meta_variants matrix. The
+  # all-skip base carries NO sampling flags — llama-server stock
+  # sampling (temp 0.8 / top_p 0.95 / top_k 40 / min_p 0.05), what
+  # the 62.2% pass_rate_2 aider polyglot run (local-llm-benchmarks,
+  # 2026-12-08) used — so the bare name is again the plain profile.
+  # `thinking-general` and `instruct-general` are option cells whose
+  # params pin the model-card sampling. This is only sound because
+  # the base does NOT pin sampling: variant params are APPENDED to
+  # the parent's and the INI router keeps the FIRST duplicate flag
+  # (lib/router.nix translateParamsToIni), so a sampling cell on a
+  # sampling-pinned base would be silently shadowed on the rtx5090
+  # router.
+  sampling_cells = [
+    {
+      name = "thinking-general";
+      params = recommended_variants_Qwen4_35B_A3B.thinking-general.params;
+    }
+    {
+      name = "instruct-general";
+      params = recommended_variants_Qwen4_35B_A3B.instruct-general.params;
+    }
   ];
 
-  # One cell of the rtx matrix (quant x sampling x MTP), shared by
-  # the UD-IQ4_XS and UD-Q5_K_XL quants below. The q8_0/q4_0 KV
-  # variants ride on top via `meta_variants` (lib/variants.nix): a
-  # single dimension, so it lowers to exactly one `<name>-q8_0` /
-  # `<name>-q4_0` variant pair per entry — same shape as a plain
-  # `variants` declaration, but declared dimensionally so a future
-  # second dimension composes instead of being hand-enumerated.
+  # The long-context KV dimension: ctx scaled inversely to the KV
+  # bytes so the VRAM footprint of the f16 131k baseline holds.
+  kv_cells = [
+    {
+      name = "q8_0";
+      ctxSize = 262144;
+      cacheType = "q8_0";
+    }
+    {
+      name = "q4_0";
+      ctxSize = 524288;
+      cacheType = "q4_0";
+    }
+  ];
+
+  # One row of the rtx matrix (quant x MTP), shared by the UD-IQ4_XS
+  # and UD-Q5_K_XL quants below. The sampling and KV dimensions ride
+  # on top via `meta_variants` (lib/variants.nix): the all-skip
+  # combination is the bare entry (stock sampling, f16 KV), the
+  # fuller combinations generate -thinking-general, -instruct-general,
+  # -q8_0, -q4_0 and their cross products.
   mk_rtx_model =
     quant: shards:
     {
-      sampling,
       mtp ? false,
     }:
     {
-      name = "Qwen4-35B-A3B-${quant}-${sampling}" + (if mtp then "-MTP" else "");
+      name = "Qwen4-35B-A3B-${quant}" + (if mtp then "-MTP" else "");
       reasoning = reasoning_Qwen4;
       capabilities = [
         "thinking"
@@ -212,29 +222,26 @@ let
       ctxSize = 131072;
       # typed `parallel = 1` is metadata-only (the router only emits
       # the INI `parallel` key above 1) — the explicit pin rides in
-      # `cudaParams` for the non-MTP cells and in `params` (via
-      # sequential_params) for the MTP cells, same reasoning as
+      # `cudaParams` for the non-MTP rows and in `params` (via
+      # sequential_params) for the MTP rows, same reasoning as
       # `sequential_params` above.
       parallel = 1;
-      # Typed (not a `cudaParams` pin) so the q8_0/q4_0 variants can
+      # Typed (not a `cudaParams` pin) so the q8_0/q4_0 cells can
       # override it — `cudaParams` merges last and would win.
       cacheType = "f16";
       params =
-        sampling_profiles.${sampling}.params
-        ++ (
-          if mtp then
-            sequential_params
-            ++ [
-              "--spec-type"
-              "draft-mtp"
-              "--spec-draft-model"
-              "/models/unsloth-Qwen4-35B-A3B-GGUF/MTP/mtp-Qwen4-35B-A3B-Q8_0.gguf"
-              "--spec-draft-n-max"
-              "2"
-            ]
-          else
-            [ ]
-        );
+        if mtp then
+          sequential_params
+          ++ [
+            "--spec-type"
+            "draft-mtp"
+            "--spec-draft-model"
+            "/models/unsloth-Qwen4-35B-A3B-GGUF/MTP/mtp-Qwen4-35B-A3B-Q8_0.gguf"
+            "--spec-draft-n-max"
+            "2"
+          ]
+        else
+          [ ];
       cudaParams =
         rtx_mmap_params
         ++ [
@@ -254,34 +261,18 @@ let
         );
       variants = { };
       meta_variants = [
-        [
-          {
-            name = "q8_0";
-            ctxSize = 262144;
-            cacheType = "q8_0";
-          }
-          {
-            name = "q4_0";
-            ctxSize = 524288;
-            cacheType = "q4_0";
-          }
-        ]
+        sampling_cells
+        kv_cells
       ];
       ttl = if mtp then 3600 else 900;
     };
 
-  # The full explicit rtx matrix per quant: 3 samplings x 2 (plain /
-  # MTP) x 3 KV (f16 base + q8_0/q4_0 variants) = 18 entries.
-  rtx_matrix =
-    quant: shards:
-    map (sampling: mk_rtx_model quant shards { inherit sampling; }) sampling_names
-    ++ map (
-      sampling:
-      mk_rtx_model quant shards {
-        inherit sampling;
-        mtp = true;
-      }
-    ) sampling_names;
+  # The rtx rows per quant: 2 (base / MTP) x 9 deployments (all-skip
+  # base + 8 meta_variants combinations) = 18 entries per quant.
+  rtx_matrix = quant: shards: [
+    (mk_rtx_model quant shards { })
+    (mk_rtx_model quant shards { mtp = true; })
+  ];
 in
 {
   # gfx1151 (llama-swap container, Vulkan0/ROCm0): Q8_0 (~60 GB) fits
