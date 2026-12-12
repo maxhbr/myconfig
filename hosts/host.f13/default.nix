@@ -44,6 +44,7 @@ in
     ./suspend-debug.nix
     ./hardware.hantek
     ./mykeylight
+    ./mybrain.nix
     ./role.work
     ./ai.f13.nix
     ../shared.litellm.proxy.nix
