@@ -84,6 +84,15 @@ let
       # one image tag per repo so the variants cannot clobber each
       # other's image.
       ninferRepo ? "https://github.com/Neroued/ninfer.git",
+      # Container command the image is started with. The stock NInfer
+      # image has no ENTRYPOINT, so the raw `ninfer-serve` binary is
+      # the command; the NInfer-all image installs an entrypoint that
+      # dispatches on the first word (`run`, `download`, `serve`, the
+      # tool names, anything else is exec'd verbatim) and picks the
+      # GPU-architecture build itself, so it must be addressed through
+      # its `serve` keyword. In both cases the flags after the command
+      # reach the same ninfer-serve CLI.
+      containerCommand ? "ninfer-serve",
 
       # --- NInfer server tuning (defaults = published RTX 5090 profile) ---
       maxContext ? 252928,
@@ -243,7 +252,7 @@ let
               -p "$HOST_PORT:8080"
               -v "$MODEL_HOST_DIR:/models:ro"
               "$NINFER_IMAGE"
-              ninfer-serve "/models/$MODEL_FILENAME"
+              ${containerCommand} "/models/$MODEL_FILENAME"
               --host 0.0.0.0
               --port 8080
               --model-id "$MODEL_ID"

@@ -95,6 +95,7 @@ let
     ninferImage = "ninfer-all:2026-12-12.5";
     ninferGitRef = "de750a70ffbd37810e4a56bc2e63213243a2d115"; # 2026-12-12.5
     ninferRepo = "https://github.com/iamwavecut/ninfer-all.git";
+    containerCommand = "serve";
   };
 in
 {
