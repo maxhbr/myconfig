@@ -20,7 +20,9 @@
 }:
 
 let
-  common = import ./common.nix { inherit pkgs; };
+  common = import ./common.nix {
+    inherit pkgs lib;
+  };
   mkNinfer = common.mkNinferDockerized;
 
   port = 22545;
@@ -96,6 +98,16 @@ let
     ninferGitRef = "de750a70ffbd37810e4a56bc2e63213243a2d115"; # 2026-12-12.5
     ninferRepo = "https://github.com/iamwavecut/ninfer-all.git";
     containerCommand = "serve";
+    # The artifact records its hashed n-gram table by digest and refuses
+    # to start without it. Upstream's model-catalog and qwen4-35b-a3b.ini
+    # pair it with the recommended BF16 table (read from its file
+    # through the page cache; costs disk, not GPU memory). The model
+    # names the Q8_0 table, so the engine logs a benign warning.
+    ngramTableDownloadDir = "/home/mhuber/models/WaveCut-Qwen4-35B-A3B-ngram-table-NInfer-v3";
+    ngramTableHostDir = "/models/WaveCut-Qwen4-35B-A3B-ngram-table-NInfer-v3";
+    ngramTableFilename = "Qwen4-35B-A3B-ngram-table-BF16-ninfer-v3.ninfer";
+    ngramTableSha256 = "2dae82829102881527d4f8401146638d121c784cdbd622dd7661d9a6ae3d5c7b";
+    ngramTableHfRepo = "WaveCut/Qwen4-35B-A3B-ngram-table-NInfer-v3";
   };
 in
 {
@@ -128,6 +140,7 @@ in
       # Only the HC8 artifact of the repo; a whole-repo pull would also
       # fetch the plain 21.77 GiB file.
       "WaveCut/Qwen4-35B-A3B-NVFP4-Abliterated-NInfer-v3/Qwen4-35B-A3B-NVFP4-Abliterated-HC8-ninfer-v3.ninfer" # ninferQwen4_35B_A3B_NVFP4_Abliterated_HC8
+      "WaveCut/Qwen4-35B-A3B-ngram-table-NInfer-v3/Qwen4-35B-A3B-ngram-table-BF16-ninfer-v3.ninfer" # ninferQwen4_35B_A3B_NVFP4_Abliterated_HC8 (n-gram table)
     ];
 
     home-manager.sharedModules = [
