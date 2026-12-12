@@ -7,8 +7,10 @@
 # `vllmQwen38_27B_NVFP4` variant, but using NInfer
 # (https://github.com/Neroued/ninfer) instead of vLLM. Serves
 # Qwen3.8-27B NVFP4 (https://huggingface.co/neroued/Qwen3.8-27B-nvfp4-NInfer)
+# and the Qwen4-35B-A3B NVFP4 Abliterated HC8 v3 artifact
+# (https://huggingface.co/WaveCut/Qwen4-35B-A3B-NVFP4-Abliterated-NInfer-v3)
 # on the same host port (22545) as the CUDA vLLM variants, so llama-swap
-# can swap the engine in and out on the same GPU.
+# can swap the engines in and out on the same GPU.
 
 {
   config,
@@ -64,6 +66,36 @@ let
       aliases = [ "ninfer" ];
     };
   };
+
+  # --- Qwen4-35B-A3B NVFP4 Abliterated HC8 (NInfer-all v3 artifact) ---
+  # Requires the NInfer-all fork (stock NInfer refuses v3 artifacts of
+  # this family); its image is built under its own tag so the 27B
+  # variant's `ninfer:local` is left untouched. The HC8 file keeps the
+  # hyper-connection matrices as ggml Q8_0 rows (21.46 GiB vs 21.77 GiB):
+  # ~6% faster decode without drafts for 0.15% more perplexity, and the
+  # file the upstream launcher profiles benchmark (517 tok/s with
+  # automatic MTP on an RTX 5090).
+  ninferQwen4_35B_A3B_NVFP4_Abliterated_HC8 = mkNinfer {
+    modelDownloadDir = "/home/mhuber/models/WaveCut-Qwen4-35B-A3B-NVFP4-Abliterated-NInfer-v3";
+    modelHostDir = "/models/WaveCut-Qwen4-35B-A3B-NVFP4-Abliterated-NInfer-v3";
+    modelFilename = "Qwen4-35B-A3B-NVFP4-Abliterated-HC8-ninfer-v3.ninfer";
+    # SHA256SUMS of the repo; pins the 2026-12-07 MTP block update.
+    modelSha256 = "ad0dd507f236ab3d0c9e1b0f53beb2bf27e2969e167325be9deb55bdde7fe681";
+    modelHfRepo = "WaveCut/Qwen4-35B-A3B-NVFP4-Abliterated-NInfer-v3";
+    # Artifact-unique id; must differ from the 27B's "localhost:22545"
+    # because the engine accepts exactly one model and llama-swap fails
+    # on duplicate aliases (the factory claims "ninfer:<modelId>").
+    modelId = "Qwen4-35B-A3B-NVFP4-Abliterated-HC8";
+    servedModelName = "Qwen4-35B-A3B-NVFP4-Abliterated-HC8";
+    containerName = "ninfer-dockerized-Qwen4-35B-A3B-NVFP4-Abliterated-HC8";
+    inherit port;
+    # The 35B-A3B stores about a third of the 27B's KV per token, so the
+    # full 262,144-token context fits the RTX 5090.
+    maxContext = 262144;
+    ninferImage = "ninfer-all:2026-12-12.5";
+    ninferGitRef = "de750a70ffbd37810e4a56bc2e63213243a2d115"; # 2026-12-12.5
+    ninferRepo = "https://github.com/iamwavecut/ninfer-all.git";
+  };
 in
 {
   imports = [
@@ -81,15 +113,20 @@ in
   config = {
     environment.systemPackages = [
       ninferQwen38_27B_NVFP4.ninferPkg
+      ninferQwen4_35B_A3B_NVFP4_Abliterated_HC8.ninferPkg
     ];
 
-    services.llama-swap.settings.models = ninferQwen38_27B_NVFP4.modelConfig;
+    services.llama-swap.settings.models =
+      ninferQwen38_27B_NVFP4.modelConfig // ninferQwen4_35B_A3B_NVFP4_Abliterated_HC8.modelConfig;
 
     # Declared next to the variant above (rather than in
     # host.thing/default.nix) so this pull spec isn't silently left
     # behind (and still downloaded) if the variant is ever dropped.
     myconfig.ai.llmops.pull_models.models."/home/mhuber/models" = [
       "neroued/Qwen3.8-27B-nvfp4-NInfer" # ninferQwen38_27B_NVFP4
+      # Only the HC8 artifact of the repo; a whole-repo pull would also
+      # fetch the plain 21.77 GiB file.
+      "WaveCut/Qwen4-35B-A3B-NVFP4-Abliterated-NInfer-v3/Qwen4-35B-A3B-NVFP4-Abliterated-HC8-ninfer-v3.ninfer" # ninferQwen4_35B_A3B_NVFP4_Abliterated_HC8
     ];
 
     home-manager.sharedModules = [
@@ -104,6 +141,7 @@ in
             api_base = "http://localhost:${toString port}/v1";
             models = [
               { name = modelId; }
+              { name = ninferQwen4_35B_A3B_NVFP4_Abliterated_HC8.modelId; }
             ];
           }
         ];

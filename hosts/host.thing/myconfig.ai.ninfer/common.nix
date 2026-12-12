@@ -77,7 +77,13 @@ let
       # No registry distribution exists upstream; the image is built
       # locally from the pinned git revision when missing.
       ninferImage ? "ninfer:local",
-      ninferGitRef, # pinned commit/tag of github.com/Neroued/ninfer
+      ninferGitRef, # pinned commit/tag of the engine's git repository
+      # Engine repository to clone: stock NInfer (Neroued/ninfer) or
+      # NInfer-all (iamwavecut/ninfer-all), which additionally runs the
+      # v3 artifacts of the wider model set (e.g. Qwen4-35B-A3B). Build
+      # one image tag per repo so the variants cannot clobber each
+      # other's image.
+      ninferRepo ? "https://github.com/Neroued/ninfer.git",
 
       # --- NInfer server tuning (defaults = published RTX 5090 profile) ---
       maxContext ? 252928,
@@ -145,6 +151,7 @@ let
           # Locally built NInfer image; built from pinned GitHub source on
           # first use (there is no registry distribution).
           NINFER_IMAGE="''${NINFER_IMAGE:-${ninferImage}}"
+          NINFER_REPO="''${NINFER_REPO:-${ninferRepo}}"
           NINFER_GIT_REF="''${NINFER_GIT_REF:-${ninferGitRef}}"
           BUILD_IMAGE="''${BUILD_IMAGE:-1}"
 
@@ -199,7 +206,7 @@ let
           if ! ${runtimeBin} image exists "$NINFER_IMAGE"; then
               if [ "$BUILD_IMAGE" != "1" ]; then
                   echo "Image $NINFER_IMAGE not found and BUILD_IMAGE != 1; build it from a local clone:" >&2
-                  echo "  git clone https://github.com/Neroued/ninfer.git && cd ninfer && git checkout ''${NINFER_GIT_REF}" >&2
+                  echo "  git clone $NINFER_REPO && cd ninfer && git checkout ''${NINFER_GIT_REF}" >&2
                   echo "  (podman: additionally point CONTAINERS_REGISTRIES_CONF at a file with 'unqualified-search-registries = [\"docker.io\"]')" >&2
                   echo "  ${runtimeBin} build --pull -t $NINFER_IMAGE ." >&2
                   exit 1
@@ -208,10 +215,10 @@ let
               # podman nor docker accept a git URL as build context; the
               # README builds from a local clone, so clone the pinned
               # revision into a temp dir and build from that tree.
-              echo "Building image $NINFER_IMAGE from github.com/Neroued/ninfer @ ''${NINFER_GIT_REF} (one-time; pulls the CUDA base images and compiles the engine)..." >&2
+              echo "Building image $NINFER_IMAGE from $NINFER_REPO @ ''${NINFER_GIT_REF} (one-time; pulls the CUDA base images and compiles the engine)..." >&2
               NINFER_BUILD_DIR="$(mktemp -d)"
               trap 'rm -rf "$NINFER_BUILD_DIR"' EXIT
-              git clone --quiet https://github.com/Neroued/ninfer.git "$NINFER_BUILD_DIR/ninfer"
+              git clone --quiet "$NINFER_REPO" "$NINFER_BUILD_DIR/ninfer"
               git -C "$NINFER_BUILD_DIR/ninfer" checkout --quiet "$NINFER_GIT_REF"
               # Provide Podman a default registry for the unqualified
               # `FROM` base image (host NixOS ships no registries.conf).
@@ -288,7 +295,7 @@ let
       };
     in
     {
-      inherit ninferPkg;
+      inherit ninferPkg modelId;
       modelConfig = {
         "ninfer:${servedModelName}" = {
           cmd = "${ninferPkg}/bin/${containerName}";
