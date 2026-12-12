@@ -40,10 +40,9 @@ let
   # };
   nex_n25_mini = import ./Nex-N2.5-mini.nix { inherit modelsPullDir; };
   # Inkling-2-Mini (ggml-org GGUF, inkling2_loop layout): needs a
-  # llama.cpp newer than the pinned nixpkgs v1.0.0 (see
-  # ../nixpkgs.overlays.llama-cpp.nix, which re-pins ALL
-  # backends). No serverPackage — the entries are ordinary models on
-  # every backend, rtx INI router included.
+  # llama.cpp carrying the #32694/#32704 merges, which the pinned
+  # nixpkgs provides. No serverPackage — the entries are
+  # ordinary models on every backend, rtx INI router included.
   inkling = import ./Inkling-2-Mini.nix { inherit lib modelsPullDir; };
   # Pure meta_variants -> variants expansion helper (same import as
   # the llama-cpp module's lib/variants.nix): the alias gathering in
@@ -418,12 +417,9 @@ in
         { pkgs, ... }:
         {
           imports = [
-            # The container is a separate nixpkgs eval: host-level
-            # overlays (hosts/host.thing/default.nix) and its
-            # nixpkgs.config do not reach it. Without this import the
-            # device-default wrappers pin back to stock llama-cpp 1.0.0,
-            # which cannot load qwen4exp/inkling2_loop GGUFs.
-            ../nixpkgs.overlays.llama-cpp.nix
+            # The container is a separate nixpkgs eval that host-level
+            # overlays (hosts/host.thing/default.nix) do not reach;
+            # stock llama-cpp in this eval is v1.1.1.
             ../../../modules/myconfig.ai.llmops/myconfig.ai.llmops.llama-cpp
             ../../../modules/myconfig.ai.llmops/myconfig.ai.llmops.localModels.nix
           ];

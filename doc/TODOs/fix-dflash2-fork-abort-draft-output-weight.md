@@ -93,8 +93,9 @@ attribution is wrong; the abort is an upstream scheduler bug.
 
 - [ ] **Preferred fix: carry PR #27906 locally.** Add its one-line
       patch (`skip_op_none` in `ggml_backend_sched_backend_from_buffer`)
-      to the `llama-cpp-strix-halo` override in
-      `hosts/host.thing/nixpkgs.overlays.llama-cpp.nix`
+      to the `llama-cpp-strix-halo` override — the old dedicated overlay
+      file `hosts/host.thing/nixpkgs.overlays.llama-cpp.nix` is gone;
+      add the override via a host overlay/host config instead
       (`patches = [ ./pr27906-skip-op-none.patch ];` — composes with
       nixpkgs `package.nix`, which passes `inherit (finalAttrs) src
       patches` to `fetchNpmDeps`). Then drop BOTH workaround flags
@@ -115,9 +116,9 @@ attribution is wrong; the abort is an upstream scheduler bug.
 - [ ] **Upstream tracking**: watch for a merged fix for the op-NONE
       pre-allocated-tensor abort (PR #27906 was closed unmerged;
       issues #26636 / #27833 are open). Once a merged fix is in a
-      release tag, bump the pin in
-      `hosts/host.thing/nixpkgs.overlays.llama-cpp.nix` and drop the
-      local patch instead.
+      release tag, update the pinned nixpkgs (it now provides
+      `llama-cpp` directly — the old dedicated overlay file is gone)
+      and drop the local patch instead.
 - [ ] ~~Bisect fork vs upstream~~ — **obsolete**: both abort
       identically (see Root cause). If reporting upstream, reference
       PR #27906 / issue #26636 with our `output.weight` log; a fork
@@ -125,8 +126,9 @@ attribution is wrong; the abort is an upstream scheduler bug.
 - [ ] **If nothing works on hardware**: remove or comment out the
       DFlash2 candidate from `candidateModels` so llama-swap stops
       attempting swap-ins that load 25 GB before crashing, and delete
-      `llama-cpp-strix-halo` from the overlay if nothing else uses it
-      (check `nixpkgs.overlays.llama-cpp.nix` consumers first).
+      `llama-cpp-strix-halo` from whichever overlay/host config defines
+      it if nothing else uses it (check that overlay's consumers first;
+      the old dedicated `nixpkgs.overlays.llama-cpp.nix` file is gone).
 
 ## Triage 2026-09-03
 
@@ -214,3 +216,12 @@ upstream build over the fork.
   lands in a tag the nixpkgs pin could adopt, re-evaluate whether the
   DFlash2 candidate can run on *upstream* llama.cpp (Vulkan backend,
   `--split-mode layer`) instead of re-enabling the fork.
+
+## Update 2026-12-12
+
+- Checklist items re-pointed away from
+  `hosts/host.thing/nixpkgs.overlays.llama-cpp.nix`: the file was
+  removed again (the v1.1.1 pin overlay re-added in `5432617d1f` was
+  redundant with the pinned nixpkgs). Future overrides go through a
+  host overlay/host config; version bumps go through the pinned
+  nixpkgs itself.

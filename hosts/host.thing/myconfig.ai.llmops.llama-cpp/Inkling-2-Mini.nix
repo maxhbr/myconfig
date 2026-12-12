@@ -7,9 +7,8 @@
 #   https://unsloth.ai/docs/models/inkling-2-mini
 #
 # The ggml-org files use the `inkling2_loop` layout, which mainline llama.cpp
-# reads only after #32694/#32704 (both merged after the v1.0.0 tag the pinned
-# nixpkgs builds), so the host overlay re-pins ALL llama.cpp backends to a
-# commit containing them (see ../nixpkgs.overlays.llama-cpp.nix).
+# reads only after the #32694/#32704 merges — a requirement the pinned
+# nixpkgs satisfies.
 # No `serverPackage` needed: the device-default builds read the layout, so
 # the entries participate in the routers/llama-swap like any other model
 # (rtx INI router on port 33656 included).
