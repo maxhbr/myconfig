@@ -110,6 +110,55 @@ let
     ngramTableSha256 = "2dae82829102881527d4f8401146638d121c784cdbd622dd7661d9a6ae3d5c7b";
     ngramTableHfRepo = "WaveCut/Qwen4-35B-A3B-ngram-table-NInfer-v3";
   };
+
+  # --- Inkling-2-Mini (NInfer v3 artifact, stock engine) ---
+  # https://github.com/Neroued/ninfer/blob/master/model-cards/Inkling-2-Mini-NInfer/README.md
+  # https://huggingface.co/neroued/Inkling-2-Mini-NInfer
+  # The stock engine learned Inkling2 (Inkling2ForCausalLM, looped
+  # Block-AttnRes MoE) in Nov 2026, and its Oct 2026 config unification
+  # renamed the startup flags (--context-capacity, --proposal-head,
+  # --swa-kv-dtype; see the factory's unifiedSchemaCli), so this
+  # variant pins a newer stock revision under its own image tag. Serves
+  # the upstream rtx5090-inkling2-mini.toml profile: vision on, DSpark
+  # K=7 adaptive with the full proposal head, FP8 full-attention KV +
+  # BF16 SWA KV, 4096-token prefill chunks, C=4, 131072 ctx. The
+  # artifact embeds the vision encoder, so no sidecar files are
+  # needed. Weights are 18.27 GiB resident with DSpark K=7, leaving
+  # ~10.6 GiB for the shared KV/State pool on the 32 GiB card.
+  ninferInkling2Mini = mkNinfer {
+    modelDownloadDir = "/home/mhuber/models/neroued-Inkling-2-Mini-NInfer";
+    modelHostDir = "/models/neroued-Inkling-2-Mini-NInfer";
+    modelFilename = "inkling2_mini.ninfer";
+    # SHA256SUMS of the repo (18.89 GiB v3 artifact).
+    modelSha256 = "ef6f6ae298795023cd513ef9442743dde06be2f38404283bf14af43c9ec910b6";
+    modelHfRepo = "neroued/Inkling-2-Mini-NInfer";
+    # The artifact's embedded metadata.name is unset; omitting
+    # --model-id would advertise "Inkling2ForCausalLM", so pin the
+    # upstream config's public alias instead.
+    modelId = "inkling2-mini";
+    servedModelName = "Inkling-2-Mini";
+    containerName = "ninfer-dockerized-Inkling-2-Mini";
+    inherit port;
+    # Upstream profile (rtx5090-inkling2-mini.toml / model card):
+    # FP8 full-attention KV + BF16 sliding-window KV, DSpark K=7.
+    maxContext = 131072;
+    kvCapacity = "auto";
+    kvDtype = "fp8";
+    swaKvDtype = "bf16";
+    prefillChunk = 4096;
+    maxConcurrency = 4;
+    spec = "dspark";
+    draftTokens = 7;
+    proposalHead = "full";
+    vision = true;
+    visionMemoryBudget = "1GiB";
+    # Stock NInfer @ 2026-12-07: contains the Inkling2 family and the
+    # fixes after the model card's b2514a7ae measurement revision. Own
+    # image tag so the 27B's ninfer:local is untouched.
+    ninferImage = "ninfer:2026-12-07.inkling2";
+    ninferGitRef = "dc60e8e94c3562386389b3ded024223e7000ffd1";
+    unifiedSchemaCli = true;
+  };
 in
 {
   imports = [
@@ -132,10 +181,13 @@ in
       environment.systemPackages = [
         ninferQwen38_27B_NVFP4.ninferPkg
         ninferQwen4_35B_A3B_NVFP4_Abliterated_HC8.ninferPkg
+        ninferInkling2Mini.ninferPkg
       ];
 
       services.llama-swap.settings.models =
-        ninferQwen38_27B_NVFP4.modelConfig // ninferQwen4_35B_A3B_NVFP4_Abliterated_HC8.modelConfig;
+        ninferQwen38_27B_NVFP4.modelConfig
+        // ninferQwen4_35B_A3B_NVFP4_Abliterated_HC8.modelConfig
+        // ninferInkling2Mini.modelConfig;
 
       # Declared next to the variant above (rather than in
       # host.thing/default.nix) so this pull spec isn't silently left
@@ -146,6 +198,7 @@ in
         # fetch the plain 21.77 GiB file.
         "WaveCut/Qwen4-35B-A3B-NVFP4-Abliterated-NInfer-v3/Qwen4-35B-A3B-NVFP4-Abliterated-HC8-ninfer-v3.ninfer" # ninferQwen4_35B_A3B_NVFP4_Abliterated_HC8
         "WaveCut/Qwen4-35B-A3B-ngram-table-NInfer-v3/Qwen4-35B-A3B-ngram-table-BF16-ninfer-v3.ninfer" # ninferQwen4_35B_A3B_NVFP4_Abliterated_HC8 (n-gram table)
+        "neroued/Inkling-2-Mini-NInfer/inkling2_mini.ninfer" # ninferInkling2Mini
       ];
 
       home-manager.sharedModules = [
@@ -161,6 +214,7 @@ in
               models = [
                 { name = modelId; }
                 { name = ninferQwen4_35B_A3B_NVFP4_Abliterated_HC8.modelId; }
+                { name = ninferInkling2Mini.modelId; }
               ];
             }
           ];

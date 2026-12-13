@@ -87,6 +87,7 @@ variants (Nex-N2.5-mini, Qwen3.8-27B-FP8) share 22549 on the iGPU.
 | `vllm-dockerized-Qwen3.8-27B-*` (NVFP4, MTP-NVFP4, NVFP4-RTX5090) | 22545 | RTX 5090 (CDI `nvidia.com/gpu=all`) | `docker.io/vllm/vllm-openai:v0.27.1` |
 | `ninfer-dockerized-Qwen3.8-27B-NVFP4` | 22545 | RTX 5090 (CDI) | locally built `ninfer:local` |
 | `ninfer-dockerized-Qwen4-35B-A3B-NVFP4-Abliterated-HC8` | 22545 | RTX 5090 (CDI) | locally built `ninfer-all:2026-12-12.5` (NInfer-all fork) |
+| `ninfer-dockerized-Inkling-2-Mini` | 22545 | RTX 5090 (CDI) | locally built `ninfer:2026-12-07.inkling2` (stock, unified CLI schema) |
 | `sglang-qwen38-27b-dflash2` | 22545 | RTX 5090 (`--gpus all`) | `docker.io/lmsysorg/sglang:dev-qwen38-27b-dflash2` |
 | `vllm-dockerized-Nex-N2.5-mini-ROCm`, `-Qwen3.8-27B-FP8-ROCm` | 22549 | iGPU (`/dev/kfd`, `/dev/dri`) | `docker.io/rocm/vllm:rocm7.13.0_gfx1151_...` |
 

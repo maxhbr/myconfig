@@ -113,13 +113,35 @@ let
       maxContext ? 252928,
       kvCapacity ? "auto",
       kvDtype ? "int8",
+      # Sliding-window attention KV dtype (Inkling2's hybrid SWA/global
+      # attention only; --swa-kv-dtype). null omits the flag.
+      swaKvDtype ? null,
+      # Shared context/KV pool budget for the vision encoder
+      # (--vision-memory-budget). null keeps the engine default.
+      visionMemoryBudget ? null,
+      # Prefill chunk size (--prefill-chunk). null keeps the engine
+      # default (4096 for Inkling2 anyway).
+      prefillChunk ? null,
       maxConcurrency ? 8,
       # Speculative decoding backend; "" disables it by default.
       spec ? "mtp",
       draftTokens ? 3,
+      # Pre-rename --lm-head-draft boolean toggle (NInfer-all fork);
+      # emitted only when proposalHead is "lm-head-draft".
       lmHeadDraft ? true,
+      # Proposal-head mode. "lm-head-draft" emits the pre-rename
+      # --lm-head-draft boolean (NInfer-all fork); "full"/"optimized"
+      # emit the unified-schema --proposal-head (stock NInfer since
+      # 4126ecf4); null omits both.
+      proposalHead ? "lm-head-draft",
       vision ? false,
       noCudaGraph ? false,
+      # The Oct 2026 config unification (stock NInfer 4126ecf4) renamed
+      # --kv-capacity to --context-capacity and merged the serve/CLI
+      # parsers into the field-schema catalog; the NInfer-all fork pins
+      # the pre-rename spellings. true switches the launcher to the
+      # unified-schema flag spellings.
+      unifiedSchemaCli ? false,
 
       # Extra llama-swap model settings (e.g. the bare "ninfer" alias).
       extraConfig ? { },
@@ -155,208 +177,242 @@ let
         # trailing newline; writeShellApplication appends exactly one,
         # which keeps the generated script clean under `shfmt -d -s -ci`.
         text = ''
-                    set -euo pipefail
+                      set -euo pipefail
 
-                    # First argument is the optional host port; everything else
-                    # is passed verbatim to the ninfer-serve CLI.
-                    EXTRA_ARGS=()
-                    if [ $# -gt 0 ]; then
-                        HOST_PORT="$1"
-                        shift
-                        EXTRA_ARGS=("$@")
-                    else
-                        HOST_PORT="''${HOST_PORT:-${toString port}}"
-                    fi
+                      # First argument is the optional host port; everything else
+                      # is passed verbatim to the ninfer-serve CLI.
+                      EXTRA_ARGS=()
+                      if [ $# -gt 0 ]; then
+                          HOST_PORT="$1"
+                          shift
+                          EXTRA_ARGS=("$@")
+                      else
+                          HOST_PORT="''${HOST_PORT:-${toString port}}"
+                      fi
 
-                    # Model paths: downloads go through the writable directory;
-                    # existence checks and the container bind mount use the
-                    # read-only serving directory.
-                    MODEL_DOWNLOAD_DIR="''${MODEL_DOWNLOAD_DIR:-${modelDownloadDir}}"
-                    MODEL_HOST_DIR="''${MODEL_HOST_DIR:-${modelHostDir}}"
-                    # Registered artifact inside those directories.
-                    MODEL_FILENAME="''${MODEL_FILENAME:-${modelFilename}}"
-                    # Public OpenAI-facing model id (ninfer-serve --model-id).
-                    MODEL_ID="''${MODEL_ID:-${modelId}}"
+                      # Model paths: downloads go through the writable directory;
+                      # existence checks and the container bind mount use the
+                      # read-only serving directory.
+                      MODEL_DOWNLOAD_DIR="''${MODEL_DOWNLOAD_DIR:-${modelDownloadDir}}"
+                      MODEL_HOST_DIR="''${MODEL_HOST_DIR:-${modelHostDir}}"
+                      # Registered artifact inside those directories.
+                      MODEL_FILENAME="''${MODEL_FILENAME:-${modelFilename}}"
+                      # Public OpenAI-facing model id (ninfer-serve --model-id).
+                      MODEL_ID="''${MODEL_ID:-${modelId}}"
 
-                    # Locally built NInfer image; built from pinned GitHub source on
-                    # first use (there is no registry distribution).
-                    NINFER_IMAGE="''${NINFER_IMAGE:-${ninferImage}}"
-                    NINFER_REPO="''${NINFER_REPO:-${ninferRepo}}"
-                    NINFER_GIT_REF="''${NINFER_GIT_REF:-${ninferGitRef}}"
-                    BUILD_IMAGE="''${BUILD_IMAGE:-1}"
+                      # Locally built NInfer image; built from pinned GitHub source on
+                      # first use (there is no registry distribution).
+                      NINFER_IMAGE="''${NINFER_IMAGE:-${ninferImage}}"
+                      NINFER_REPO="''${NINFER_REPO:-${ninferRepo}}"
+                      NINFER_GIT_REF="''${NINFER_GIT_REF:-${ninferGitRef}}"
+                      BUILD_IMAGE="''${BUILD_IMAGE:-1}"
 
-                    # Server tuning. The Nix-side default mirrors the published
-                    # Qwen3.8-27B NVFP4 RTX 5090 profile: the NVFP4 weights need a
-                    # 252,928-token context to fit the card; the saturated
-                    # measurements use INT8 group-64 KV with CUDA Graphs and MTP3
-                    # (draft tokens) plus the optimized proposal head. A variant
-                    # may override maxContext.
-                    MAX_CONTEXT="''${MAX_CONTEXT:-${toString maxContext}}"
-                    KV_CAPACITY="''${KV_CAPACITY:-${kvCapacity}}"
-                    MAX_CONCURRENCY="''${MAX_CONCURRENCY:-${toString maxConcurrency}}"
-                    KV_DTYPE="''${KV_DTYPE:-${kvDtype}}"
-                    # Speculative decoding backend; set SPEC="" to disable.
-                    SPEC="''${SPEC-${spec}}"
-                    DRAFT_TOKENS="''${DRAFT_TOKENS:-${toString draftTokens}}"
-                    LM_HEAD_DRAFT="''${LM_HEAD_DRAFT:-${if lmHeadDraft then "1" else "0"}}"
-                    # Vision is disabled by default (like the text-only vLLM variants);
-                    # the artifact supports it, enable with VISION=1.
-                    VISION="''${VISION:-${if vision then "1" else "0"}}"
-                    NO_CUDA_GRAPH="''${NO_CUDA_GRAPH:-${if noCudaGraph then "1" else "0"}}"
-                    REMOVE_EXISTING_CONTAINER="''${REMOVE_EXISTING_CONTAINER:-1}"
+                      # Server tuning. The Nix-side default mirrors the published
+                      # Qwen3.8-27B NVFP4 RTX 5090 profile: the NVFP4 weights need a
+                      # 252,928-token context to fit the card; the saturated
+                      # measurements use INT8 group-64 KV with CUDA Graphs and MTP3
+                      # (draft tokens) plus the optimized proposal head. A variant
+                      # may override maxContext.
+                      MAX_CONTEXT="''${MAX_CONTEXT:-${toString maxContext}}"
+                      KV_CAPACITY="''${KV_CAPACITY:-${kvCapacity}}"
+                      MAX_CONCURRENCY="''${MAX_CONCURRENCY:-${toString maxConcurrency}}"
+                      KV_DTYPE="''${KV_DTYPE:-${kvDtype}}"
+                      SWA_KV_DTYPE="''${SWA_KV_DTYPE:-${if swaKvDtype == null then "" else swaKvDtype}}"
+                      VISION_MEMORY_BUDGET="''${VISION_MEMORY_BUDGET:-${
+                        if visionMemoryBudget == null then "" else visionMemoryBudget
+                      }}"
+                      PREFILL_CHUNK="''${PREFILL_CHUNK:-${
+                        if prefillChunk == null then "" else toString prefillChunk
+                      }}"
+                      # Speculative decoding backend; set SPEC="" to disable.
+                      SPEC="''${SPEC-${spec}}"
+                      DRAFT_TOKENS="''${DRAFT_TOKENS:-${toString draftTokens}}"
+                      LM_HEAD_DRAFT="''${LM_HEAD_DRAFT:-${if lmHeadDraft then "1" else "0"}}"
+                      # Vision is disabled by default (like the text-only vLLM variants);
+                      # the artifact supports it, enable with VISION=1.
+                      VISION="''${VISION:-${if vision then "1" else "0"}}"
+                      NO_CUDA_GRAPH="''${NO_CUDA_GRAPH:-${if noCudaGraph then "1" else "0"}}"
+                      REMOVE_EXISTING_CONTAINER="''${REMOVE_EXISTING_CONTAINER:-1}"
 
-                    # Published SHA-256 of the artifact (model card); empty skips.
-                    MODEL_SHA256="''${MODEL_SHA256:-${modelSha256Str}}"
-                    VERIFY_SHA256="''${VERIFY_SHA256:-1}"
+                      # Published SHA-256 of the artifact (model card); empty skips.
+                      MODEL_SHA256="''${MODEL_SHA256:-${modelSha256Str}}"
+                      VERIFY_SHA256="''${VERIFY_SHA256:-1}"
 
-                    MODEL_HF_REPO="''${MODEL_HF_REPO:-${modelHfRepoStr}}"
+                      MODEL_HF_REPO="''${MODEL_HF_REPO:-${modelHfRepoStr}}"
 
-                    # Optional hashed n-gram table (NInfer-all family artifacts
-                    # record it by digest); same writable/read-only split as the
-                    # model. Empty NGRAM_TABLE_FILENAME disables the whole block.
-                    NGRAM_TABLE_DOWNLOAD_DIR="''${NGRAM_TABLE_DOWNLOAD_DIR:-${ngramTableDownloadDirStr}}"
-                    NGRAM_TABLE_HOST_DIR="''${NGRAM_TABLE_HOST_DIR:-${ngramTableHostDirStr}}"
-                    NGRAM_TABLE_FILENAME="''${NGRAM_TABLE_FILENAME:-${ngramTableFilenameStr}}"
-                    NGRAM_TABLE_SHA256="''${NGRAM_TABLE_SHA256:-${ngramTableSha256Str}}"
-                    NGRAM_TABLE_HF_REPO="''${NGRAM_TABLE_HF_REPO:-${ngramTableHfRepoStr}}"
+                      # Optional hashed n-gram table (NInfer-all family artifacts
+                      # record it by digest); same writable/read-only split as the
+                      # model. Empty NGRAM_TABLE_FILENAME disables the whole block.
+                      NGRAM_TABLE_DOWNLOAD_DIR="''${NGRAM_TABLE_DOWNLOAD_DIR:-${ngramTableDownloadDirStr}}"
+                      NGRAM_TABLE_HOST_DIR="''${NGRAM_TABLE_HOST_DIR:-${ngramTableHostDirStr}}"
+                      NGRAM_TABLE_FILENAME="''${NGRAM_TABLE_FILENAME:-${ngramTableFilenameStr}}"
+                      NGRAM_TABLE_SHA256="''${NGRAM_TABLE_SHA256:-${ngramTableSha256Str}}"
+                      NGRAM_TABLE_HF_REPO="''${NGRAM_TABLE_HF_REPO:-${ngramTableHfRepoStr}}"
 
-                    if [ -n "$MODEL_HF_REPO" ]; then
-                        echo "Ensuring model is present: $MODEL_HF_REPO/$MODEL_FILENAME" >&2
-                        # Only the single required artifact, and only through the
-                        # writable download directory (never the read-only mount).
-                        hf download "$MODEL_HF_REPO" "$MODEL_FILENAME" --local-dir "$MODEL_DOWNLOAD_DIR"
-                    fi
+                      if [ -n "$MODEL_HF_REPO" ]; then
+                          echo "Ensuring model is present: $MODEL_HF_REPO/$MODEL_FILENAME" >&2
+                          # Only the single required artifact, and only through the
+                          # writable download directory (never the read-only mount).
+                          hf download "$MODEL_HF_REPO" "$MODEL_FILENAME" --local-dir "$MODEL_DOWNLOAD_DIR"
+                      fi
 
-                    if [ ! -d "$MODEL_HOST_DIR" ]; then
-                        echo "Model directory does not exist: $MODEL_HOST_DIR" >&2
-                        exit 1
-                    fi
+                      if [ ! -d "$MODEL_HOST_DIR" ]; then
+                          echo "Model directory does not exist: $MODEL_HOST_DIR" >&2
+                          exit 1
+                      fi
 
-                    if [ ! -f "$MODEL_HOST_DIR/$MODEL_FILENAME" ]; then
-                        echo "Model artifact does not exist: $MODEL_HOST_DIR/$MODEL_FILENAME" >&2
-                        exit 1
-                    fi
+                      if [ ! -f "$MODEL_HOST_DIR/$MODEL_FILENAME" ]; then
+                          echo "Model artifact does not exist: $MODEL_HOST_DIR/$MODEL_FILENAME" >&2
+                          exit 1
+                      fi
 
-                    if [ "$VERIFY_SHA256" = "1" ] && [ -n "$MODEL_SHA256" ]; then
-                        echo "Verifying artifact checksum (sha256)..." >&2
-                        echo "$MODEL_SHA256  $MODEL_HOST_DIR/$MODEL_FILENAME" | sha256sum --check -
-                    fi
+                      if [ "$VERIFY_SHA256" = "1" ] && [ -n "$MODEL_SHA256" ]; then
+                          echo "Verifying artifact checksum (sha256)..." >&2
+                          echo "$MODEL_SHA256  $MODEL_HOST_DIR/$MODEL_FILENAME" | sha256sum --check -
+                      fi
 
-                    if [ -n "$NGRAM_TABLE_FILENAME" ]; then
-                        if [ -n "$NGRAM_TABLE_HF_REPO" ]; then
-                            echo "Ensuring n-gram table is present: $NGRAM_TABLE_HF_REPO/$NGRAM_TABLE_FILENAME" >&2
-                            hf download "$NGRAM_TABLE_HF_REPO" "$NGRAM_TABLE_FILENAME" --local-dir "$NGRAM_TABLE_DOWNLOAD_DIR"
-                        fi
-                        if [ ! -d "$NGRAM_TABLE_HOST_DIR" ]; then
-                            echo "N-gram table directory does not exist: $NGRAM_TABLE_HOST_DIR" >&2
-                            exit 1
-                        fi
-                        if [ ! -f "$NGRAM_TABLE_HOST_DIR/$NGRAM_TABLE_FILENAME" ]; then
-                            echo "N-gram table artifact does not exist: $NGRAM_TABLE_HOST_DIR/$NGRAM_TABLE_FILENAME" >&2
-                            exit 1
-                        fi
-                        if [ "$VERIFY_SHA256" = "1" ] && [ -n "$NGRAM_TABLE_SHA256" ]; then
-                            echo "Verifying n-gram table checksum (sha256)..." >&2
-                            echo "$NGRAM_TABLE_SHA256  $NGRAM_TABLE_HOST_DIR/$NGRAM_TABLE_FILENAME" | sha256sum --check -
-                        fi
-                    fi
+                      if [ -n "$NGRAM_TABLE_FILENAME" ]; then
+                          if [ -n "$NGRAM_TABLE_HF_REPO" ]; then
+                              echo "Ensuring n-gram table is present: $NGRAM_TABLE_HF_REPO/$NGRAM_TABLE_FILENAME" >&2
+                              hf download "$NGRAM_TABLE_HF_REPO" "$NGRAM_TABLE_FILENAME" --local-dir "$NGRAM_TABLE_DOWNLOAD_DIR"
+                          fi
+                          if [ ! -d "$NGRAM_TABLE_HOST_DIR" ]; then
+                              echo "N-gram table directory does not exist: $NGRAM_TABLE_HOST_DIR" >&2
+                              exit 1
+                          fi
+                          if [ ! -f "$NGRAM_TABLE_HOST_DIR/$NGRAM_TABLE_FILENAME" ]; then
+                              echo "N-gram table artifact does not exist: $NGRAM_TABLE_HOST_DIR/$NGRAM_TABLE_FILENAME" >&2
+                              exit 1
+                          fi
+                          if [ "$VERIFY_SHA256" = "1" ] && [ -n "$NGRAM_TABLE_SHA256" ]; then
+                              echo "Verifying n-gram table checksum (sha256)..." >&2
+                              echo "$NGRAM_TABLE_SHA256  $NGRAM_TABLE_HOST_DIR/$NGRAM_TABLE_FILENAME" | sha256sum --check -
+                          fi
+                      fi
 
-                    if ! ${runtimeBin} image exists "$NINFER_IMAGE"; then
-                        if [ "$BUILD_IMAGE" != "1" ]; then
-                            echo "Image $NINFER_IMAGE not found and BUILD_IMAGE != 1; build it from a local clone:" >&2
-                            echo "  git clone $NINFER_REPO && cd ninfer && git checkout ''${NINFER_GIT_REF}" >&2
-                            echo "  (podman: additionally point CONTAINERS_REGISTRIES_CONF at a file with 'unqualified-search-registries = [\"docker.io\"]')" >&2
-                            echo "  ${runtimeBin} build --pull -t $NINFER_IMAGE ." >&2
-                            exit 1
-                        fi
-                        # No registry distribution exists upstream and neither
-                        # podman nor docker accept a git URL as build context; the
-                        # README builds from a local clone, so clone the pinned
-                        # revision into a temp dir and build from that tree.
-                        echo "Building image $NINFER_IMAGE from $NINFER_REPO @ ''${NINFER_GIT_REF} (one-time; pulls the CUDA base images and compiles the engine)..." >&2
-                        NINFER_BUILD_DIR="$(mktemp -d)"
-                        trap 'rm -rf "$NINFER_BUILD_DIR"' EXIT
-                        git clone --quiet "$NINFER_REPO" "$NINFER_BUILD_DIR/ninfer"
-                        git -C "$NINFER_BUILD_DIR/ninfer" checkout --quiet "$NINFER_GIT_REF"
-                        # Provide Podman a default registry for the unqualified
-                        # `FROM` base image (host NixOS ships no registries.conf).
-                        printf 'unqualified-search-registries = ["docker.io"]\n' >"$NINFER_BUILD_DIR/registries.conf"
-                        CONTAINERS_REGISTRIES_CONF="$NINFER_BUILD_DIR/registries.conf" ${runtimeBin} build --pull --tag "$NINFER_IMAGE" "$NINFER_BUILD_DIR/ninfer"
-                        rm -rf "$NINFER_BUILD_DIR"
-                        trap - EXIT
-                    fi
+                      if ! ${runtimeBin} image exists "$NINFER_IMAGE"; then
+                          if [ "$BUILD_IMAGE" != "1" ]; then
+                              echo "Image $NINFER_IMAGE not found and BUILD_IMAGE != 1; build it from a local clone:" >&2
+                              echo "  git clone $NINFER_REPO && cd ninfer && git checkout ''${NINFER_GIT_REF}" >&2
+                              echo "  (podman: additionally point CONTAINERS_REGISTRIES_CONF at a file with 'unqualified-search-registries = [\"docker.io\"]')" >&2
+                              echo "  ${runtimeBin} build --pull -t $NINFER_IMAGE ." >&2
+                              exit 1
+                          fi
+                          # No registry distribution exists upstream and neither
+                          # podman nor docker accept a git URL as build context; the
+                          # README builds from a local clone, so clone the pinned
+                          # revision into a temp dir and build from that tree.
+                          echo "Building image $NINFER_IMAGE from $NINFER_REPO @ ''${NINFER_GIT_REF} (one-time; pulls the CUDA base images and compiles the engine)..." >&2
+                          NINFER_BUILD_DIR="$(mktemp -d)"
+                          trap 'rm -rf "$NINFER_BUILD_DIR"' EXIT
+                          git clone --quiet "$NINFER_REPO" "$NINFER_BUILD_DIR/ninfer"
+                          git -C "$NINFER_BUILD_DIR/ninfer" checkout --quiet "$NINFER_GIT_REF"
+                          # Provide Podman a default registry for the unqualified
+                          # `FROM` base image (host NixOS ships no registries.conf).
+                          printf 'unqualified-search-registries = ["docker.io"]\n' >"$NINFER_BUILD_DIR/registries.conf"
+                          CONTAINERS_REGISTRIES_CONF="$NINFER_BUILD_DIR/registries.conf" ${runtimeBin} build --pull --tag "$NINFER_IMAGE" "$NINFER_BUILD_DIR/ninfer"
+                          rm -rf "$NINFER_BUILD_DIR"
+                          trap - EXIT
+                      fi
 
-                    if [ "$REMOVE_EXISTING_CONTAINER" = "1" ]; then
-                        if ${runtimeBin} ps -a --format '{{.Names}}' | grep -Fxq "${containerName}"; then
-                            ${runtimeBin} rm -f "${containerName}" >/dev/null
-                        fi
-                    fi
+                      if [ "$REMOVE_EXISTING_CONTAINER" = "1" ]; then
+                          if ${runtimeBin} ps -a --format '{{.Names}}' | grep -Fxq "${containerName}"; then
+                              ${runtimeBin} rm -f "${containerName}" >/dev/null
+                          fi
+                      fi
 
-                    args=(
-                        ${runtimeBin} run
-                        --rm
-                        --device nvidia.com/gpu=all
-                        --name "${containerName}"
-                        --ipc=host
-                        -p "$HOST_PORT:8080"
-                        -v "$MODEL_HOST_DIR:/models:ro"
-          ${lib.optionalString hasNgramTable ''
-            -v "$NGRAM_TABLE_HOST_DIR:/ngram-table:ro"
-          ''}
-                        "$NINFER_IMAGE"
-                        ${containerCommand} "/models/$MODEL_FILENAME"
-                        --host 0.0.0.0
-                        --port 8080
-                        --model-id "$MODEL_ID"
-                        --max-context "$MAX_CONTEXT"
-                        --kv-capacity "$KV_CAPACITY"
-                        --max-concurrency "$MAX_CONCURRENCY"
-                        --kv-dtype "$KV_DTYPE"
-                    )
+                      args=(
+                          ${runtimeBin} run
+                          --rm
+                          --device nvidia.com/gpu=all
+                          --name "${containerName}"
+                          --ipc=host
+                          -p "$HOST_PORT:8080"
+                          -v "$MODEL_HOST_DIR:/models:ro"
+            ${lib.optionalString hasNgramTable ''
+              -v "$NGRAM_TABLE_HOST_DIR:/ngram-table:ro"
+            ''}
+                          "$NINFER_IMAGE"
+                          ${containerCommand} "/models/$MODEL_FILENAME"
+                          --host 0.0.0.0
+                          --port 8080
+                          --model-id "$MODEL_ID"
+                          --max-context "$MAX_CONTEXT"
+                          ${
+                            if unifiedSchemaCli then ''--context-capacity "$KV_CAPACITY"'' else ''--kv-capacity "$KV_CAPACITY"''
+                          }
+                          --max-concurrency "$MAX_CONCURRENCY"
+                          --kv-dtype "$KV_DTYPE"
+                      )
 
-                    if [ -n "$NGRAM_TABLE_FILENAME" ]; then
-                        args+=(--ngram-table "/ngram-table/$NGRAM_TABLE_FILENAME")
-                    fi
+                      if [ -n "$NGRAM_TABLE_FILENAME" ]; then
+                          args+=(--ngram-table "/ngram-table/$NGRAM_TABLE_FILENAME")
+                      fi
 
-                    # Speculative decoding: MTP with draft tokens; the optimized
-                    # proposal head requires a selected spec backend.
-                    if [ -n "$SPEC" ]; then
-                        args+=(--spec "$SPEC" --draft-tokens "$DRAFT_TOKENS")
-                        if [ "$LM_HEAD_DRAFT" = "1" ]; then
-                            args+=(--lm-head-draft)
-                        fi
-                    fi
+                      # Inkling2 hybrid attention: separate KV dtype for the
+                      # sliding-window planes.
+                      if [ -n "$SWA_KV_DTYPE" ]; then
+                          args+=(--swa-kv-dtype "$SWA_KV_DTYPE")
+                      fi
 
-                    if [ "$VISION" = "1" ]; then
-                        args+=(--vision)
-                    fi
+                      # Vision encoder memory budget (paired with --vision).
+                      if [ -n "$VISION_MEMORY_BUDGET" ]; then
+                          args+=(--vision-memory-budget "$VISION_MEMORY_BUDGET")
+                      fi
 
-                    if [ "$NO_CUDA_GRAPH" = "1" ]; then
-                        args+=(--no-cuda-graph)
-                    fi
+                      # Prefill chunk size (upstream profiles pin 4096).
+                      if [ -n "$PREFILL_CHUNK" ]; then
+                          args+=(--prefill-chunk "$PREFILL_CHUNK")
+                      fi
 
-                    # Append any positional arguments beyond the port.
-                    if [ ''${#EXTRA_ARGS[@]} -gt 0 ]; then
-                        args+=("''${EXTRA_ARGS[@]}")
-                    fi
+                      # Speculative decoding: MTP with draft tokens; the optimized
+                      # proposal head requires a selected spec backend.
+                      if [ -n "$SPEC" ]; then
+                          args+=(--spec "$SPEC" --draft-tokens "$DRAFT_TOKENS")
+          ${
+            if proposalHead == "lm-head-draft" then
+              ''
+                if [ "$LM_HEAD_DRAFT" = "1" ]; then
+                    args+=(--lm-head-draft)
+                fi
+              ''
+            else
+              lib.optionalString (proposalHead != null) ''
+                args+=(--proposal-head "${proposalHead}")
+              ''
+          }
+                      fi
 
-                    if [ -n "''${EXTRA_NINFER_ARGS:-}" ]; then
-                        # shellcheck disable=SC2206
-                        extra_args=($EXTRA_NINFER_ARGS)
-                        args+=("''${extra_args[@]}")
-                    fi
+                      if [ "$VISION" = "1" ]; then
+                          args+=(--vision)
+                      fi
 
-                    echo "Starting NInfer container:"
-                    echo "  model:              $MODEL_HOST_DIR/$MODEL_FILENAME"
-                    echo "  served model id:    $MODEL_ID"
-                    echo "  endpoint:           http://localhost:$HOST_PORT/v1"
-                    echo "  image:              $NINFER_IMAGE"
-                    echo "  max context:        $MAX_CONTEXT (kv: $KV_CAPACITY, $KV_DTYPE)"
-                    echo "  concurrency:        $MAX_CONCURRENCY (spec: ''${SPEC:-off})"
-                    echo
+                      if [ "$NO_CUDA_GRAPH" = "1" ]; then
+                          args+=(--no-cuda-graph)
+                      fi
 
-                    set -x
-                    exec "''${args[@]}"'';
+                      # Append any positional arguments beyond the port.
+                      if [ ''${#EXTRA_ARGS[@]} -gt 0 ]; then
+                          args+=("''${EXTRA_ARGS[@]}")
+                      fi
+
+                      if [ -n "''${EXTRA_NINFER_ARGS:-}" ]; then
+                          # shellcheck disable=SC2206
+                          extra_args=($EXTRA_NINFER_ARGS)
+                          args+=("''${extra_args[@]}")
+                      fi
+
+                      echo "Starting NInfer container:"
+                      echo "  model:              $MODEL_HOST_DIR/$MODEL_FILENAME"
+                      echo "  served model id:    $MODEL_ID"
+                      echo "  endpoint:           http://localhost:$HOST_PORT/v1"
+                      echo "  image:              $NINFER_IMAGE"
+                      echo "  max context:        $MAX_CONTEXT (kv: $KV_CAPACITY, $KV_DTYPE)"
+                      echo "  concurrency:        $MAX_CONCURRENCY (spec: ''${SPEC:-off})"
+                      echo
+
+                      set -x
+                      exec "''${args[@]}"'';
       };
     in
     {
