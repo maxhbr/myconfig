@@ -38,5 +38,27 @@
     #     services.llama-cpp.settings.device = "Vulkan1";
     #   };
     # };
+
+    # Replace the host's llama-server router on the RTX 5090
+    # (`services.llama-cpp`, port 33656) with the always-on
+    # ninfer-dockerized-Qwen4-35B-A3B-NVFP4-Abliterated-HC8 container
+    # (myconfig.ai.ninfer, port 22545). Both bind CUDA0, so only one of
+    # them can run at a time; the specialisation stops the router and
+    # lets the NInfer container own the GPU instead.
+    #
+    # The ad-hoc home-manager llama-server_CUDA0_* wrappers stay
+    # available; like a manual `ninfer-…` launch, they just fail while
+    # the container holds the card.
+    ninfer = {
+      inheritParentConfig = true;
+      configuration = {
+        myconfig.ai.llmops.llama-cpp.serviceVariant = lib.mkForce null;
+        myconfig.ai.ninfer.service.enable = true;
+        # The router's litellm provider is gone, so the fast-model
+        # default must not keep pointing at it; route it through the
+        # container instead (3B-active MoE, ~517 tok/s on the 5090).
+        myconfig.ai.dev.defaultFastModel = lib.mkForce "ninfer:Qwen4-35B-A3B-NVFP4-Abliterated-HC8";
+      };
+    };
   };
 }

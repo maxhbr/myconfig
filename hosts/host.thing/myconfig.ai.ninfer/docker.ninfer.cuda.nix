@@ -16,6 +16,7 @@
   config,
   pkgs,
   lib,
+  myconfig,
   ...
 }:
 
@@ -123,43 +124,92 @@ in
     }
   ];
 
-  config = {
-    environment.systemPackages = [
-      ninferQwen38_27B_NVFP4.ninferPkg
-      ninferQwen4_35B_A3B_NVFP4_Abliterated_HC8.ninferPkg
-    ];
+  options.myconfig.ai.ninfer.service.enable =
+    lib.mkEnableOption "deploying the ${ninferQwen4_35B_A3B_NVFP4_Abliterated_HC8.servedModelName} container as an always-on rootless-Podman systemd service on port ${toString port}";
 
-    services.llama-swap.settings.models =
-      ninferQwen38_27B_NVFP4.modelConfig // ninferQwen4_35B_A3B_NVFP4_Abliterated_HC8.modelConfig;
+  config = lib.mkMerge [
+    {
+      environment.systemPackages = [
+        ninferQwen38_27B_NVFP4.ninferPkg
+        ninferQwen4_35B_A3B_NVFP4_Abliterated_HC8.ninferPkg
+      ];
 
-    # Declared next to the variant above (rather than in
-    # host.thing/default.nix) so this pull spec isn't silently left
-    # behind (and still downloaded) if the variant is ever dropped.
-    myconfig.ai.llmops.pull_models.models."/home/mhuber/models" = [
-      "neroued/Qwen3.8-27B-nvfp4-NInfer" # ninferQwen38_27B_NVFP4
-      # Only the HC8 artifact of the repo; a whole-repo pull would also
-      # fetch the plain 21.77 GiB file.
-      "WaveCut/Qwen4-35B-A3B-NVFP4-Abliterated-NInfer-v3/Qwen4-35B-A3B-NVFP4-Abliterated-HC8-ninfer-v3.ninfer" # ninferQwen4_35B_A3B_NVFP4_Abliterated_HC8
-      "WaveCut/Qwen4-35B-A3B-ngram-table-NInfer-v3/Qwen4-35B-A3B-ngram-table-BF16-ninfer-v3.ninfer" # ninferQwen4_35B_A3B_NVFP4_Abliterated_HC8 (n-gram table)
-    ];
+      services.llama-swap.settings.models =
+        ninferQwen38_27B_NVFP4.modelConfig // ninferQwen4_35B_A3B_NVFP4_Abliterated_HC8.modelConfig;
 
-    home-manager.sharedModules = [
-      {
-        programs.aichat.settings.clients = [
-          {
-            type = "openai-compatible";
-            name = "ninfer";
-            # Points straight at the container port (like the vllm
-            # client), so the model name is the served public model
-            # id, not a llama-swap alias.
-            api_base = "http://localhost:${toString port}/v1";
-            models = [
-              { name = modelId; }
-              { name = ninferQwen4_35B_A3B_NVFP4_Abliterated_HC8.modelId; }
-            ];
-          }
-        ];
-      }
-    ];
-  };
+      # Declared next to the variant above (rather than in
+      # host.thing/default.nix) so this pull spec isn't silently left
+      # behind (and still downloaded) if the variant is ever dropped.
+      myconfig.ai.llmops.pull_models.models."/home/mhuber/models" = [
+        "neroued/Qwen3.8-27B-nvfp4-NInfer" # ninferQwen38_27B_NVFP4
+        # Only the HC8 artifact of the repo; a whole-repo pull would also
+        # fetch the plain 21.77 GiB file.
+        "WaveCut/Qwen4-35B-A3B-NVFP4-Abliterated-NInfer-v3/Qwen4-35B-A3B-NVFP4-Abliterated-HC8-ninfer-v3.ninfer" # ninferQwen4_35B_A3B_NVFP4_Abliterated_HC8
+        "WaveCut/Qwen4-35B-A3B-ngram-table-NInfer-v3/Qwen4-35B-A3B-ngram-table-BF16-ninfer-v3.ninfer" # ninferQwen4_35B_A3B_NVFP4_Abliterated_HC8 (n-gram table)
+      ];
+
+      home-manager.sharedModules = [
+        {
+          programs.aichat.settings.clients = [
+            {
+              type = "openai-compatible";
+              name = "ninfer";
+              # Points straight at the container port (like the vllm
+              # client), so the model name is the served public model
+              # id, not a llama-swap alias.
+              api_base = "http://localhost:${toString port}/v1";
+              models = [
+                { name = modelId; }
+                { name = ninferQwen4_35B_A3B_NVFP4_Abliterated_HC8.modelId; }
+              ];
+            }
+          ];
+        }
+      ];
+    }
+
+    # Boot-time deployment of the HC8 container (what the `ninfer`
+    # specialisation on this host serves instead of the llama-server
+    # router). Runs the very same launcher as a manual invocation, as
+    # the regular user: Podman stays rootless, so the container and
+    # its image live in the user's storage, not root's.
+    (lib.mkIf config.myconfig.ai.ninfer.service.enable {
+      systemd.services.ninfer-hc8 = {
+        description = "NInfer ${ninferQwen4_35B_A3B_NVFP4_Abliterated_HC8.servedModelName} (rootless Podman)";
+        wantedBy = [ "multi-user.target" ];
+        wants = [ "nvidia-container-toolkit-cdi-generator.service" ];
+        after = [ "nvidia-container-toolkit-cdi-generator.service" ];
+        # Rootless Podman resolves its user runtime directory through
+        # XDG_RUNTIME_DIR, which a system unit does not set on its own.
+        # The user has linger enabled, so /run/user/<uid> exists at
+        # boot without a login session.
+        environment.XDG_RUNTIME_DIR = "/run/user/${toString config.users.users."${myconfig.user}".uid}";
+        serviceConfig = {
+          User = myconfig.user;
+          # First start downloads the artifact and builds the image if
+          # missing (BUILD_IMAGE=1), so a cold machine can take tens of
+          # minutes before the endpoint answers.
+          ExecStart = "${ninferQwen4_35B_A3B_NVFP4_Abliterated_HC8.ninferPkg}/bin/${ninferQwen4_35B_A3B_NVFP4_Abliterated_HC8.containerName}";
+          Restart = "on-failure";
+          RestartSec = "10s";
+        };
+      };
+
+      myconfig.ai.llmops.localModels = [
+        {
+          name = "ninfer";
+          host = "localhost";
+          inherit port;
+          models = [
+            {
+              # The public model id the container accepts, not a
+              # llama-swap alias.
+              name = ninferQwen4_35B_A3B_NVFP4_Abliterated_HC8.modelId;
+              contextWindow = 262144;
+            }
+          ];
+        }
+      ];
+    })
+  ];
 }

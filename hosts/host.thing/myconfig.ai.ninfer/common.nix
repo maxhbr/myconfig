@@ -360,7 +360,12 @@ let
       };
     in
     {
-      inherit ninferPkg modelId;
+      inherit
+        ninferPkg
+        modelId
+        servedModelName
+        containerName
+        ;
       modelConfig = {
         "ninfer:${servedModelName}" = {
           cmd = "${ninferPkg}/bin/${containerName}";
