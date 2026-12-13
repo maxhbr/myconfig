@@ -16,12 +16,12 @@
 # Architecture (`qwen4exp`, same arch family as Qwen3.8-Flash-Next):
 # hybrid Gated DeltaNet linear attention + Qwen Sparse Attention
 # (3:1), 40 layers, 256 experts (8 routed + 1 shared), 1M-token
-# native context. Needs the llama.cpp pin moved past the merge of
-# ggml-org/llama.cpp#33626 ("model: qwen4", v1.1.1): the Qwen4
+# native context. Needs llama.cpp at or past the merge of
+# ggml-org/llama.cpp#33626 ("model: qwen4", shipped in v1.1.1, which
+# the pinned nixpkgs builds): the Qwen4
 # tokenizer pre-type ("qwen4", ignore_merges), the compact
 # "mdML" reasoning layout, the `<|im_start|>tool` role and the
-# Qwen4-35B arch metadata all land with it — see
-# ../nixpkgs.overlays.llama-cpp.nix.
+# Qwen4-35B arch metadata all land with it.
 #
 # Sampling per the model card: thinking mode temperature=1.0,
 # top_p=0.95, top_k=20; non-thinking temperature=0.7, top_p=0.8,
