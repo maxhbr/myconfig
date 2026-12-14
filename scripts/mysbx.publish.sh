@@ -45,7 +45,15 @@ if [[ -z ${MYSBX_GITHUB_TOKEN:-} ]]; then
     exit 1
 fi
 
-push_url="${repo_url/https:\/\//https:\/\/x-access-token:${MYSBX_GITHUB_TOKEN}@}"
+# Authenticate via an extraheader instead of embedding the token in the
+# push URL: actions/checkout uses the same mechanism for its
+# GITHUB_TOKEN, and an extraheader overrides URL-embedded credentials.
+# It only works because the CI job checks out with
+# persist-credentials: false — git sends every matching extraheader,
+# so a leftover github.com-wide bot header next to this repo-scoped one
+# makes GitHub reject the request with "Duplicate header".
+auth_header="AUTHORIZATION: basic $(printf 'x-access-token:%s' "${MYSBX_GITHUB_TOKEN}" | base64 -w0)"
+git_auth=(-c "http.${repo_url}.extraheader=${auth_header}")
 
 echo "Building mysbx history from $prefix/ ..."
 git branch -D "$split_branch" >/dev/null 2>&1 || true
@@ -53,7 +61,7 @@ git subtree split --prefix "$prefix" -b "$split_branch" >/dev/null
 trap 'git branch -D "$split_branch" >/dev/null 2>&1 || true' EXIT
 new_sha="$(git rev-parse "$split_branch")"
 
-old_sha="$(git ls-remote "$push_url" "$branch_ref" | cut -f1)"
+old_sha="$(git "${git_auth[@]}" ls-remote "$repo_url" "$branch_ref" | cut -f1)"
 
 if [[ $old_sha == "$new_sha" ]]; then
     echo "No mysbx changes ($repo_url#$branch already at $new_sha)"
@@ -62,7 +70,7 @@ fi
 
 echo "Updating $repo_url#$branch: ${old_sha:-<new>} -> $new_sha"
 if [[ -z $old_sha ]]; then
-    git push "$push_url" "$split_branch:$branch_ref"
+    git "${git_auth[@]}" push "$repo_url" "$split_branch:$branch_ref"
 else
-    git push --force-with-lease="$branch_ref:$old_sha" "$push_url" "$split_branch:$branch_ref"
+    git "${git_auth[@]}" push --force-with-lease="$branch_ref:$old_sha" "$repo_url" "$split_branch:$branch_ref"
 fi
