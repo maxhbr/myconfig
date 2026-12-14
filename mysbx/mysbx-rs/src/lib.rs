@@ -3102,7 +3102,7 @@ fn sandbox_pipeline(
     // silently. ONCE mode reads nothing persistent (cli.md D22): no
     // gate, no in-repo layer at all — `--accept-repo-config` was
     // already refused before the pipeline.
-    let repo_config_path = repo.root.join(".mysbx").join("config.toml");
+    let repo_config_path = repoconfig::config_path(&repo.root);
     let accepted_repo_config_hash = if matches!(mode, RunMode::Once) {
         None
     } else {
@@ -6220,6 +6220,8 @@ fn sandbox_pipeline(
             sidecar_exists: sidecar_existed,
             user_config: &user_config_path,
             user_config_exists,
+            repo_config: &repo_config_path,
+            repo_config_exists: repo_config_path.exists(),
             sidecar_config: &sidecar_config_path,
             sidecar_config_exists,
             parent_configs: &parent_configs,
@@ -8740,6 +8742,13 @@ fn ensure_sidecar(repo: &repo::Repo) -> Result<(), String> {
 /// a first sandbox run. `--dry-run` prints what would be created/left
 /// untouched, generating nothing.
 ///
+/// The merged layers here consume the in-repo `.mysbx/config.toml`
+/// layer READ-ONLY — no acceptance gate, no record write (the
+/// `load_layers_read_only` precedent): an unaccepted or changed
+/// in-repo config still decides the ssh answer here, while a run would
+/// re-ask or refuse it first — so the key this verb reports can
+/// diverge from the one a run would use until the config is accepted.
+///
 /// Exit codes (cli.md D8): `2` for a wrong command line, `70` for a
 /// repo that cannot be resolved, a missing sidecar config (D13) or a
 /// broken configuration file.
@@ -8760,15 +8769,15 @@ fn ssh_pubkey(args: &[String], dry_run: bool) -> i32 {
         return crate::hints::refuse(msg, crate::hints::INIT_REQUIRED);
     }
     // The merged layers decide whether the key is on (D22); the load
-    // also validates both files, like every run path.
+    // also validates every layer, like every run path.
     let home = std::env::var_os("HOME").unwrap_or_default();
     let xdg = std::env::var("XDG_CONFIG_HOME").ok();
     let merged =
-        match merge::load_layers(std::path::Path::new(&home), xdg.as_deref(), &repo.sidecar)
+        match merge::load_layers_read_only(std::path::Path::new(&home), xdg.as_deref(), &repo)
             .and_then(|l| {
                 merge::merge(
                     l.user.0,
-                    None,
+                    Some((l.repo.0, l.repo.1.as_path())),
                     l.sidecar.0,
                     &l.user.1,
                     &l.sidecar.1,

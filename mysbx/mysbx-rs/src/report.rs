@@ -3,7 +3,7 @@
 //! The `--verbose` run report (docs/design/cli.md D10).
 //!
 //! One pure function over the values the pipeline already computed:
-//! the resolved repository, the two configuration layers with the paths
+//! the resolved repository, the configuration layers with the paths
 //! they were loaded from, the merged result, the runtime parameters
 //! (`MYSBX_*` after their fallbacks) and the payload. It performs no I/O
 //! and reads no environment — the caller passes everything in, so the
@@ -47,6 +47,10 @@ pub struct Report<'a> {
     /// file exists (an absent file is an empty layer, not an error).
     pub user_config: &'a Path,
     pub user_config_exists: bool,
+    /// The in-repo configuration path `<repo>/.mysbx/config.toml` the
+    /// repo layer was loaded from, and whether that file exists.
+    pub repo_config: &'a Path,
+    pub repo_config_exists: bool,
     pub sidecar_config: &'a Path,
     pub sidecar_config_exists: bool,
     /// The parent-chain ancestors that took part in this run's
@@ -162,6 +166,11 @@ pub fn lines(r: &Report<'_>) -> Vec<String> {
         "user config:    {} ({})",
         r.user_config.display(),
         present(r.user_config_exists)
+    ));
+    p(format!(
+        "repo config:    {} ({})",
+        r.repo_config.display(),
+        present(r.repo_config_exists)
     ));
     p(format!(
         "sidecar config: {} ({})",
@@ -1108,6 +1117,8 @@ mod tests {
             user_config_exists: true,
             sidecar_config: Path::new("/synth/repo.mysbx/config.toml"),
             sidecar_config_exists: false,
+            repo_config: Path::new("/synth/repo/.mysbx/config.toml"),
+            repo_config_exists: false,
             parent_configs: &[],
             merged: &merged,
             backend_from_cli: false,
@@ -1144,6 +1155,10 @@ mod tests {
         assert!(joined.contains("/synth/repo.mysbx (exists)"), "{joined}");
         assert!(
             joined.contains("/synth/xdg/mysbx/config.toml (loaded)"),
+            "{joined}"
+        );
+        assert!(
+            joined.contains("/synth/repo/.mysbx/config.toml (absent — empty layer)"),
             "{joined}"
         );
         assert!(
@@ -1229,6 +1244,8 @@ mod tests {
             user_config_exists: true,
             sidecar_config: Path::new("/synth/repo.mysbx/config.toml"),
             sidecar_config_exists: true,
+            repo_config: Path::new("/synth/repo/.mysbx/config.toml"),
+            repo_config_exists: false,
             parent_configs: &[],
             merged: &merged,
             backend_from_cli: false,
@@ -1289,6 +1306,8 @@ mod tests {
             user_config_exists: true,
             sidecar_config: Path::new("/synth/repo.mysbx/config.toml"),
             sidecar_config_exists: true,
+            repo_config: Path::new("/synth/repo/.mysbx/config.toml"),
+            repo_config_exists: false,
             parent_configs: &[],
             merged: &merged,
             backend_from_cli: false,
@@ -1381,6 +1400,8 @@ mod tests {
                 user_config_exists: true,
                 sidecar_config: Path::new("/synth/repo.mysbx/config.toml"),
                 sidecar_config_exists: false,
+                repo_config: Path::new("/synth/repo/.mysbx/config.toml"),
+                repo_config_exists: false,
                 parent_configs: &[],
                 merged: &merged,
                 backend_from_cli: false,
@@ -1457,6 +1478,8 @@ mod tests {
             user_config_exists: true,
             sidecar_config: Path::new("/synth/repo.mysbx/config.toml"),
             sidecar_config_exists: true,
+            repo_config: Path::new("/synth/repo/.mysbx/config.toml"),
+            repo_config_exists: false,
             parent_configs: &[],
             merged: &merged,
             backend_from_cli: false,
@@ -1518,6 +1541,8 @@ mod tests {
             user_config_exists: false,
             sidecar_config: Path::new("/synth/repo.mysbx/config.toml"),
             sidecar_config_exists: true,
+            repo_config: Path::new("/synth/repo/.mysbx/config.toml"),
+            repo_config_exists: false,
             parent_configs: &[],
             merged: &merged,
             backend_from_cli: false,
@@ -1585,6 +1610,8 @@ mod tests {
             user_config_exists: true,
             sidecar_config: Path::new("/synth/repo.mysbx/config.toml"),
             sidecar_config_exists: true,
+            repo_config: Path::new("/synth/repo/.mysbx/config.toml"),
+            repo_config_exists: false,
             parent_configs: &[],
             merged: &merged,
             backend_from_cli: false,
@@ -1649,6 +1676,8 @@ mod tests {
             user_config_exists: true,
             sidecar_config: Path::new("/synth/repo.mysbx/config.toml"),
             sidecar_config_exists: true,
+            repo_config: Path::new("/synth/repo/.mysbx/config.toml"),
+            repo_config_exists: false,
             parent_configs: &[],
             merged: &merged,
             backend_from_cli: false,
@@ -1719,6 +1748,8 @@ mod tests {
                     user_config_exists: true,
                     sidecar_config: Path::new("/synth/repo.mysbx/config.toml"),
                     sidecar_config_exists: false,
+                    repo_config: Path::new("/synth/repo/.mysbx/config.toml"),
+                    repo_config_exists: false,
                     parent_configs: &[],
                     merged: &merged,
                     backend_from_cli: false,
@@ -1818,6 +1849,8 @@ mod tests {
                 user_config_exists: true,
                 sidecar_config: Path::new("/synth/repo.mysbx/config.toml"),
                 sidecar_config_exists: false,
+                repo_config: Path::new("/synth/repo/.mysbx/config.toml"),
+                repo_config_exists: false,
                 parent_configs: &[],
                 merged: &merged,
                 backend_from_cli: false,
@@ -1917,6 +1950,8 @@ mod tests {
                 user_config_exists: true,
                 sidecar_config: Path::new("/synth/repo.mysbx/config.toml"),
                 sidecar_config_exists: false,
+                repo_config: Path::new("/synth/repo/.mysbx/config.toml"),
+                repo_config_exists: false,
                 parent_configs: &[],
                 merged: &merged,
                 backend_from_cli: false,
@@ -1970,6 +2005,8 @@ mod tests {
             user_config_exists: true,
             sidecar_config: Path::new("/synth/repo.mysbx/config.toml"),
             sidecar_config_exists: false,
+            repo_config: Path::new("/synth/repo/.mysbx/config.toml"),
+            repo_config_exists: false,
             parent_configs: &[],
             merged: &with_env,
             backend_from_cli: false,
@@ -2008,6 +2045,8 @@ mod tests {
             user_config_exists: true,
             sidecar_config: Path::new("/synth/repo.mysbx/config.toml"),
             sidecar_config_exists: false,
+            repo_config: Path::new("/synth/repo/.mysbx/config.toml"),
+            repo_config_exists: false,
             parent_configs: &[],
             merged: &merged,
             backend_from_cli: false,
@@ -2082,6 +2121,8 @@ mod tests {
             user_config_exists: true,
             sidecar_config: Path::new("/synth/repo.mysbx/config.toml"),
             sidecar_config_exists: false,
+            repo_config: Path::new("/synth/repo/.mysbx/config.toml"),
+            repo_config_exists: false,
             parent_configs: &[],
             merged: &merged,
             backend_from_cli: false,
@@ -2146,6 +2187,8 @@ mod tests {
             user_config_exists: true,
             sidecar_config: Path::new("/synth/repo.mysbx/config.toml"),
             sidecar_config_exists: true,
+            repo_config: Path::new("/synth/repo/.mysbx/config.toml"),
+            repo_config_exists: false,
             parent_configs: &[],
             merged: &merged,
             backend_from_cli: false,
@@ -2213,6 +2256,8 @@ mod tests {
             user_config_exists: true,
             sidecar_config: Path::new("/synth/repo.mysbx/config.toml"),
             sidecar_config_exists: true,
+            repo_config: Path::new("/synth/repo/.mysbx/config.toml"),
+            repo_config_exists: false,
             parent_configs: &[],
             merged: &merged,
             backend_from_cli: false,
@@ -2308,6 +2353,8 @@ mod tests {
             user_config_exists: true,
             sidecar_config: Path::new("/synth/repo.mysbx/config.toml"),
             sidecar_config_exists: true,
+            repo_config: Path::new("/synth/repo/.mysbx/config.toml"),
+            repo_config_exists: false,
             parent_configs: &[],
             merged: &merged,
             backend_from_cli: false,
@@ -2384,6 +2431,8 @@ mod tests {
                 user_config_exists: true,
                 sidecar_config: Path::new("/synth/repo.mysbx/config.toml"),
                 sidecar_config_exists: false,
+                repo_config: Path::new("/synth/repo/.mysbx/config.toml"),
+                repo_config_exists: false,
                 parent_configs: &[],
                 merged,
                 backend_from_cli: false,
@@ -2453,6 +2502,8 @@ mod tests {
                 user_config_exists: true,
                 sidecar_config: Path::new("/synth/repo.mysbx/config.toml"),
                 sidecar_config_exists: false,
+                repo_config: Path::new("/synth/repo/.mysbx/config.toml"),
+                repo_config_exists: false,
                 parent_configs: &[],
                 merged,
                 backend_from_cli: false,

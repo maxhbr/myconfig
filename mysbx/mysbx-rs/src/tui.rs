@@ -1052,7 +1052,7 @@ fn confirm_not_inited(msg: &str) -> Result<(), i32> {
 }
 
 /// The merged layers of `repo` (T3): the same load a run performs —
-/// `load_layers` + `merge`, the `status` precedent. In once-mode
+/// `load_layers_read_only` + `merge`, the `status` precedent. In once-mode
 /// the sidecar layer is empty by construction (T8/D22: the temp
 /// root's own `config.toml`, created only by `sandbox()`'s Once arm
 /// after Enter) — so the HOST sidecar is IGNORED here, never
@@ -1072,7 +1072,7 @@ fn load_merged(repo: &repo::Repo, once: bool) -> Result<(Merged, NestedVirtSeed)
         .unwrap_or_default();
     let xdg = std::env::var("XDG_CONFIG_HOME").ok();
     if !once {
-        let layers = merge::load_layers(&home, xdg.as_deref(), &repo.sidecar)?;
+        let layers = merge::load_layers_read_only(&home, xdg.as_deref(), repo)?;
         // T11: the tri-state seed from the folded chains — the
         // user chain's fold first, the sidecar layer's own value
         // over it, exactly the two inputs the merge resolves from
@@ -1084,7 +1084,7 @@ fn load_merged(repo: &repo::Repo, once: bool) -> Result<(Merged, NestedVirtSeed)
         };
         return merge::merge(
             layers.user.0,
-            None,
+            Some((layers.repo.0, layers.repo.1.as_path())),
             layers.sidecar.0,
             &layers.user.1,
             &layers.sidecar.1,

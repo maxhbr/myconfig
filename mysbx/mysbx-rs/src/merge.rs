@@ -762,7 +762,9 @@ pub fn load_layers(
 /// `None` loads an EMPTY repo layer. `Some` is only allowed after the
 /// acceptance gate (the gate in `sandbox_pipeline`, lib.rs) has
 /// authorized reading this exact file: passing `Some` ungated would
-/// apply unaccepted config. An absent file named by `Some` is the empty layer with the
+/// apply unaccepted config — the read-only reports are the deliberate
+/// exception (they report the layer without applying it; see
+/// `load_layers_read_only`). An absent file named by `Some` is the empty layer with the
 /// nominal path (the existing absent-file rule). v1: the in-repo config
 /// must be a SINGLE file — a `parent` (any chain file beyond the top)
 /// is a hard load error, because the acceptance record covers exactly
@@ -810,6 +812,28 @@ pub fn load_layers_ext(
         repo_files: repo.files,
         sidecar_files: sidecar.files,
     })
+}
+
+/// The read-only consumers' load (status, check, doctor, the tui
+/// picker, ssh-pubkey): the same three layers a run computes, with the
+/// in-repo config ALWAYS participating. Read-only means no acceptance
+/// gate and no record write — a report must answer even before the
+/// config is accepted. A refused repo layer (v1: a `parent` chain)
+/// surfaces as the load error any broken file gives, the same
+/// refusal every run path prints — deliberately, so a report never
+/// claims a merge the run would refuse.
+pub(crate) fn load_layers_read_only(
+    home: &Path,
+    xdg_config_home: Option<&str>,
+    repo: &crate::repo::Repo,
+) -> Result<LoadedLayers, Error> {
+    load_layers_ext(
+        home,
+        xdg_config_home,
+        &repo.sidecar,
+        None,
+        Some(&crate::repoconfig::config_path(&repo.root)),
+    )
 }
 
 /// Load the in-repo `<repo>/.mysbx/config.toml` layer (`repo_config`
@@ -2783,6 +2807,107 @@ mod tests {
         assert!(matches!(e, Error::Load(_)), "{e}");
         assert!(e.to_string().contains("user config"), "{e}");
         assert!(e.to_string().contains("config.toml"), "{e}");
+    }
+
+    // ---- load_layers_read_only: the read-only consumers' load -------
+
+    /// A `repo::Repo` over `root` with the conventional sibling
+    /// sidecar `<root>.mysbx` — the shape `resolve_cwd` produces.
+    fn read_only_repo(base: &Path, name: &str) -> crate::repo::Repo {
+        let root = dir(base, &[name]);
+        let sidecar = dir(base, &[&format!("{name}.mysbx")]);
+        crate::repo::Repo {
+            root,
+            sidecar,
+            git_dirs: Vec::new(),
+            worktrees: None,
+        }
+    }
+
+    #[test]
+    fn load_layers_read_only_applies_the_unaccepted_repo_layer() {
+        // The read-only exception to the acceptance gate: the in-repo
+        // layer participates WITHOUT any record — a report answers
+        // even before the config is accepted.
+        let base = tmpdir("ro-layers-accepted");
+        let home = dir(&base, &["home"]);
+        let repo = read_only_repo(&base, "repo");
+        std::fs::create_dir_all(repo.root.join(".mysbx")).unwrap();
+        std::fs::write(
+            repo.root.join(".mysbx").join("config.toml"),
+            "backend = \"nono\"\n[env]\nFROM_REPO = \"1\"\n",
+        )
+        .unwrap();
+        std::fs::write(repo.sidecar.join("config.toml"), "network = false\n").unwrap();
+
+        let layers = load_layers_read_only(&home, None, &repo).unwrap();
+        assert_eq!(layers.repo.0.backend.as_deref(), Some("nono"));
+        assert_eq!(layers.repo.0.env.get("FROM_REPO").unwrap(), "1");
+        assert_eq!(layers.repo.1, repo.root.join(".mysbx").join("config.toml"));
+        assert_eq!(layers.sidecar.0.network, Some(Network::None));
+    }
+
+    #[test]
+    fn load_layers_read_only_absent_repo_config_is_the_empty_layer() {
+        // No `.mysbx/config.toml`: the repo layer is the empty layer
+        // with the nominal path — never an error (the gate's "absent"
+        // state, the status line says so).
+        let base = tmpdir("ro-layers-absent");
+        let home = dir(&base, &["home"]);
+        let repo = read_only_repo(&base, "repo");
+        std::fs::create_dir_all(&repo.root).unwrap();
+        std::fs::create_dir_all(&repo.sidecar).unwrap();
+
+        let layers = load_layers_read_only(&home, None, &repo).unwrap();
+        assert_eq!(layers.repo.0, Config::default());
+        assert!(layers.repo_parents.is_empty());
+    }
+
+    #[test]
+    fn load_layers_read_only_broken_repo_config_is_a_hard_error() {
+        // Read-only does not mean lenient: a parse error in the
+        // in-repo config is the same load refusal every run path
+        // prints — the read-only consumer decides how to REPORT it
+        // (status marks the file broken; check/doctor refuse).
+        let base = tmpdir("ro-layers-broken");
+        let home = dir(&base, &["home"]);
+        let repo = read_only_repo(&base, "repo");
+        std::fs::create_dir_all(repo.root.join(".mysbx")).unwrap();
+        std::fs::write(
+            repo.root.join(".mysbx").join("config.toml"),
+            "unknown_key = 1\n",
+        )
+        .unwrap();
+
+        let e = load_layers_read_only(&home, None, &repo).unwrap_err();
+        assert!(matches!(e, Error::Load(_)), "{e}");
+        assert!(e.to_string().contains("repo"), "{e}");
+    }
+
+    #[test]
+    fn load_layers_read_only_repo_parent_chain_is_refused() {
+        // The v1 single-file rule fires in the read-only load too: the
+        // acceptance record covers exactly one file, so a `parent`
+        // chain in the in-repo config is refused, naming the file.
+        let base = tmpdir("ro-layers-parent");
+        let home = dir(&base, &["home"]);
+        let repo = read_only_repo(&base, "repo");
+        std::fs::create_dir_all(repo.root.join(".mysbx")).unwrap();
+        // The parent lives OUTSIDE the repo root, so the refusal under
+        // test is the single-file rule, not the D3 containment check.
+        std::fs::create_dir_all(base.join("outside")).unwrap();
+        std::fs::write(base.join("outside").join("p.toml"), "backend = \"nono\"\n").unwrap();
+        std::fs::write(
+            repo.root.join(".mysbx").join("config.toml"),
+            format!(
+                "parent = \"{}\"\n",
+                base.join("outside").join("p.toml").display()
+            ),
+        )
+        .unwrap();
+
+        let e = load_layers_read_only(&home, None, &repo).unwrap_err();
+        assert!(e.to_string().contains("names a parent"), "{e}");
     }
 
     #[test]

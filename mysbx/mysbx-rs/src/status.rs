@@ -8,7 +8,7 @@
 //! started, the repo is the one the cwd resolves to (D1). Every line
 //! it prints is a fact another verb already owns — the init state is
 //! `require_initialized_sidecar`'s question, the effective
-//! configuration is the merge of `merge::load_layers`, and the
+//! configuration is the merge of `merge::load_layers_read_only`, and the
 //! session/worktree rows are the SAME lines `session list` /
 //! `worktree list` print ([`crate::sessionverbs::list_lines`],
 //! [`crate::worktreeverbs::list_lines`]) — so the overview cannot
@@ -83,8 +83,13 @@ fn detached_line(l: &crate::detach::Listed) -> String {
 ///
 /// Exit codes (cli.md D8): `2` for a wrong command line, `70` when
 /// the repo the cwd resolves to could not be resolved (the inside-
-/// clone refusal fires there). A broken configuration file is `70`
-/// too — the overview refuses to show a merge it cannot compute.
+/// clone refusal fires there) or when a USER or SIDECAR configuration
+/// file is broken — the overview refuses to show a merge it cannot
+/// compute. A broken IN-REPO config is the deliberate exception: its
+/// acceptance line carries a broken marker and the merge simply
+/// excludes the layer, because status's posture is to answer without
+/// a refused run (validation is check/doctor's job — they keep
+/// refusing on any broken layer).
 pub fn run(args: &[String], dry_run: bool) -> i32 {
     // `--dry-run` is accepted and ignored: the verb has no side
     // effects, so there is nothing to preview — the same precedent
@@ -140,20 +145,54 @@ pub fn run(args: &[String], dry_run: bool) -> i32 {
     // absent file loads as the empty layer), so the merge still
     // answers from the user layer — what IS known — while the
     // heading says the sidecar is not inited and a run would be
-    // refused (D13). A broken file is `70`: the overview refuses to
-    // show a merge it cannot compute.
+    // refused (D13).
+    //
+    // A broken IN-REPO config does NOT silence status: the verb's
+    // posture is to answer without a refused run. Its acceptance line
+    // (below) carries a broken marker and the merge computes WITHOUT
+    // the in-repo layer — a run would refuse the file, so no run merge
+    // exists to show; status shows what is knowable and says so. A
+    // broken USER or SIDECAR config still refuses with `70`: those
+    // layers have no acceptance gate to blame, and there is no merge
+    // without them. (check/doctor keep refusing on ANY broken layer —
+    // validation is their job; see the comments in check.rs/doctor.rs.)
     let home = std::env::var_os("HOME").unwrap_or_default();
     let xdg = std::env::var("XDG_CONFIG_HOME").ok();
-    let layers = match merge::load_layers(Path::new(&home), xdg.as_deref(), &repo.sidecar) {
-        Ok(l) => l,
-        Err(e) => {
-            let hint = crate::hint_for_merge_error(&e);
-            return crate::hints::refuse(e, hint);
+    let repo_config_path = crate::repoconfig::config_path(&repo.root);
+    // The in-repo config's acceptance state (repoconfig): the gate a
+    // run would run before reading this layer. Read-only here — no
+    // prompt, no record write.
+    let repo_config_state = crate::repoconfig::acceptance_state(
+        &repo_config_path,
+        &repo.sidecar,
+        Path::new(&home),
+        Some(&repo.root),
+    );
+    let layers = if matches!(
+        repo_config_state,
+        crate::repoconfig::RepoConfigState::Broken(_)
+    ) {
+        // The in-repo layer is excluded — the broken file is reported
+        // in its acceptance line instead of a merge it cannot parse.
+        match merge::load_layers_ext(Path::new(&home), xdg.as_deref(), &repo.sidecar, None, None) {
+            Ok(l) => l,
+            Err(e) => {
+                let hint = crate::hint_for_merge_error(&e);
+                return crate::hints::refuse(e, hint);
+            }
+        }
+    } else {
+        match merge::load_layers_read_only(Path::new(&home), xdg.as_deref(), &repo) {
+            Ok(l) => l,
+            Err(e) => {
+                let hint = crate::hint_for_merge_error(&e);
+                return crate::hints::refuse(e, hint);
+            }
         }
     };
     let merged = match merge::merge(
         layers.user.0.clone(),
-        None,
+        Some((layers.repo.0.clone(), layers.repo.1.as_path())),
         layers.sidecar.0.clone(),
         &layers.user.1,
         &layers.sidecar.1,
@@ -168,12 +207,37 @@ pub fn run(args: &[String], dry_run: bool) -> i32 {
     if !inited {
         p("configuration:  effective from the user layer only — the sidecar is not inited, a run would be refused".to_string());
     }
+    // The acceptance state line: what a run's gate would decide about
+    // this exact file. `Changed` is deliberately phrased "re-ask or
+    // refuse": a NON-interactive run refuses, `--accept-repo-config`
+    // accepts silently — "would prompt" would be true only of the
+    // interactive case.
+    let state_text = match &repo_config_state {
+        crate::repoconfig::RepoConfigState::Absent => "absent".to_owned(),
+        crate::repoconfig::RepoConfigState::Accepted => "accepted".to_owned(),
+        crate::repoconfig::RepoConfigState::Changed => {
+            "changed — a run would re-ask or refuse".to_owned()
+        }
+        crate::repoconfig::RepoConfigState::NotAccepted => "not accepted".to_owned(),
+        crate::repoconfig::RepoConfigState::Broken(reason) => {
+            format!("broken: {reason} — excluded from the merge; a run would refuse")
+        }
+    };
+    p(format!(
+        "repo config:     {} ({state_text})",
+        repo_config_path.display()
+    ));
+
     // Which layer contributed the backend: the merge takes the
-    // sidecar's value over the user layer's (config.md D6), so the
-    // attribution is exactly the layers' own answers.
+    // sidecar's value over the repo's over the user's (config.md D6),
+    // so the attribution is exactly the layers' own answers.
     let backend_line = match (&merged.backend, layers.sidecar.0.backend.is_some()) {
         (Some(_), true) => format!(
             "backend:         {} [sidecar config]",
+            merged.backend.as_deref().unwrap_or_default()
+        ),
+        (Some(_), false) if layers.repo.0.backend.is_some() => format!(
+            "backend:         {} [repo config]",
             merged.backend.as_deref().unwrap_or_default()
         ),
         (Some(_), false) => format!(

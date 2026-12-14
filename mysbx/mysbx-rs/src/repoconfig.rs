@@ -5,12 +5,99 @@
 //! sidecar stores the sha256 of the repo config the operator accepted,
 //! so an edited config must be accepted again before a run uses it.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 pub const RECORD_FILE: &str = "accepted-repo-config.txt";
 
 /// The one file v1 accepts (sha256sum style: hex, two spaces, path).
 pub(crate) const CONFIG_REL_PATH: &str = ".mysbx/config.toml";
+
+/// The one in-repo config file of a repository: `<repo_root>/.mysbx/config.toml`,
+/// spelled from [`CONFIG_REL_PATH`] so the acceptance gate and the
+/// read-only consumers can never drift onto a second spelling.
+pub fn config_path(repo_root: &Path) -> PathBuf {
+    repo_root.join(CONFIG_REL_PATH)
+}
+
+/// The acceptance state of the in-repo config as a READ-ONLY consumer
+/// (`mysbx status`, the tui picker) sees it: what a run's gate would
+/// decide about this exact file, reported without prompting or writing
+/// any record.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum RepoConfigState {
+    /// No `.mysbx/config.toml` in the repo.
+    Absent,
+    /// Present and loadable; its digest matches the acceptance record —
+    /// a run reads it without asking.
+    Accepted,
+    /// Present and loadable; its digest differs from the record — a run
+    /// would re-ask or refuse (a non-interactive run refuses; `--accept-repo-config`
+    /// accepts silently).
+    Changed,
+    /// Present and loadable; no record at all. A missing OR a malformed
+    /// record lands here: [`read_accepted`] fails closed to "not
+    /// accepted", never to acceptance.
+    NotAccepted,
+    /// Present but not loadable — a parse error or the v1 parent-chain
+    /// refusal — so a run would refuse it. The payload is a short
+    /// one-line reason for the report.
+    Broken(String),
+}
+
+/// Compute [`RepoConfigState`] for the in-repo config. `config_path` is
+/// [`config_path`] of the repo root, `sidecar_dir` is where the
+/// acceptance record lives; `home` and `repo_root` feed the load check
+/// exactly as a run's gate uses them (tilde resolution and the parent
+/// containment check).
+pub(crate) fn acceptance_state(
+    config_path: &Path,
+    sidecar_dir: &Path,
+    home: &Path,
+    repo_root: Option<&Path>,
+) -> RepoConfigState {
+    if !config_path.is_file() {
+        return RepoConfigState::Absent;
+    }
+    // The load check comes FIRST: the state answers what a run would
+    // face, and a run faces the load refusal before any gate could
+    // accept the bytes.
+    if let Err(e) = crate::merge::load_repo_layer(config_path, home, repo_root) {
+        return RepoConfigState::Broken(short_reason(strip_repo_prefix(
+            &e.to_string(),
+            config_path,
+        )));
+    }
+    match (hash_repo_config(config_path), read_accepted(sidecar_dir)) {
+        (Ok(h), Some(a)) if a == h => RepoConfigState::Accepted,
+        (Ok(_), Some(_)) => RepoConfigState::Changed,
+        (Ok(_), None) => RepoConfigState::NotAccepted,
+        (Err(e), _) => RepoConfigState::Broken(short_reason(&e)),
+    }
+}
+
+/// Repo-layer load errors all lead with `<path> (repo config): ` — a
+/// report line already prints the path, so the reason keeps only what
+/// follows the prefix.
+fn strip_repo_prefix<'a>(text: &'a str, config_path: &Path) -> &'a str {
+    text.strip_prefix(&format!("{} (repo config): ", config_path.display()))
+        .unwrap_or(text)
+}
+
+/// A one-line, length-capped shortening of a load error, for report
+/// lines that must stay readable: the full text names the file and the
+/// whole reason; the line only needs enough to say WHICH file broke and
+/// roughly WHY.
+fn short_reason(e: &str) -> String {
+    const MAX: usize = 120;
+    let text = e.to_string();
+    let first = text.lines().next().unwrap_or_default();
+    if first.chars().count() <= MAX {
+        first.to_owned()
+    } else {
+        let cut: String = first.chars().take(MAX).collect();
+        format!("{cut}…")
+    }
+}
 
 /// sha256 of the RAW bytes at `path` — not of the parsed config, so
 /// any edit (even a comment) changes the digest.
@@ -145,6 +232,146 @@ mod tests {
         .unwrap();
         assert_eq!(read_accepted(&sidecar).as_deref(), Some(hex));
         let _ = std::fs::remove_dir_all(&sidecar);
+    }
+
+    #[test]
+    fn config_path_is_the_rel_path_under_the_root() {
+        // The single spelling every consumer must use: the same file
+        // the gate writes its record against.
+        assert_eq!(
+            config_path(Path::new("/repo")),
+            Path::new("/repo/.mysbx/config.toml")
+        );
+        assert_eq!(
+            config_path(Path::new("/repo")),
+            Path::new("/repo").join(CONFIG_REL_PATH)
+        );
+    }
+
+    // ---- acceptance_state: the read-only consumers' view ------------
+
+    /// A scratch repo root with `<root>/.mysbx/config.toml` holding
+    /// `body`, plus an empty sidecar dir. Returns `(root, sidecar)`.
+    fn scratch_repo_with_config(
+        name: &str,
+        body: &str,
+    ) -> (std::path::PathBuf, std::path::PathBuf) {
+        let root = scratch(name);
+        std::fs::create_dir_all(root.join(".mysbx")).unwrap();
+        std::fs::write(root.join(CONFIG_REL_PATH), body).unwrap();
+        let sidecar = scratch(&format!("{name}-sidecar"));
+        std::fs::create_dir_all(&sidecar).unwrap();
+        (root, sidecar)
+    }
+
+    fn state_of(root: &Path, sidecar: &Path) -> RepoConfigState {
+        acceptance_state(&config_path(root), sidecar, root, Some(root))
+    }
+
+    #[test]
+    fn state_absent_without_a_repo_config() {
+        let root = scratch("state-absent");
+        std::fs::create_dir_all(&root).unwrap();
+        let sidecar = scratch("state-absent-sidecar");
+        std::fs::create_dir_all(&sidecar).unwrap();
+        assert_eq!(state_of(&root, &sidecar), RepoConfigState::Absent);
+        let _ = std::fs::remove_dir_all(&root);
+        let _ = std::fs::remove_dir_all(&sidecar);
+    }
+
+    #[test]
+    fn state_not_accepted_without_a_record() {
+        let (root, sidecar) =
+            scratch_repo_with_config("state-not-accepted", "backend = \"nono\"\n");
+        assert_eq!(state_of(&root, &sidecar), RepoConfigState::NotAccepted);
+        let _ = std::fs::remove_dir_all(&root);
+        let _ = std::fs::remove_dir_all(&sidecar);
+    }
+
+    #[test]
+    fn state_not_accepted_is_fail_closed_on_a_malformed_record() {
+        // A malformed record reads as NO record (read_accepted returns
+        // None) — the state must fail closed to a re-ask, never to
+        // acceptance.
+        let (root, sidecar) = scratch_repo_with_config("state-malformed", "backend = \"nono\"\n");
+        std::fs::write(sidecar.join(RECORD_FILE), "not a record\n").unwrap();
+        assert_eq!(state_of(&root, &sidecar), RepoConfigState::NotAccepted);
+        let _ = std::fs::remove_dir_all(&root);
+        let _ = std::fs::remove_dir_all(&sidecar);
+    }
+
+    #[test]
+    fn state_accepted_when_the_digest_matches() {
+        let (root, sidecar) = scratch_repo_with_config("state-accepted", "backend = \"nono\"\n");
+        let hash = hash_repo_config(&config_path(&root)).unwrap();
+        write_accepted(&sidecar, CONFIG_REL_PATH, &hash).unwrap();
+        assert_eq!(state_of(&root, &sidecar), RepoConfigState::Accepted);
+        let _ = std::fs::remove_dir_all(&root);
+        let _ = std::fs::remove_dir_all(&sidecar);
+    }
+
+    #[test]
+    fn state_changed_when_an_accepted_file_is_edited() {
+        let (root, sidecar) = scratch_repo_with_config("state-changed", "backend = \"nono\"\n");
+        let hash = hash_repo_config(&config_path(&root)).unwrap();
+        write_accepted(&sidecar, CONFIG_REL_PATH, &hash).unwrap();
+        // Any byte edit — even a comment — changes the digest: a run
+        // would re-ask or refuse.
+        std::fs::write(config_path(&root), "backend = \"nono\"\n# edited\n").unwrap();
+        assert_eq!(state_of(&root, &sidecar), RepoConfigState::Changed);
+        let _ = std::fs::remove_dir_all(&root);
+        let _ = std::fs::remove_dir_all(&sidecar);
+    }
+
+    #[test]
+    fn state_broken_on_an_unparseable_config() {
+        let (root, sidecar) = scratch_repo_with_config("state-broken", "unknown_key = 1\n");
+        match state_of(&root, &sidecar) {
+            RepoConfigState::Broken(reason) => {
+                assert!(!reason.is_empty(), "the reason must say something");
+                assert!(
+                    reason.lines().count() == 1,
+                    "the reason is one line: {reason}"
+                );
+                // The report line prints the path itself: the reason
+                // must not repeat it.
+                assert!(
+                    !reason.contains(config_path(&root).display().to_string().as_str()),
+                    "{reason}"
+                );
+            }
+            other => panic!("expected Broken, got {other:?}"),
+        }
+        let _ = std::fs::remove_dir_all(&root);
+        let _ = std::fs::remove_dir_all(&sidecar);
+    }
+
+    #[test]
+    fn state_broken_on_a_parent_chain_and_says_so() {
+        // The v1 single-file rule: a `parent` in the in-repo config is
+        // refused by the load itself (load_repo_layer), so the state is
+        // Broken even though the file parses as TOML.
+        let base = scratch("state-parent");
+        let root = base.join("repo");
+        std::fs::create_dir_all(root.join(".mysbx")).unwrap();
+        std::fs::create_dir_all(base.join("outside")).unwrap();
+        // The parent lives OUTSIDE the repo root: the containment check
+        // does not fire, so the refusal under test is the single-file
+        // rule itself.
+        std::fs::write(base.join("outside").join("p.toml"), "backend = \"nono\"\n").unwrap();
+        std::fs::write(
+            root.join(CONFIG_REL_PATH),
+            format!(
+                "parent = \"{}\"\n",
+                base.join("outside").join("p.toml").display()
+            ),
+        )
+        .unwrap();
+        match state_of(&root, &base.join("sidecar")) {
+            RepoConfigState::Broken(reason) => assert!(reason.contains("parent"), "{reason}"),
+            other => panic!("expected Broken, got {other:?}"),
+        }
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]

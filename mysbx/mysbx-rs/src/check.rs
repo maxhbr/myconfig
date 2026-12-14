@@ -112,15 +112,20 @@ pub fn run(args: &[String], dry_run: bool) -> i32 {
     };
     let home = std::env::var_os("HOME").unwrap_or_default();
     let xdg = std::env::var("XDG_CONFIG_HOME").ok();
-    let layers = match merge::load_layers(Path::new(&home), xdg.as_deref(), &repo.sidecar) {
+    let layers = match merge::load_layers_read_only(Path::new(&home), xdg.as_deref(), &repo) {
         Ok(l) => l,
         Err(e) => {
+            // DELIBERATE refusal on any broken layer — unlike `status`,
+            // which answers around a broken in-repo config: validation
+            // IS check's job, and a broken layer is exactly the
+            // run-refusal the operator asked about. `status` reports;
+            // `check` adjudicates.
             return crate::hints::refuse(e, crate::hints::CONFIG_BROKEN);
         }
     };
     let merged = match merge::merge(
         layers.user.0,
-        None,
+        Some((layers.repo.0, layers.repo.1.as_path())),
         layers.sidecar.0,
         &layers.user.1,
         &layers.sidecar.1,

@@ -2224,11 +2224,15 @@ fn effective_config() -> Result<(merge::Merged, Check), String> {
                     ),
                 )
             } else {
-                let layers = merge::load_layers(home, xdg.as_deref(), &repo.sidecar)
+                // DELIBERATE refusal on any broken layer — unlike
+                // `status`, which answers around a broken in-repo
+                // config: validation IS doctor's job, and the load
+                // error surfaces as this check's own failure.
+                let layers = merge::load_layers_read_only(home, xdg.as_deref(), &repo)
                     .map_err(|e| e.to_string())?;
                 let merged = merge::merge(
                     layers.user.0,
-                    None,
+                    Some((layers.repo.0, layers.repo.1.as_path())),
                     layers.sidecar.0,
                     &layers.user.1,
                     &layers.sidecar.1,
