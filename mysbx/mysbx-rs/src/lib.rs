@@ -427,10 +427,10 @@ pub fn run(args: Vec<String>) -> i32 {
         // generic run-scoped refusal below, which is what makes the
         // before-the-verb spellings reach the verb at all.
         // `diagnose` sits outside the big refusal arm's verb list
-        // (its flags are its own, D29); a run-scoped `--sidecar` or
-        // `--config` before the verb must not fall through to it and
-        // be silently ignored — refused like every other non-run verb
-        // (cli.md D30, D31).
+        // (its flags are its own, D29); a run-scoped `--sidecar`,
+        // `--config` or `--accept-repo-config` before the verb must not
+        // fall through to it and be silently ignored — refused like
+        // every other non-run verb (cli.md D30, D31, D36).
         Some("diagnose") if flags.sidecar.is_some() => {
             eprintln!("mysbx: --sidecar is not valid with `diagnose`");
             eprintln!("try `mysbx --help`");
@@ -438,6 +438,11 @@ pub fn run(args: Vec<String>) -> i32 {
         }
         Some("diagnose") if flags.config.is_some() => {
             eprintln!("mysbx: --config is not valid with `diagnose`");
+            eprintln!("try `mysbx --help`");
+            2
+        }
+        Some("diagnose") if flags.accept_repo_config => {
+            eprintln!("mysbx: --accept-repo-config is not valid with `diagnose`");
             eprintln!("try `mysbx --help`");
             2
         }
@@ -469,9 +474,10 @@ pub fn run(args: Vec<String>) -> i32 {
         // writes, no pins — so `--verbose` widens the report
         // instead of being refused (the raw JSONL line beside the
         // pretty one) and `--dry-run` is a plain no-op print (the
-        // `status`/`diagnose` precedent). Run-scoped `--sidecar` and
-        // `--config` are refused before it like on `diagnose`, so
-        // the verb reads the sidecar the repo derives.
+        // `status`/`diagnose` precedent). Run-scoped `--sidecar`,
+        // `--config` and `--accept-repo-config` are refused before it
+        // like on `diagnose`, so the verb reads the sidecar the repo
+        // derives.
         Some("watch") if flags.sidecar.is_some() => {
             eprintln!("mysbx: --sidecar is not valid with `watch`");
             eprintln!("try `mysbx --help`");
@@ -479,6 +485,11 @@ pub fn run(args: Vec<String>) -> i32 {
         }
         Some("watch") if flags.config.is_some() => {
             eprintln!("mysbx: --config is not valid with `watch`");
+            eprintln!("try `mysbx --help`");
+            2
+        }
+        Some("watch") if flags.accept_repo_config => {
+            eprintln!("mysbx: --accept-repo-config is not valid with `watch`");
             eprintln!("try `mysbx --help`");
             2
         }

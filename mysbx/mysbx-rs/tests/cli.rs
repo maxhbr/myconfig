@@ -23461,6 +23461,47 @@ fn an_unaccepted_repo_config_refuses_the_run_and_creates_no_record() {
     assert!(!sidecar.join("state").exists(), "the refusal created state");
 }
 
+/// `diagnose` sits outside the big refusal arm's verb list (D36):
+/// the run-scoped `--accept-repo-config` must be refused with the
+/// verb, not silently ignored — and the refusal writes no record.
+#[test]
+fn diagnose_refuses_accept_repo_config_before_the_verb() {
+    let (inv, _repo, sidecar) =
+        fixture_repo_config("gate-diagnose-refuse", "backend = \"bubblewrap\"\n", &[]);
+    let (code, _stdout, stderr) =
+        run_binary_with(&inv, &["--accept-repo-config", "diagnose", "egress"]);
+    assert_eq!(code, 2, "stderr: {stderr}");
+    assert!(
+        stderr.contains("--accept-repo-config is not valid with `diagnose`"),
+        "stderr: {stderr}"
+    );
+    assert!(stderr.contains("try `mysbx --help`"), "stderr: {stderr}");
+    assert!(
+        !repo_config_record(&sidecar).exists(),
+        "the refusal created a record"
+    );
+}
+
+/// `watch` sits outside the big refusal arm's verb list like
+/// `diagnose` (D36): same refusal, same no-record guarantee.
+#[test]
+fn watch_refuses_accept_repo_config_before_the_verb() {
+    let (inv, _repo, sidecar) =
+        fixture_repo_config("gate-watch-refuse", "backend = \"bubblewrap\"\n", &[]);
+    let (code, _stdout, stderr) =
+        run_binary_with(&inv, &["--accept-repo-config", "watch", "egress"]);
+    assert_eq!(code, 2, "stderr: {stderr}");
+    assert!(
+        stderr.contains("--accept-repo-config is not valid with `watch`"),
+        "stderr: {stderr}"
+    );
+    assert!(stderr.contains("try `mysbx --help`"), "stderr: {stderr}");
+    assert!(
+        !repo_config_record(&sidecar).exists(),
+        "the refusal created a record"
+    );
+}
+
 #[test]
 fn a_dry_run_with_the_flag_prints_the_acceptance_and_creates_no_record() {
     // A dry run creates nothing (D9): the acceptance is PRINTED — the
