@@ -130,113 +130,6 @@ in
                 itself.
               '';
             };
-          myconfigCalendarAccountModule =
-            { ... }:
-            {
-              options = {
-                primary = mkOption {
-                  type = types.bool;
-                  default = false;
-                  description = ''
-                    Whether this is the primary calendar. Only one account may
-                    be set as primary.
-                  '';
-                };
-
-                remote = mkOption {
-                  type = types.nullOr (
-                    types.submodule (mkAccountRemoteModule [
-                      "caldav"
-                      "http"
-                    ])
-                  );
-                  default = null;
-                  description = ''
-                    CalDAV server to synchronize this calendar with. Without a
-                    remote, the calendar stays local-only.
-                  '';
-                };
-
-                collections = mkOption {
-                  type = types.nullOr collectionsType;
-                  default = null;
-                  example = [
-                    "personal"
-                    [
-                      "work"
-                      "work-team"
-                      "Work"
-                    ]
-                  ];
-                  description = ''
-                    Collections to synchronize. A plain string uses the same name
-                    locally and remotely; a three-element list is
-                    `[ name remoteName localName ]`. With collections, each one
-                    lives in a subdirectory and khal reads the account in
-                    discovery mode.
-                  '';
-                };
-
-                conflictResolution = mkOption {
-                  type = types.nullOr conflictResolutionType;
-                  default = null;
-                  example = "remote wins";
-                  description = ''
-                    What to do when both sides changed an item. A list is run as
-                    a command.
-                  '';
-                };
-
-                metadata = mkOption {
-                  type = types.listOf types.str;
-                  default = [
-                    "color"
-                    "displayname"
-                  ];
-                  description = ''
-                    Metadata keys `vdirsyncer metasync` synchronizes. Empty for
-                    storages without metadata, e.g. a plain `.ics` feed.
-                  '';
-                };
-
-                primaryCollection = mkOption {
-                  type = types.nullOr types.str;
-                  default = null;
-                  example = "Work";
-                  description = ''
-                    Local name of the collection khal opens by default. Required
-                    when the account has several collections.
-                  '';
-                };
-
-                readOnly = mkOption {
-                  type = types.bool;
-                  default = false;
-                  description = "Keep khal from modifying this calendar.";
-                };
-
-                color = mkOption {
-                  type = types.nullOr types.str;
-                  default = null;
-                  example = "light green";
-                  description = "Color used by khal to display events of this calendar.";
-                };
-
-                addresses = mkOption {
-                  type = types.nullOr (types.listOf types.str);
-                  default = null;
-                  description = ''
-                    Email addresses associated with this calendar, used by khal
-                    to look up the participation status. Defaults to the
-                    account's address and aliases.
-                  '';
-                };
-
-                persistence = mkPersistenceOption;
-
-                homeManagerOverwrites = mkHomeManagerOverwritesOption "calendar";
-              };
-            };
           myconfigContactAccountModule =
             { ... }:
             {
@@ -326,9 +219,13 @@ in
                 };
 
                 calendar = mkOption {
-                  type = types.nullOr (types.submodule myconfigCalendarAccountModule);
+                  type = types.nullOr (types.submodule ../lib/myconfig-calendar-account.nix);
                   default = null;
-                  description = "Calendar of this account.";
+                  description = ''
+                    Calendar of this account. An account is not needed for a
+                    calendar that belongs to nobody in particular, see
+                    `myconfig.calendar.calendars`.
+                  '';
                 };
 
                 contact = mkOption {

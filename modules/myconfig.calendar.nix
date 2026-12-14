@@ -7,6 +7,8 @@
 }:
 let
   osCfg = config.myconfig.calendar;
+
+  calendarAccountModule = ../lib/myconfig-calendar-account.nix;
 in
 {
   options.myconfig = with lib; {
@@ -46,6 +48,18 @@ in
           the home directory.
         '';
       };
+
+      calendars = mkOption {
+        type = types.attrsOf (types.submodule calendarAccountModule);
+        default = { };
+        description = ''
+          Calendars that belong to no account: public `.ics` feeds, subscribed
+          calendars, or standalone CalDAV accounts. They take the same options
+          as `myconfig.accounts.<name>.calendar`, but inherit neither an address
+          nor email credentials, so a public feed needs nothing but a
+          `remote.url`.
+        '';
+      };
     };
   };
 
@@ -67,13 +81,29 @@ in
 
           calendarAccounts = lib.filterAttrs (_: a: a.calendar != null) config.myconfig.accounts;
 
-          toHomeManagerAccount =
-            _name: account:
-            let
+          # Calendars declared on an account and calendars declared on their own
+          # differ only in where their defaults come from (email identity and
+          # credential fallbacks vs. no account at all).
+          allCalendars =
+            lib.mapAttrs (_: account: {
+              inherit account;
               calendar = account.calendar;
-              email = if account.email == null then { } else account.email;
+            }) calendarAccounts
+            // lib.mapAttrs (_: calendar: {
+              account = { };
+              inherit calendar;
+            }) cfg.calendars;
+
+          toHomeManagerAccount =
+            _name: entry:
+            let
+              inherit (entry) account calendar;
+              email = if account.email or null == null then { } else account.email;
 
               defaulted = own: fallback: if own != null then own else fallback;
+
+              accountAddresses =
+                lib.optional (account.address or null != null) account.address ++ (account.aliases or [ ]);
 
               remote =
                 if calendar.remote == null then
@@ -93,7 +123,17 @@ in
                 # `localReadOnly` stays at vdirsyncer's default (writable): a
                 # read-only calendar in khal still gets server-side changes.
                 enable = cfg.syncer == "vdirsyncer" && remote != null && remote.url != null;
-                inherit (calendar) collections conflictResolution metadata;
+                inherit (calendar) collections conflictResolution;
+                metadata =
+                  if calendar.metadata != null then
+                    calendar.metadata
+                  else if remote != null && remote.type == "http" then
+                    [ ]
+                  else
+                    [
+                      "color"
+                      "displayname"
+                    ];
               };
               khal = {
                 enable = khalEnabled;
@@ -101,13 +141,13 @@ in
                 # path, which khal can only find through discovery.
                 type = if calendar.collections == null then "calendar" else "discover";
                 inherit (calendar) color readOnly;
-                addresses = defaulted calendar.addresses ([ account.address ] ++ account.aliases);
+                addresses = defaulted calendar.addresses accountAddresses;
               };
             } calendar.homeManagerOverwrites;
 
-          homeManagerAccounts = lib.mapAttrs toHomeManagerAccount calendarAccounts;
+          homeManagerAccounts = lib.mapAttrs toHomeManagerAccount allCalendars;
 
-          haveAccounts = calendarAccounts != { };
+          haveAccounts = allCalendars != { };
 
           syncEnabled =
             cfg.syncer == "vdirsyncer" && lib.any (a: a.vdirsyncer.enable) (lib.attrValues homeManagerAccounts);
@@ -115,7 +155,7 @@ in
           persistedPaths =
             tree:
             lib.map (name: config.accounts.calendar.accounts.${name}.local.path) (
-              lib.attrNames (lib.filterAttrs (_: a: a.calendar.persistence == tree) calendarAccounts)
+              lib.attrNames (lib.filterAttrs (_: entry: entry.calendar.persistence == tree) allCalendars)
             );
         in
         {
@@ -144,6 +184,11 @@ in
               type = lib.types.str;
               default = osCfg.basePath;
               description = "Defaults to the NixOS-level `myconfig.calendar.basePath`.";
+            };
+            calendars = lib.mkOption {
+              type = lib.types.attrsOf (lib.types.submodule calendarAccountModule);
+              default = osCfg.calendars;
+              description = "Defaults to the NixOS-level `myconfig.calendar.calendars`.";
             };
           };
 
