@@ -2880,16 +2880,17 @@ fn sandbox(flags: Flags, payload: bwrap::Payload, mode: RunMode) -> i32 {
 /// accepted sha256 comes back (`Ok(None)` when there is no file to
 /// accept) so the caller can re-verify the file after loading it.
 fn gate_repo_config(
-    config_path: &Path,
+    repo_root: &Path,
     sidecar_dir: &Path,
     accept: bool,
     dry_run: bool,
     interactive: bool,
 ) -> Result<Option<String>, String> {
-    if !config_path.exists() {
+    let config_path = repoconfig::config_path(repo_root);
+    if !repoconfig::config_exists(repo_root) {
         return Ok(None);
     }
-    let hash = repoconfig::hash_repo_config(config_path)?;
+    let hash = repoconfig::hash_repo_config(&config_path)?;
     let accepted = repoconfig::read_accepted(sidecar_dir);
     if accepted.as_deref() == Some(hash.as_str()) {
         return Ok(Some(hash));
@@ -3118,7 +3119,7 @@ fn sandbox_pipeline(
         None
     } else {
         match gate_repo_config(
-            &repo_config_path,
+            &repo.root,
             &repo.sidecar,
             flags.accept_repo_config,
             dry_run,
@@ -6239,7 +6240,15 @@ fn sandbox_pipeline(
             user_config: &user_config_path,
             user_config_exists,
             repo_config: &repo_config_path,
-            repo_config_exists: repo_config_path.exists(),
+            repo_config_state: if matches!(mode, RunMode::Once) {
+                // cli.md D22/D38: once mode reads no in-repo layer,
+                // so the report must not claim a file it never opened.
+                report::RepoConfigLine::NotRead
+            } else if repoconfig::config_exists(&repo.root) {
+                report::RepoConfigLine::Loaded
+            } else {
+                report::RepoConfigLine::Absent
+            },
             sidecar_config: &sidecar_config_path,
             sidecar_config_exists,
             parent_configs: &parent_configs,
@@ -11867,7 +11876,7 @@ mod tests {
         let hash = repoconfig::hash_repo_config(&config).unwrap();
         repoconfig::write_accepted(&sidecar, repoconfig::CONFIG_REL_PATH, &hash).unwrap();
 
-        let accepted = gate_repo_config(&config, &sidecar, false, false, false).unwrap();
+        let accepted = gate_repo_config(&base.join("repo"), &sidecar, false, false, false).unwrap();
         assert_eq!(accepted.as_deref(), Some(hash.as_str()));
         // The record is untouched — a known hash writes nothing.
         assert_eq!(
@@ -11884,7 +11893,7 @@ mod tests {
         let old = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
         repoconfig::write_accepted(&sidecar, repoconfig::CONFIG_REL_PATH, old).unwrap();
 
-        let accepted = gate_repo_config(&config, &sidecar, true, false, false).unwrap();
+        let accepted = gate_repo_config(&base.join("repo"), &sidecar, true, false, false).unwrap();
         let new_hash = repoconfig::hash_repo_config(&config).unwrap();
         assert_ne!(new_hash, old);
         assert_eq!(accepted.as_deref(), Some(new_hash.as_str()));
@@ -11898,11 +11907,13 @@ mod tests {
 
     #[test]
     fn gate_dry_run_with_the_flag_writes_nothing() {
-        let (base, config, sidecar) = gate_scratch("dry-run", b"[env]\n");
+        let (base, _config, sidecar) = gate_scratch("dry-run", b"[env]\n");
 
-        assert!(gate_repo_config(&config, &sidecar, true, true, false)
-            .unwrap()
-            .is_some());
+        assert!(
+            gate_repo_config(&base.join("repo"), &sidecar, true, true, false)
+                .unwrap()
+                .is_some()
+        );
         // A dry run creates nothing: no record, the next real run
         // asks again.
         assert!(!sidecar.join(repoconfig::RECORD_FILE).exists());
@@ -11915,7 +11926,7 @@ mod tests {
     fn gate_without_flag_and_without_tty_refuses() {
         let (base, config, sidecar) = gate_scratch("no-tty", b"[env]\n");
 
-        let msg = gate_repo_config(&config, &sidecar, false, false, false).unwrap_err();
+        let msg = gate_repo_config(&base.join("repo"), &sidecar, false, false, false).unwrap_err();
         assert!(msg.contains(&config.display().to_string()), "{msg}");
         assert!(msg.contains("--accept-repo-config"), "{msg}");
         assert_eq!(repoconfig::read_accepted(&sidecar), None);
@@ -11934,7 +11945,7 @@ mod tests {
 
         // An absent file has nothing to accept: `None`, no re-check.
         assert_eq!(
-            gate_repo_config(&config, &sidecar, false, false, false).unwrap(),
+            gate_repo_config(&base.join("repo"), &sidecar, false, false, false).unwrap(),
             None
         );
         assert!(!sidecar.exists());

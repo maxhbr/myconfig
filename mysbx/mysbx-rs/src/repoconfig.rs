@@ -19,6 +19,15 @@ pub fn config_path(repo_root: &Path) -> PathBuf {
     repo_root.join(CONFIG_REL_PATH)
 }
 
+/// The ONE predicate for "is the in-repo config there": it counts
+/// only as a regular FILE at [`config_path`] — a directory named
+/// `.mysbx/config.toml` is not a config. The gate, the acceptance
+/// state and the verbose report all ask this, so they can never
+/// disagree about what "present" means.
+pub fn config_exists(repo_root: &Path) -> bool {
+    config_path(repo_root).is_file()
+}
+
 /// The acceptance record itself: `<sidecar_dir>/accepted-repo-config.txt`.
 pub fn record_path(sidecar_dir: &Path) -> PathBuf {
     sidecar_dir.join(RECORD_FILE)
@@ -49,30 +58,30 @@ pub(crate) enum RepoConfigState {
     Broken(String),
 }
 
-/// Compute [`RepoConfigState`] for the in-repo config. `config_path` is
-/// [`config_path`] of the repo root, `sidecar_dir` is where the
-/// acceptance record lives; `home` and `repo_root` feed the load check
-/// exactly as a run's gate uses them (tilde resolution and the parent
-/// containment check).
+/// Compute [`RepoConfigState`] for the in-repo config of `repo_root`
+/// (its config file is [`config_path`] of it); `sidecar_dir` is where
+/// the acceptance record lives; `home` feeds the load check exactly as
+/// a run's gate uses it (tilde resolution and the parent containment
+/// check).
 pub(crate) fn acceptance_state(
-    config_path: &Path,
+    repo_root: &Path,
     sidecar_dir: &Path,
     home: &Path,
-    repo_root: Option<&Path>,
 ) -> RepoConfigState {
-    if !config_path.is_file() {
+    let config_path = config_path(repo_root);
+    if !config_exists(repo_root) {
         return RepoConfigState::Absent;
     }
     // The load check comes FIRST: the state answers what a run would
     // face, and a run faces the load refusal before any gate could
     // accept the bytes.
-    if let Err(e) = crate::merge::load_repo_layer(config_path, home, repo_root) {
+    if let Err(e) = crate::merge::load_repo_layer(&config_path, home, Some(repo_root)) {
         return RepoConfigState::Broken(short_reason(strip_repo_prefix(
             &e.to_string(),
-            config_path,
+            &config_path,
         )));
     }
-    match (hash_repo_config(config_path), read_accepted(sidecar_dir)) {
+    match (hash_repo_config(&config_path), read_accepted(sidecar_dir)) {
         (Ok(h), Some(a)) if a == h => RepoConfigState::Accepted,
         (Ok(_), Some(_)) => RepoConfigState::Changed,
         (Ok(_), None) => RepoConfigState::NotAccepted,
@@ -270,7 +279,7 @@ mod tests {
     }
 
     fn state_of(root: &Path, sidecar: &Path) -> RepoConfigState {
-        acceptance_state(&config_path(root), sidecar, root, Some(root))
+        acceptance_state(root, sidecar, root)
     }
 
     #[test]

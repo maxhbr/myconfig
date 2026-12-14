@@ -23528,6 +23528,38 @@ fn an_unaccepted_repo_config_refuses_the_run_and_creates_no_record() {
     assert!(!sidecar.join("state").exists(), "the refusal created state");
 }
 
+/// cli.md D22/D38: once mode reads no in-repo layer, so the
+/// `--verbose` report must not claim `(loaded)` for a
+/// `.mysbx/config.toml` the run never opened — it says `not read
+/// (once mode)`.
+#[test]
+fn once_verbose_report_never_claims_the_repo_config_is_loaded() {
+    let (inv, repo, sidecar) = fixture_repo_config(
+        "once-verbose-repo-config",
+        "backend = \"bubblewrap\"\n",
+        &["--verbose", "--dry-run"],
+    );
+    let (code, stdout, stderr) = run_once(&inv, &["--verbose", "--dry-run"]);
+    assert_eq!(code, 0, "stdout: {stdout} stderr: {stderr}");
+    let config_path = repo.join(".mysbx").join("config.toml");
+    let config = config_path.display();
+    let report = report_lines(&stdout).join("\n");
+    assert!(
+        report.contains(&format!("{config} (not read (once mode))")),
+        "the report must name the unopened file as not read: {report}"
+    );
+    assert!(
+        !report.contains(&format!("{config} (loaded)")),
+        "the report must not claim a file once mode never opened: {report}"
+    );
+    // Once mode runs no gate: no acceptance line, no record.
+    assert!(!stdout.contains("## accepted"), "{stdout}");
+    assert!(
+        !repo_config_record(&sidecar).exists(),
+        "once mode wrote an acceptance record"
+    );
+}
+
 /// `diagnose` sits outside the big refusal arm's verb list (D36):
 /// the run-scoped `--accept-repo-config` must be refused with the
 /// verb, not silently ignored — and the refusal writes no record.

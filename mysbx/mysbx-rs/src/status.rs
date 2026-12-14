@@ -162,12 +162,8 @@ pub fn run(args: &[String], dry_run: bool) -> i32 {
     // The in-repo config's acceptance state (repoconfig): the gate a
     // run would run before reading this layer. Read-only here — no
     // prompt, no record write.
-    let repo_config_state = crate::repoconfig::acceptance_state(
-        &repo_config_path,
-        &repo.sidecar,
-        Path::new(&home),
-        Some(&repo.root),
-    );
+    let repo_config_state =
+        crate::repoconfig::acceptance_state(&repo.root, &repo.sidecar, Path::new(&home));
     let layers = if matches!(
         repo_config_state,
         crate::repoconfig::RepoConfigState::Broken(_)
