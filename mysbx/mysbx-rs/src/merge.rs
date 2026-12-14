@@ -921,6 +921,16 @@ impl std::fmt::Debug for LoadedLayers {
 }
 
 impl LoadedLayers {
+    /// Fold an in-repo chain the caller loaded itself into the set — the
+    /// `status` path loads the repo layer on its own so its acceptance
+    /// verdict and the merge it prints come from the same bytes.
+    pub(crate) fn with_repo_chain(mut self, chain: ChainLoaded) -> LoadedLayers {
+        self.repo = (chain.config, chain.top);
+        self.repo_parents = chain.parents;
+        self.repo_files = chain.files;
+        self
+    }
+
     /// The loaded layers as [`merge_layers`] consumes them, in
     /// precedence order — the repo layer always present (empty when
     /// the caller named no repo config).
@@ -2948,6 +2958,48 @@ mod tests {
         assert_eq!(layers.repo.0.env.get("FROM_REPO").unwrap(), "1");
         assert_eq!(layers.repo.1, repo.root.join(".mysbx").join("config.toml"));
         assert_eq!(layers.sidecar.0.network, Some(Network::None));
+    }
+
+    #[test]
+    fn with_repo_chain_folds_the_callers_chain_into_the_set() {
+        // The status path loads the repo layer on its own; folding it
+        // in must fill EVERY repo field, not just the pair the merge
+        // consumes — otherwise a future repo field stays silently empty.
+        let base = tmpdir("with-repo-chain");
+        let home = dir(&base, &["home"]);
+        let sd = dir(&base, &["fake-repo.mysbx"]);
+
+        let mut layers = load_layers_ext(&home, None, &sd, None, None).unwrap();
+        assert_eq!(layers.repo.0, Config::default());
+        assert!(layers.repo_parents.is_empty());
+        assert!(layers.repo_files.is_empty());
+
+        let repo_config_path = base.join("repo-config.toml");
+        let parent_path = base.join("parent.toml");
+        std::fs::write(&parent_path, "backend = \"nono\"\n").unwrap();
+        std::fs::write(
+            &repo_config_path,
+            format!(
+                "parent = \"{}\"\n[env]\nFROM_CHAIN = \"1\"\n",
+                parent_path.display()
+            ),
+        )
+        .unwrap();
+        let chain = load_layer_chain(&repo_config_path, "repo", &home, None).unwrap();
+
+        layers = layers.with_repo_chain(chain);
+        assert_eq!(layers.repo.0.backend.as_deref(), Some("nono"));
+        assert_eq!(layers.repo.0.env.get("FROM_CHAIN").unwrap(), "1");
+        assert_eq!(layers.repo.1, repo_config_path);
+        assert_eq!(layers.repo_parents, vec![parent_path.clone()]);
+        assert_eq!(layers.repo_files.len(), 2);
+        assert_eq!(layers.repo_files[0].0, parent_path);
+        assert_eq!(layers.repo_files[1].0, repo_config_path);
+
+        let set = layers.layers();
+        let repo = set.repo.expect("repo layer must be present");
+        assert_eq!(repo.file, repo_config_path);
+        assert_eq!(repo.config, layers.repo.0);
     }
 
     #[test]

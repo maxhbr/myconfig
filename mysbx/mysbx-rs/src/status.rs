@@ -186,7 +186,7 @@ pub fn run(args: &[String], dry_run: bool) -> i32 {
     );
     let (repo_config_state, repo_chain) =
         crate::repoconfig::acceptance_state(&repo.root, &repo.sidecar, repo_layer);
-    let mut layers =
+    let layers =
         match merge::load_layers_ext(Path::new(&home), xdg.as_deref(), &repo.sidecar, None, None) {
             Ok(l) => l,
             Err(e) => {
@@ -197,11 +197,10 @@ pub fn run(args: &[String], dry_run: bool) -> i32 {
     // Fold in the already-loaded in-repo layer. A Broken state carries
     // no chain: the broken file is reported in its acceptance line
     // instead of a merge it cannot parse, and the empty layer stays.
-    if let Some(chain) = repo_chain {
-        layers.repo = (chain.config, chain.top);
-        layers.repo_parents = chain.parents;
-        layers.repo_files = chain.files;
-    }
+    let layers = match repo_chain {
+        Some(chain) => layers.with_repo_chain(chain),
+        None => layers,
+    };
     let merged = match merge::merge_layers(layers.layers(), Path::new(&home)) {
         Ok(m) => m,
         Err(e) => {
