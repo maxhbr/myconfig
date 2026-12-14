@@ -106,6 +106,7 @@ in
           config,
           lib,
           myconfig,
+          myconfigGui,
           ...
         }:
         {
@@ -189,7 +190,7 @@ in
                     # rotation = 90;
                     on-click = lib.concatStringsSep " " (
                       map lib.escapeShellArg (
-                        (import ../../lib/gui-terminal.nix { inherit lib pkgs; }) {
+                        (myconfigGui.guiTerminal) {
                           terminal = cfg.desktop.guiTerminal;
                           name = "gui-mbsync";
                           command = "${mbsync-tmux-session-script}/bin/mbsync-tmux-session";

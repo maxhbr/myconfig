@@ -11,7 +11,11 @@ let
   cfg = config.myconfig;
   user = myconfig.user;
   hmModule = (
-    { config, ... }:
+    {
+      config,
+      myconfigGui,
+      ...
+    }:
     let
       # NOTE: `cfg` is the outer (NixOS) module's `config.myconfig`; the
       # option is declared on the NixOS side, not inside home-manager.
@@ -338,7 +342,7 @@ let
                         rotate = 90;
                         "on-click" =
                           let
-                            terminalArgs = (import ../../../lib/gui-terminal.nix { inherit lib pkgs; }) {
+                            terminalArgs = (myconfigGui.guiTerminal) {
                               terminal = cfg.desktop.guiTerminal;
                               name = "systemd-failed-units";
                               command = "${lib.getExe pkgs.bash}";
@@ -359,7 +363,7 @@ let
                         rotate = 90;
                         "on-click" =
                           let
-                            terminalArgs = (import ../../../lib/gui-terminal.nix { inherit lib pkgs; }) {
+                            terminalArgs = (myconfigGui.guiTerminal) {
                               terminal = cfg.desktop.guiTerminal;
                               name = "systemd-failed-units";
                               command = "${lib.getExe pkgs.bash}";

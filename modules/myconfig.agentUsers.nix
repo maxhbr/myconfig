@@ -15,6 +15,7 @@
   pkgs,
   lib,
   myconfig,
+  myconfigGui,
   ...
 }:
 let
@@ -31,12 +32,10 @@ let
       exec sudo -u ${name} -i -- tmux new-session -A -s ${name}
     '';
 
-  # Shell prelude that makes the GUI launcher detach from the calling shell.
-  detachedGuiLauncher = import ../lib/detached-gui-launcher.nix { inherit lib pkgs; };
-
-  # Central gui-terminal choice, shared by every gui-* wrapper (see
-  # lib/gui-terminal.nix).
-  guiTerminal = import ../lib/gui-terminal.nix { inherit lib pkgs; };
+  # Shell prelude that makes the GUI launcher detach from the calling shell,
+  # and the central gui-terminal choice shared by every gui-* wrapper (both
+  # registered by modules/myconfig.desktop.guiTerminal).
+  inherit (myconfigGui) detachedGuiLauncher guiTerminal;
   selectedTerminal = config.myconfig.desktop.guiTerminal;
 
   # Open a new terminal window (chosen centrally via
@@ -44,7 +43,7 @@ let
   # The terminal runs as the primary user (so it can reach the display),
   # the shell inside switches to the agent via <name>-tmux.
   # When started from an interactive shell the window is detached (see
-  # lib/detached-gui-launcher.nix).
+  # registered by modules/myconfig.desktop.guiTerminal).
   mkAgentGuiTmux =
     name:
     let
@@ -220,7 +219,7 @@ in
     #   <name>-tmux      — run in the current terminal
     #   gui-<name>-tmux — open a new terminal window (chosen centrally via
     #                     myconfig.desktop.guiTerminal, detached from the
-    #                     calling shell, see lib/detached-gui-launcher.nix)
+    #                     calling shell, see myconfig.desktop.guiTerminal)
     # (mkMerge: two definitions of home-manager.users in one module).
     home-manager.users = lib.mkMerge [
       (lib.genAttrs agents (_: { }))

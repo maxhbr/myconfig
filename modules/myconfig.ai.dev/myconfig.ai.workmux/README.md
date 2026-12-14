@@ -122,7 +122,7 @@ bound read-write automatically.
 
 The `gui-<name>-tmux` wrappers from `myconfig.agentUsers` share the
 shell prelude in
-[`../../../lib/detached-gui-launcher.nix`](../../../lib/detached-gui-launcher.nix).
+[`../../myconfig.desktop.guiTerminal/lib/detached-gui-launcher.nix`](../../myconfig.desktop.guiTerminal/lib/detached-gui-launcher.nix).
 Instead of `exec <terminal> …` (terminal chosen centrally via
 `myconfig.desktop.guiTerminal`) it calls `gui_launcher_exec <terminal> …`, which:
 
