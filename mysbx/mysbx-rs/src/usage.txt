@@ -684,6 +684,7 @@ Hint IDs (cli.md D8's exit-70 refusals, bd myconfig-nj1s):
                                        linked worktree, or has no base
                                        branch
     hint.repo-config-not-accepted      the in-repo config changed and
-                                       was not accepted — re-run from
-                                       a terminal, or with
+                                       was not accepted, or changed
+                                       during the run — re-run from a
+                                       terminal, or with
                                        --accept-repo-config

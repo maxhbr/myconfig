@@ -220,7 +220,7 @@ pub const HINTS: &[Hint] = &[
     },
     Hint {
         id: REPO_CONFIG_NOT_ACCEPTED,
-        description: "the in-repo config changed and was not accepted — re-run from a terminal, or with --accept-repo-config",
+        description: "the in-repo config changed and was not accepted, or changed during the run — re-run from a terminal, or with --accept-repo-config",
     },
 ];
 
