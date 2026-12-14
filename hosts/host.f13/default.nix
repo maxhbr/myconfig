@@ -397,6 +397,19 @@ in
           # "himalaya"
         ];
       };
+      calendar = {
+        enable = true;
+        calendars.feiertage = {
+          # "Feiertage in Deutschland", public Google holiday calendar
+          remote = {
+            type = "http";
+            url = "https://calendar.google.com/calendar/ical/de.german%23holiday%40group.v.calendar.google.com/public/basic.ics";
+          };
+          readOnly = true;
+          # re-fetchable public feed, nothing to back up
+          persistence = "cache";
+        };
+      };
       virtualisation.enable = true;
       dev = {
         # compliance.enable = true;
