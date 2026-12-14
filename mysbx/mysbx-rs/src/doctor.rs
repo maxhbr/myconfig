@@ -2207,12 +2207,16 @@ fn effective_config() -> Result<(merge::Merged, Check), String> {
                 let user_path = merge::user_config_path(home, xdg.as_deref());
                 let user = merge::load_layer_chain(&user_path, "user", home, None)
                     .map_err(|e| e.to_string())?;
-                let merged = merge::merge(
-                    user.config,
-                    None,
-                    Config::default(),
-                    &user.top,
-                    &user.top,
+                let merged = merge::merge_layers(
+                    merge::LayerSet {
+                        user: merge::Layer::new(merge::LayerName::User, &user.top, user.config),
+                        repo: None,
+                        sidecar: merge::Layer::new(
+                            merge::LayerName::Sidecar,
+                            &user.top,
+                            Config::default(),
+                        ),
+                    },
                     home,
                 )
                 .map_err(|e| e.to_string())?;
@@ -2230,15 +2234,8 @@ fn effective_config() -> Result<(merge::Merged, Check), String> {
                 // error surfaces as this check's own failure.
                 let layers = merge::load_layers_read_only(home, xdg.as_deref(), &repo)
                     .map_err(|e| e.to_string())?;
-                let merged = merge::merge(
-                    layers.user.0,
-                    Some((layers.repo.0, layers.repo.1.as_path())),
-                    layers.sidecar.0,
-                    &layers.user.1,
-                    &layers.sidecar.1,
-                    home,
-                )
-                .map_err(|e| e.to_string())?;
+                let merged =
+                    merge::merge_layers(layers.layers(), home).map_err(|e| e.to_string())?;
                 let state = if repo.sidecar.join("config.toml").is_file() {
                     "sidecar inited"
                 } else {
@@ -2276,12 +2273,16 @@ fn effective_config() -> Result<(merge::Merged, Check), String> {
             let user_path = merge::user_config_path(home, xdg.as_deref());
             let user = merge::load_layer_chain(&user_path, "user", home, None)
                 .map_err(|e| e.to_string())?;
-            let merged = merge::merge(
-                user.config,
-                None,
-                Config::default(),
-                &user.top,
-                &user.top,
+            let merged = merge::merge_layers(
+                merge::LayerSet {
+                    user: merge::Layer::new(merge::LayerName::User, &user.top, user.config),
+                    repo: None,
+                    sidecar: merge::Layer::new(
+                        merge::LayerName::Sidecar,
+                        &user.top,
+                        Config::default(),
+                    ),
+                },
                 home,
             )
             .map_err(|e| e.to_string())?;

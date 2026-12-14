@@ -78,7 +78,7 @@
 //! what gets mounted is what the path resolves to
 //! (docs/design/config.md D8).
 //!
-//! `merge` returns a distinct `Merged` type so no later code can
+//! `merge_layers` returns a distinct `Merged` type so no later code can
 //! accidentally consume an unmerged layer: `Merged` is the only input
 //! item 4 (the argv builder) accepts. `Config` values are layer *inputs*
 //! and never leave this module's boundary as effective configuration.
@@ -860,7 +860,7 @@ pub(crate) fn load_repo_layer(
 }
 
 /// The loaded layers with the exact paths they were loaded from, so
-/// callers pass truthful file paths to [`merge`] (whose violation messages
+/// callers pass truthful file paths to [`merge_layers`] (whose violation messages
 /// name them) without re-implementing the `$XDG_CONFIG_HOME` fallback —
 /// plus each layer's parent-chain ancestors (docs/design/config.md D29),
 /// in load order (deepest ancestor first), for the consumers that must
@@ -898,6 +898,23 @@ impl std::fmt::Debug for LoadedLayers {
             .field("sidecar", &self.sidecar.1)
             .field("sidecar_parents", &self.sidecar_parents)
             .finish()
+    }
+}
+
+impl LoadedLayers {
+    /// The loaded layers as [`merge_layers`] consumes them, in
+    /// precedence order — the repo layer always present (empty when
+    /// the caller named no repo config).
+    pub fn layers(&self) -> LayerSet {
+        LayerSet {
+            user: Layer::new(LayerName::User, &self.user.1, self.user.0.clone()),
+            repo: Some(Layer::new(
+                LayerName::Repo,
+                &self.repo.1,
+                self.repo.0.clone(),
+            )),
+            sidecar: Layer::new(LayerName::Sidecar, &self.sidecar.1, self.sidecar.0.clone()),
+        }
     }
 }
 
@@ -1230,50 +1247,232 @@ fn canonicalize_git_dirs(cfg: &Config, file: &Path, home: &Path) -> Result<Vec<P
         .collect()
 }
 
-/// Merge the loaded layers (docs/design/config.md D6, D7).
+/// Which configuration layer a [`Layer`] plays (docs/design/config.md
+/// D6: user, then the in-repo config, then the sidecar).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LayerName {
+    /// `$XDG_CONFIG_HOME/mysbx/config.toml` (or `~/.config/mysbx/…`).
+    User,
+    /// The in-repo `<repo>/.mysbx/config.toml` layer.
+    Repo,
+    /// The sidecar `<repo>.mysbx/config.toml` — or the `--config`
+    /// override, which keeps its role and name (cli.md D31).
+    Sidecar,
+}
+
+impl LayerName {
+    /// The role's phrase as the EARLIER layer of a violation — what
+    /// the refusal messages splice in after "the".
+    fn earlier_phrase(self) -> &'static str {
+        match self {
+            LayerName::User => "user config",
+            LayerName::Repo => "repo config",
+            LayerName::Sidecar => "sidecar",
+        }
+    }
+
+    /// The role's phrase as the LATER (violating) layer, the subject
+    /// of the rule sentence. The user layer is never a violator: it
+    /// is the first layer, and nothing precedes it to override.
+    fn later_phrase(self) -> &'static str {
+        match self {
+            LayerName::User => "the user config",
+            LayerName::Repo => "the in-repo config",
+            LayerName::Sidecar => "the sidecar",
+        }
+    }
+}
+
+/// One configuration layer: the role it plays, the file it was
+/// loaded from (named in every violation message, D8), its config.
+#[derive(Debug, Clone)]
+pub struct Layer {
+    pub name: LayerName,
+    pub file: PathBuf,
+    pub config: Config,
+}
+
+impl Layer {
+    pub fn new(name: LayerName, file: impl AsRef<Path>, config: Config) -> Layer {
+        Layer {
+            name,
+            file: file.as_ref().to_path_buf(),
+            config,
+        }
+    }
+}
+
+/// The three layers [`merge_layers`] merges, in position: the user
+/// config, the in-repo config (optional — an absent repo layer
+/// contributes nothing), and the sidecar. A struct instead of a slice
+/// makes the layer count un-forgeable: no length to miscount, no
+/// slot to leave empty by accident.
+#[derive(Debug, Clone)]
+pub struct LayerSet {
+    pub user: Layer,
+    /// The in-repo layer; `None` when the caller named no repo config.
+    pub repo: Option<Layer>,
+    pub sidecar: Layer,
+}
+
+/// The layer pairs the narrowing rules (`network`/`nested-virt`)
+/// compare, in the order the refusals were written: (user, repo),
+/// (repo, sidecar), (user, sidecar). The order is BEHAVIOR: the
+/// first pair in this order that widens is the one that errors, and
+/// its message names that pair's two files — a fold over adjacent
+/// pairs alone would answer some inputs with a different message.
+const NARROWING_PAIRS: [(usize, usize); 3] = [(0, 1), (1, 2), (0, 2)];
+
+/// One `[table]` key-family of the override rule — `[env]` or
+/// `[nix]`: they share the rule, differing only in the message
+/// spelling and the noun the refusal names.
+#[derive(Clone, Copy)]
+enum KeyTable {
+    Env,
+    Nix,
+}
+
+impl KeyTable {
+    /// The message spelling and the noun.
+    fn spelling(self) -> (&'static str, &'static str) {
+        match self {
+            KeyTable::Env => ("env", "variables"),
+            KeyTable::Nix => ("nix", "settings"),
+        }
+    }
+
+    fn of(self, config: &Config) -> &BTreeMap<String, String> {
+        match self {
+            KeyTable::Env => &config.env,
+            KeyTable::Nix => &config.nix,
+        }
+    }
+
+    /// The [`Error::EnvOverride`] key spelling: the bare key for
+    /// `[env]`, the `nix.`-qualified key for `[nix]`.
+    fn error_key(self, key: &str) -> String {
+        match self {
+            KeyTable::Env => key.to_owned(),
+            KeyTable::Nix => format!("nix.{key}"),
+        }
+    }
+}
+
+/// The `[env]`/`[nix]` override rule (module docs: the sidecar-over-
+/// repo asymmetry), written once for every later layer: a USER-set
+/// key is unoverridable; a repo-set key is overridable by the
+/// sidecar. Returns the merged map, user keys first.
+fn merge_key_table(
+    user: &Layer,
+    later: &[&Layer],
+    table: KeyTable,
+) -> Result<BTreeMap<String, String>, Error> {
+    let mut merged = table.of(&user.config).clone();
+    for layer in later {
+        for (key, value) in table.of(&layer.config) {
+            if let Some(user_value) = table.of(&user.config).get(key) {
+                let (name, noun) = table.spelling();
+                // The sidecar's refusals carry the D7 citation; the
+                // repo layer's refusal does not — the wording the
+                // tests assert.
+                let note = match layer.name {
+                    LayerName::Sidecar => " (docs/design/config.md D7)",
+                    _ => "",
+                };
+                return Err(Error::EnvOverride {
+                    key: table.error_key(key),
+                    message: format!(
+                        "{}: [{name}] {key} = {value:?} overrides the user config {}, which sets it to {user_value:?} — {} may introduce new {noun} but must not override user-set ones{note}",
+                        layer.file.display(),
+                        user.file.display(),
+                        layer.name.later_phrase(),
+                    ),
+                });
+            }
+        }
+        merged.extend(
+            table
+                .of(&layer.config)
+                .iter()
+                .map(|(k, v)| (k.clone(), v.clone())),
+        );
+    }
+    Ok(merged)
+}
+
+/// The scalar-layer rule (backend, profile, multiplexer, display,
+/// memory, scratch_size, cpus, pids-limit, store, default-agent,
+/// must-use-session): the LATER layer wins where it decided —
+/// `sidecar.or(repo).or(user)`. No narrowing rule: these keys grant
+/// no host access (cli.md D7, config.md D17, D18, D23, D30, D32,
+/// D35), so a disagreement is resolved, never refused. `None` when
+/// no layer decided — the per-key default is applied at the field.
+fn layer_decision<'a, T>(
+    layers: [&'a Layer; 3],
+    get: impl Fn(&'a Config) -> Option<&'a T>,
+) -> Option<&'a T> {
+    layers.iter().rev().filter_map(|l| get(&l.config)).next()
+}
+
+/// The D15 concatenating-list fold (bd myconfig-97ue): user layer
+/// first, later layers' entries added, duplicates dropped keeping the
+/// FIRST occurrence; a later layer may only ADD (narrow), never
+/// remove.
+fn fold_list<T: Clone + PartialEq>(layers: [&Layer; 3], get: impl Fn(&Config) -> Vec<T>) -> Vec<T> {
+    layers.iter().fold(Vec::new(), |acc, l| {
+        dedupe_first_wins(&acc, &get(&l.config))
+    })
+}
+
+/// Merge the layers (docs/design/config.md D6, D7).
 ///
-/// `repo` is the in-repo `<repo>/.mysbx/config.toml` layer together
-/// with the path it was loaded from, or `None` for the empty layer —
-/// a `None` repo layer contributes nothing, so every key resolves
-/// exactly as the two-layer merge did.
-///
-/// `user_file` and `sidecar_file` are the paths the configs were loaded
-/// from; they appear in every violation message so the user can see which
-/// file to fix.
+/// `set` is the layers in precedence order: user, repo (optional —
+/// an absent repo layer contributes nothing, so every key resolves
+/// exactly as the two-layer merge did), sidecar. Each layer carries
+/// the path it was loaded from; the paths appear in every violation
+/// message so the user can see which file to fix.
 ///
 /// Any file may be absent (then that layer contributes nothing) —
 /// absence was already turned into the empty default layer by
 /// `load_layers`. An absent user config is NOT a restriction on the
-/// sidecar: the sidecar declares its mounts by itself (D7).
+/// sidecar: it declares its mounts by itself (D7).
 ///
 /// `home` is the invoking user's home, used to expand `~/…` paths in
 /// *all* layers; relative paths resolve against each layer's own config
 /// file directory (see the module docs).
-pub fn merge(
-    user: Config,
-    repo: Option<(Config, &Path)>,
-    sidecar: Config,
-    user_file: &Path,
-    sidecar_file: &Path,
-    home: &Path,
-) -> Result<Merged, Error> {
-    let (repo, repo_file) = repo.unwrap_or((Config::default(), Path::new("")));
-    // D8: resolve and canonicalize every path eagerly, before the merge,
-    // so error messages point at the layer that wrote the path, and so
-    // what is stored is the real target of a `~/`, `../` or symlinked
-    // spelling.
-    let user_canon = canonicalize_layer(&user, user_file, home)?;
-    let repo_canon = canonicalize_layer(&repo, repo_file, home)?;
-    let sidecar_canon = canonicalize_layer(&sidecar, sidecar_file, home)?;
-    let approved_git_dirs = canonicalize_git_dirs(&user, user_file, home)?
-        .into_iter()
-        .chain(canonicalize_git_dirs(&sidecar, sidecar_file, home)?)
-        .collect::<Vec<PathBuf>>();
-    // The repo layer's git-dirs get the same D8 validation (a dangling
-    // entry is a hard error naming the file) but do NOT join the
-    // approval set: repo-writable content must not be able to grant its
-    // own `.git` binds (see `Merged::git_dirs`).
-    canonicalize_git_dirs(&repo, repo_file, home)?;
+pub fn merge_layers(set: LayerSet, home: &Path) -> Result<Merged, Error> {
+    // The empty repo layer an absent repo config stands in for: the
+    // default config with the nominal empty path.
+    let empty_repo = Layer::new(LayerName::Repo, PathBuf::new(), Config::default());
+    let repo = set.repo.as_ref().unwrap_or(&empty_repo);
+    let three: [&Layer; 3] = [&set.user, repo, &set.sidecar];
+    // Pair ordering, git-dirs approval exclusion and the empty-layer
+    // slot are positional while the message phrasing comes from
+    // `Layer.name`: a mis-ordered caller must fail loudly in debug
+    // builds instead of silently mis-attributing messages.
+    debug_assert_eq!(set.user.name, LayerName::User);
+    debug_assert_eq!(repo.name, LayerName::Repo);
+    debug_assert_eq!(set.sidecar.name, LayerName::Sidecar);
+
+    // D8: resolve and canonicalize every path eagerly, before the
+    // merge, so error messages point at the layer that wrote the
+    // path — one pass over the layers, in layer order.
+    let mut canon_mounts = Vec::with_capacity(three.len());
+    for layer in three {
+        canon_mounts.push(canonicalize_layer(&layer.config, &layer.file, home)?);
+    }
+
+    // git-dirs (review-2 item 1): the USER and SIDECAR layers join
+    // the approval set, in layer order. The repo layer's entries get
+    // the same D8 validation (a dangling entry is a hard error
+    // naming the file) but are validated LAST and do NOT join the
+    // approval set: repo-writable content must not be able to grant
+    // its own `.git` binds (see `Merged::git_dirs`).
+    let mut approved_git_dirs = Vec::new();
+    for layer in [three[0], three[2]] {
+        approved_git_dirs.extend(canonicalize_git_dirs(&layer.config, &layer.file, home)?);
+    }
+    canonicalize_git_dirs(&three[1].config, &three[1].file, home)?;
 
     // review-3 item 4: the host home is not mounted — not whole, not
     // through an ancestor. `HOME` inside the sandbox is a fresh tmpfs
@@ -1291,207 +1490,86 @@ pub fn merge(
     // against the raw value: the sources are canonical either way, so
     // only the exotic symlinked-home case narrows, never widens.
     let home_canon = std::fs::canonicalize(home).unwrap_or_else(|_| home.to_path_buf());
-    for (canon, _m) in user_canon
-        .iter()
-        .chain(repo_canon.iter())
-        .chain(sidecar_canon.iter())
-    {
-        check_home_exposure(canon, &home_canon)?;
+    for mounts in &canon_mounts {
+        for (canon, _m) in mounts {
+            check_home_exposure(canon, &home_canon)?;
+        }
     }
 
     // network (docs/design/config.md D20; the `public` value, bd
     // myconfig-fvi, sits in the order's middle): ONE key with four
-    // values ordered `none < proxy-only < public < shared`. The merge
-    // takes the STRICTER explicit value across all three layers — a
-    // layer may tighten, never widen an EARLIER layer's decision. A
-    // widening against an earlier layer is the `NetworkUpgrade` hard
-    // error, the message naming the actual file pair. A layer
-    // that does not mention `network` decided nothing (`None`), so the
-    // shared default is applied AFTER the layers, never inside one.
-    if let (Some(user_net), Some(repo_net)) = (user.network, repo.network) {
-        if repo_net > user_net {
-            return Err(Error::NetworkUpgrade {
-                message: format!(
-                    "{}: network = \"{}\" widens the network the user config {} set to \"{}\" — the in-repo config may tighten the network, never widen it (docs/design/config.md D20)",
-                    repo_file.display(),
-                    repo_net,
-                    user_file.display(),
-                    user_net,
-                ),
-            });
+    // values ordered `none < proxy-only < public < shared`. ONE rule
+    // over the layer pairs ([`NARROWING_PAIRS`]): a later layer may
+    // tighten, never widen an EARLIER layer's decision — a widening
+    // is the `NetworkUpgrade` hard error, the message naming the
+    // actual file pair. A layer that does not mention `network`
+    // decided nothing (`None`), so the shared default is applied
+    // AFTER the layers, never inside one.
+    for (i, j) in NARROWING_PAIRS {
+        let (earlier, later) = (three[i], three[j]);
+        if let (Some(earlier_net), Some(later_net)) = (earlier.config.network, later.config.network)
+        {
+            if later_net > earlier_net {
+                return Err(Error::NetworkUpgrade {
+                    message: format!(
+                        "{}: network = \"{}\" widens the network the {} {} set to \"{}\" — {} may tighten the network, never widen it (docs/design/config.md D20)",
+                        later.file.display(),
+                        later_net,
+                        earlier.name.earlier_phrase(),
+                        earlier.file.display(),
+                        earlier_net,
+                        later.name.later_phrase(),
+                    ),
+                });
+            }
         }
     }
-    if let (Some(repo_net), Some(sidecar_net)) = (repo.network, sidecar.network) {
-        if sidecar_net > repo_net {
-            return Err(Error::NetworkUpgrade {
-                message: format!(
-                    "{}: network = \"{}\" widens the network the repo config {} set to \"{}\" — the sidecar may tighten the network, never widen it (docs/design/config.md D20)",
-                    sidecar_file.display(),
-                    sidecar_net,
-                    repo_file.display(),
-                    repo_net,
-                ),
-            });
-        }
-    }
-    if let (Some(user_net), Some(sidecar_net)) = (user.network, sidecar.network) {
-        if sidecar_net > user_net {
-            return Err(Error::NetworkUpgrade {
-                message: format!(
-                    "{}: network = \"{}\" widens the network the user config {} set to \"{}\" — the sidecar may tighten the network, never widen it (docs/design/config.md D20)",
-                    sidecar_file.display(),
-                    sidecar_net,
-                    user_file.display(),
-                    user_net,
-                ),
-            });
-        }
-    }
-    let network = [user.network, repo.network, sidecar.network]
-        .into_iter()
-        .flatten()
+    let network = three
+        .iter()
+        .filter_map(|l| l.config.network)
         .min()
         .unwrap_or(Network::Shared);
 
-    // nested-virt (docs/design/config.md D27): the SAME layer rule as
-    // `network` — an earlier layer's `false` is a deny no later layer
-    // may lift (re-enabling is the NestedVirtUpgrade hard
-    // error), an omitted layer decided nothing, and otherwise any
-    // layer may enable it. The off-by-default of D27 applies AFTER the
-    // layers, never inside one — exactly like `network`'s shared.
-    if user.nested_virt == Some(false) && repo.nested_virt == Some(true) {
-        return Err(Error::NestedVirtUpgrade {
-            message: format!(
-                "{}: nested-virt = true re-enables the nested virtualization the user \
-                 config {} denied with `nested-virt = false` — the in-repo config may \
-                 deny it, never re-enable it (docs/design/config.md D27)",
-                repo_file.display(),
-                user_file.display(),
-            ),
-        });
+    // nested-virt (docs/design/config.md D27): the SAME layer rule
+    // as `network` over the SAME pairs — an earlier layer's `false`
+    // is a deny no later layer may lift (re-enabling is the
+    // NestedVirtUpgrade hard error), an omitted layer decided
+    // nothing, and otherwise any layer may enable it. The
+    // off-by-default of D27 applies AFTER the layers, never inside
+    // one — exactly like `network`'s shared.
+    for (i, j) in NARROWING_PAIRS {
+        let (earlier, later) = (three[i], three[j]);
+        if earlier.config.nested_virt == Some(false) && later.config.nested_virt == Some(true) {
+            return Err(Error::NestedVirtUpgrade {
+                message: format!(
+                    "{}: nested-virt = true re-enables the nested virtualization the {} {} denied with `nested-virt = false` — {} may deny it, never re-enable it (docs/design/config.md D27)",
+                    later.file.display(),
+                    earlier.name.earlier_phrase(),
+                    earlier.file.display(),
+                    later.name.later_phrase(),
+                ),
+            });
+        }
     }
-    if repo.nested_virt == Some(false) && sidecar.nested_virt == Some(true) {
-        return Err(Error::NestedVirtUpgrade {
-            message: format!(
-                "{}: nested-virt = true re-enables the nested virtualization the repo \
-                 config {} denied with `nested-virt = false` — the sidecar may deny it, \
-                 never re-enable it (docs/design/config.md D27)",
-                sidecar_file.display(),
-                repo_file.display(),
-            ),
-        });
-    }
-    if user.nested_virt == Some(false) && sidecar.nested_virt == Some(true) {
-        return Err(Error::NestedVirtUpgrade {
-            message: format!(
-                "{}: nested-virt = true re-enables the nested virtualization the user \
-                 config {} denied with `nested-virt = false` — the sidecar may deny it, \
-                 never re-enable it (docs/design/config.md D27)",
-                sidecar_file.display(),
-                user_file.display(),
-            ),
-        });
-    }
-    let nested_virt = [user.nested_virt, repo.nested_virt, sidecar.nested_virt]
-        .into_iter()
-        .flatten()
-        .any(|v| v);
+    let nested_virt = three.iter().any(|l| l.config.nested_virt == Some(true));
 
-    // env: a later layer may introduce keys; a USER-set key is
-    // unoverridable by the repo AND the sidecar — while the sidecar MAY
-    // override a repo-set key (the feature's core asymmetry: "sidecar
-    // config can overwrite in-repo config"). Every user-conflict
-    // refusal names the user file (see module docs).
-    let mut env = BTreeMap::new();
-    for (key, value) in &user.env {
-        env.insert(key.clone(), value.clone());
-    }
-    for (key, value) in &repo.env {
-        if let Some(user_value) = user.env.get(key) {
-            return Err(Error::EnvOverride {
-                key: key.clone(),
-                message: format!(
-                    "{}: [env] {} = {:?} overrides the user config {}, which sets it to {:?} — the in-repo config may introduce new variables but must not override user-set ones",
-                    repo_file.display(),
-                    key,
-                    value,
-                    user_file.display(),
-                    user_value,
-                ),
-            });
-        }
-        env.insert(key.clone(), value.clone());
-    }
-    for (key, value) in &sidecar.env {
-        if let Some(user_value) = user.env.get(key) {
-            return Err(Error::EnvOverride {
-                key: key.clone(),
-                message: format!(
-                    "{}: [env] {} = {:?} overrides the user config {}, which sets it to {:?} — the sidecar may introduce new variables but must not override user-set ones (docs/design/config.md D7)",
-                    sidecar_file.display(),
-                    key,
-                    value,
-                    user_file.display(),
-                    user_value,
-                ),
-            });
-        }
-        // A repo-set key is OVERRIDABLE here: the sidecar is the
-        // operator's per-repo layer over repo content.
-        env.insert(key.clone(), value.clone());
-    }
-
-    // nix: the same asymmetry as env — user-set keys are unoverridable
-    // by either later layer, the sidecar may override a repo-set key.
-    let mut nix = BTreeMap::new();
-    for (key, value) in &user.nix {
-        nix.insert(key.clone(), value.clone());
-    }
-    for (key, value) in &repo.nix {
-        if let Some(user_value) = user.nix.get(key) {
-            return Err(Error::EnvOverride {
-                key: format!("nix.{key}"),
-                message: format!(
-                    "{}: [nix] {} = {:?} overrides the user config {}, which sets it to {:?} — the in-repo config may introduce new settings but must not override user-set ones",
-                    repo_file.display(),
-                    key,
-                    value,
-                    user_file.display(),
-                    user_value,
-                ),
-            });
-        }
-        nix.insert(key.clone(), value.clone());
-    }
-    for (key, value) in &sidecar.nix {
-        if let Some(user_value) = user.nix.get(key) {
-            return Err(Error::EnvOverride {
-                key: format!("nix.{key}"),
-                message: format!(
-                    "{}: [nix] {} = {:?} overrides the user config {}, which sets it to {:?} — the sidecar may introduce new settings but must not override user-set ones (docs/design/config.md D7)",
-                    sidecar_file.display(),
-                    key,
-                    value,
-                    user_file.display(),
-                    user_value,
-                ),
-            });
-        }
-        // A repo-set key is OVERRIDABLE here, like `[env]`.
-        nix.insert(key.clone(), value.clone());
-    }
+    // env + nix: the override rule, once per key-family
+    // ([`merge_key_table`]) — user layer first, the repo and sidecar
+    // layers checked against the USER map and extending it in order.
+    let env = merge_key_table(three[0], &three[1..], KeyTable::Env)?;
+    let nix = merge_key_table(three[0], &three[1..], KeyTable::Nix)?;
 
     // mounts: every layer declares directly (D7 — the sidecar is
-    // trusted), so they simply concatenate. Mount order is argv order;
-    // user mounts keep their order, the repo mounts follow, then the
-    // sidecar mounts in their order — no sorting, no deduplication, so
-    // when layers name the same path the later bind wins inside
-    // the sandbox. All stored paths are the canonicalized ones (D8):
-    // what gets mounted is what the path resolves to.
-    let mounts: Vec<Mount> = user_canon
+    // trusted), so they simply concatenate. Mount order is argv
+    // order; user mounts keep their order, the repo mounts follow,
+    // then the sidecar mounts in their order — no sorting, no
+    // deduplication, so when layers name the same path the later
+    // bind wins inside the sandbox. All stored paths are the
+    // canonicalized ones (D8): what gets mounted is what the path
+    // resolves to.
+    let mounts: Vec<Mount> = canon_mounts
         .iter()
-        .chain(repo_canon.iter())
-        .chain(sidecar_canon.iter())
+        .flatten()
         .map(|(canon, m)| Mount {
             path: canon.to_string_lossy().into_owned(),
             dest: m.dest.clone(),
@@ -1501,89 +1579,58 @@ pub fn merge(
         })
         .collect();
 
-    // state-dirs (D15): every layer declares, the lists concatenate —
-    // but unlike mounts a repeated entry is NOT two binds: the two
-    // binds would target the same sidecar directory twice, and a
-    // later one could only win with a different (host) source that
-    // the schema makes impossible. Duplicates are therefore dropped,
-    // keeping the FIRST occurrence so the declaration order stays
-    // visible; the entries carry no host paths, so nothing needs
-    // canonicalization (the parser rejected every ambiguous spelling).
-    let state_dirs = dedupe_first_wins(
-        &dedupe_first_wins(&user.state_dirs, &repo.state_dirs),
-        &sidecar.state_dirs,
-    );
+    // The concatenating list families — the D15 fold ([`fold_list`],
+    // bd myconfig-97ue): user layer first, duplicates dropped
+    // keeping the FIRST occurrence; a later layer may only ADD
+    // (narrow), never remove.
+    //
+    // - state-dirs (D15): unlike mounts a repeated entry is NOT two
+    //   binds — the two would target the same sidecar directory
+    //   twice. The entries carry no host paths (the parser rejected
+    //   every ambiguous spelling), so nothing canonicalizes here.
+    // - forward-env: environment variable NAMES, additive onto the
+    //   built-in default (`FORWARDED_ENV_VARS`, lib.rs) at launch,
+    //   never a replacement.
+    // - allow-domains / connect-ports / listen-ports (bd
+    //   myconfig-mo3.1): backend-agnostic — enforcement (or the
+    //   refusal of a backend that cannot enforce the policy) happens
+    //   in the pipeline, not in the merge.
+    // - masked / protected (config.md D37): the hygiene sets; mask
+    //   wins over protect, and repo-side configuration cannot lift a
+    //   host-wide mask.
+    let state_dirs = fold_list(three, |c| c.state_dirs.clone());
+    let forward_env = fold_list(three, |c| c.forward_env.clone());
+    let allow_domains = fold_list(three, |c| c.allow_domains.clone());
+    let connect_ports = fold_list(three, |c| c.connect_ports.clone());
+    let listen_ports = fold_list(three, |c| c.listen_ports.clone());
+    let masked = fold_list(three, |c| c.masked.clone());
+    let protected = fold_list(three, |c| c.protected.clone());
 
-    // forward-env: every layer declares, the lists concatenate like
-    // state-dirs — user layer first, duplicates dropped keeping the
-    // first occurrence. The entries are environment variable NAMES,
-    // not paths and not values: nothing resolves against the host
-    // here, and the values are read from the host environment only
-    // at launch time (`collect_host_env`, lib.rs). The merged list
-    // CONCATENATES onto the built-in default (`FORWARDED_ENV_VARS`,
-    // lib.rs) — additive like `state-dirs`, never a replacement.
-    let forward_env = dedupe_first_wins(
-        &dedupe_first_wins(&user.forward_env, &repo.forward_env),
-        &sidecar.forward_env,
-    );
-
-    // allow-domains / connect-ports / listen-ports (bd
-    // myconfig-mo3.1): every layer declares, the lists concatenate
-    // user layer first and deduplicate keeping the FIRST occurrence —
-    // the same seen-filter as `state-dirs`/`forward-env`. Domains
-    // dedupe by exact string, ports numerically. Backend-agnostic:
-    // enforcement (or the refusal of a backend that cannot enforce
-    // the policy) happens in the pipeline, not in the merge.
-    let allow_domains = dedupe_first_wins(
-        &dedupe_first_wins(&user.allow_domains, &repo.allow_domains),
-        &sidecar.allow_domains,
-    );
-    let connect_ports = dedupe_first_wins(
-        &dedupe_first_wins(&user.connect_ports, &repo.connect_ports),
-        &sidecar.connect_ports,
-    );
-    let listen_ports = dedupe_first_wins(
-        &dedupe_first_wins(&user.listen_ports, &repo.listen_ports),
-        &sidecar.listen_ports,
-    );
-
-    // host-services (docs/design/config.md D34, bd myconfig-db56): the
-    // D15 rule — user layer first, later layers add, dedupe by NAME
-    // keeping the first occurrence. A name in TWO layers with
+    // host-services (docs/design/config.md D34, bd myconfig-db56):
+    // the D15 rule — user layer first, later layers add, dedupe by
+    // NAME keeping the first occurrence. A name in TWO layers with
     // different ports is a REFUSAL, not a first-win: the disagreement
     // is between trusted layers over one selector, and either
-    // resolution would silently drop a row the operator wrote.
-    let host_services_earlier: Vec<HostServiceRow> = user
-        .host_services
-        .iter()
-        .chain(repo.host_services.iter())
-        .cloned()
-        .collect();
-    let host_services = merge_host_services(&host_services_earlier, &sidecar.host_services)?;
+    // resolution would silently drop a row the operator wrote. The
+    // layers feed the same conflict-checking accumulation in order,
+    // so every accumulated row is conflict-checked exactly as before.
+    let host_services = three.iter().try_fold(Vec::new(), |acc, l| {
+        merge_host_services(&acc, &l.config.host_services)
+    })?;
 
     Ok(Merged {
-        backend: sidecar.backend.or(repo.backend).or(user.backend),
+        // backend (cli.md D7: never auto-detected) and every other
+        // scalar: the later layer wins where it decided
+        // ([`layer_decision`]); `Merged`'s field docs carry each key's
+        // rationale.
+        backend: layer_decision(three, |c| c.backend.as_ref()).cloned(),
         network,
         nested_virt,
-        // multiplexer (D17): the later layer wins where it decided,
-        // exactly like `backend` — the key selects the interactive
-        // payload from mysbx's own closure and exposes nothing of the
-        // host, so it needs neither the network's narrow-only rule nor
-        // the `[env]` override refusal. The plain shell when no
-        // layer said anything.
-        multiplexer: sidecar
-            .multiplexer
-            .or(repo.multiplexer)
-            .or(user.multiplexer)
+        multiplexer: layer_decision(three, |c| c.multiplexer.as_ref())
+            .copied()
             .unwrap_or(Multiplexer::None),
-        // display (D18): the later layer wins where it decided, like
-        // `backend` and `multiplexer` — the channel is waypipe-
-        // controlled on both ends, so the key needs no narrowing rule.
-        // Headless (`off`) when no layer said anything.
-        display: sidecar
-            .display
-            .or(repo.display)
-            .or(user.display)
+        display: layer_decision(three, |c| c.display.as_ref())
+            .copied()
             .unwrap_or(Display::Off),
         mounts,
         env,
@@ -1595,70 +1642,26 @@ pub fn merge(
         connect_ports,
         listen_ports,
         host_services,
-        // Resource limits (D23): the later layer wins, like
-        // `multiplexer`.
-        memory: sidecar.memory.or(repo.memory).or(user.memory),
-        scratch_size: sidecar
-            .scratch_size
-            .or(repo.scratch_size)
-            .or(user.scratch_size),
-        cpus: sidecar.cpus.or(repo.cpus).or(user.cpus),
-        pids_limit: sidecar.pids_limit.or(repo.pids_limit).or(user.pids_limit),
-        // store (docs/design/guest-store.md): the later layer wins,
-        // like `multiplexer` — the key selects a store mysbx itself
-        // builds (or the shared host store) and adds no host access,
-        // so it needs no narrowing rule. `None` when no layer
-        // decided: the built-in default is resolved per run
-        // (`Merged::resolved_store`), backend- and pin-shaped.
-        store: sidecar.store.or(repo.store).or(user.store),
-        // profile (config.md D30): the later layer wins where it
-        // decided, like `backend` — the key names a launcher, not
-        // an access grant, so a disagreement is resolved (sidecar
-        // wins), never refused.
-        profile: sidecar.profile.or(repo.profile).or(user.profile),
-        // default-agent (config.md D32): the later layer wins where it
-        // decided, like `multiplexer` — the key names an agent of the
-        // pinned registry (`MYSBX_AGENT_NAMES`/`MYSBX_AGENTS_FILE`),
-        // never a command, so the sidecar wins when it decides and
-        // `None` (no agent) when no layer does. The CLI
-        // resolves the kind against the pin at run time.
-        default_agent: sidecar
-            .default_agent
-            .or(repo.default_agent)
-            .or(user.default_agent),
-        // must-use-session (config.md D35): the later layer wins
-        // where it decided, like `backend` — the key demands clone
-        // mode (an accident barrier, never a host-access grant),
-        // so the sidecar wins when it decides and `false`
-        // when no layer does.
-        must_use_session: sidecar
-            .must_use_session
-            .or(repo.must_use_session)
-            .or(user.must_use_session)
+        memory: layer_decision(three, |c| c.memory.as_ref()).cloned(),
+        scratch_size: layer_decision(three, |c| c.scratch_size.as_ref()).cloned(),
+        cpus: layer_decision(three, |c| c.cpus.as_ref()).cloned(),
+        pids_limit: layer_decision(three, |c| c.pids_limit.as_ref()).copied(),
+        store: layer_decision(three, |c| c.store.as_ref()).copied(),
+        profile: layer_decision(three, |c| c.profile.as_ref()).cloned(),
+        default_agent: layer_decision(three, |c| c.default_agent.as_ref()).cloned(),
+        must_use_session: layer_decision(three, |c| c.must_use_session.as_ref())
+            .copied()
             .unwrap_or(false),
-        // masked/protected (config.md D37): the D15 concatenation
-        // rule — user layer first, later layers' entries added, dedup
-        // keeping the first occurrence. A later layer may only ADD
-        // (narrow): the entries form a set no later layer can
-        // ever shrink, so repo-side configuration cannot lift a
-        // host-wide mask.
-        masked: dedupe_first_wins(
-            &dedupe_first_wins(&user.masked, &repo.masked),
-            &sidecar.masked,
-        ),
-        protected: dedupe_first_wins(
-            &dedupe_first_wins(&user.protected, &repo.protected),
-            &sidecar.protected,
-        ),
+        masked,
+        protected,
         // The provenance of the merged hygiene sets (PR-119 round-2
         // D): the user layer's marker, invalidated the moment a
         // later layer declared a hygiene entry of its own — the seed
         // cannot absorb a repo's explicit narrowing.
-        hygiene_default: user.hygiene_default
-            && repo.masked.is_empty()
-            && repo.protected.is_empty()
-            && sidecar.masked.is_empty()
-            && sidecar.protected.is_empty(),
+        hygiene_default: three[0].config.hygiene_default
+            && three[1..]
+                .iter()
+                .all(|l| l.config.masked.is_empty() && l.config.protected.is_empty()),
     })
 }
 
@@ -1798,6 +1801,26 @@ mod tests {
         format!(
             "[[mounts]]\npath = \"{}\"\nmode = \"{mode}\"\n",
             p.display()
+        )
+    }
+
+    /// The tests' historical argument shape, delegating to
+    /// [`merge_layers`]; an absent repo layer is the empty default.
+    fn merge(
+        user: Config,
+        repo: Option<(Config, &Path)>,
+        sidecar: Config,
+        user_file: &Path,
+        sidecar_file: &Path,
+        home: &Path,
+    ) -> Result<Merged, Error> {
+        merge_layers(
+            LayerSet {
+                user: Layer::new(LayerName::User, user_file, user),
+                repo: repo.map(|(config, file)| Layer::new(LayerName::Repo, file, config)),
+                sidecar: Layer::new(LayerName::Sidecar, sidecar_file, sidecar),
+            },
+            home,
         )
     }
 

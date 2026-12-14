@@ -533,7 +533,7 @@ pub struct Config {
     /// not count as an explicit `shared` (which would make an omitted
     /// sidecar value re-enable what the user config denied,
     /// docs/design/config.md D7). The shared default is applied AFTER
-    /// the merge (see `crate::merge::merge`), never inside a layer.
+    /// the merge (see `crate::merge::merge_layers`), never inside a layer.
     pub network: Option<Network>,
     /// Which multiplexer the *interactive* payload is, instead of a
     /// plain shell (docs/design/config.md D17, cli.md D11). `None`

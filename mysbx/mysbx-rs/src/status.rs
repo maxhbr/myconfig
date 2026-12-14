@@ -190,14 +190,7 @@ pub fn run(args: &[String], dry_run: bool) -> i32 {
             }
         }
     };
-    let merged = match merge::merge(
-        layers.user.0.clone(),
-        Some((layers.repo.0.clone(), layers.repo.1.as_path())),
-        layers.sidecar.0.clone(),
-        &layers.user.1,
-        &layers.sidecar.1,
-        Path::new(&home),
-    ) {
+    let merged = match merge::merge_layers(layers.layers(), Path::new(&home)) {
         Ok(m) => m,
         Err(e) => {
             let hint = crate::hint_for_merge_error(&e);

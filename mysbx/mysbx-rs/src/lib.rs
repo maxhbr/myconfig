@@ -3233,14 +3233,7 @@ fn sandbox_pipeline(
     // override site below, composed like `--backend`'s validation.
     let user_nested_virt = layers.user.0.nested_virt;
     let user_nested_virt_file = layers.user.1.clone();
-    let mut merged = match merge::merge(
-        layers.user.0,
-        Some((layers.repo.0, layers.repo.1.as_path())),
-        layers.sidecar.0,
-        &layers.user.1,
-        &layers.sidecar.1,
-        std::path::Path::new(&home),
-    ) {
+    let mut merged = match merge::merge_layers(layers.layers(), std::path::Path::new(&home)) {
         Ok(m) => m,
         Err(e) => {
             // The merge refusal carries its own hint ID (PR-119
@@ -8774,16 +8767,8 @@ fn ssh_pubkey(args: &[String], dry_run: bool) -> i32 {
     let xdg = std::env::var("XDG_CONFIG_HOME").ok();
     let merged =
         match merge::load_layers_read_only(std::path::Path::new(&home), xdg.as_deref(), &repo)
-            .and_then(|l| {
-                merge::merge(
-                    l.user.0,
-                    Some((l.repo.0, l.repo.1.as_path())),
-                    l.sidecar.0,
-                    &l.user.1,
-                    &l.sidecar.1,
-                    std::path::Path::new(&home),
-                )
-            }) {
+            .and_then(|l| merge::merge_layers(l.layers(), std::path::Path::new(&home)))
+        {
             Ok(m) => m,
             Err(e) => {
                 return crate::hints::refuse(e, crate::hints::CONFIG_BROKEN);
