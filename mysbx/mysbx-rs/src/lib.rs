@@ -43,6 +43,7 @@ pub mod once;
 pub mod podman_gvisor;
 pub mod profile;
 pub mod repo;
+pub mod repoconfig;
 pub mod report;
 pub mod result;
 pub mod session;
