@@ -203,7 +203,6 @@ in
             programs.vdirsyncer.enable = syncEnabled;
             services.vdirsyncer = lib.mkIf syncEnabled {
               enable = true;
-              inherit (config.programs.vdirsyncer) package;
               # mkDefault so an explicit `myconfig.contacts.frequency` wins over
               # this module's default for the shared timer.
               frequency = lib.mkDefault cfg.frequency;

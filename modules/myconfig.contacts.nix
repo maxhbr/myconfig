@@ -126,10 +126,7 @@ in
 
             programs.vdirsyncer.enable = syncEnabled;
             services.vdirsyncer = lib.mkMerge [
-              (lib.mkIf syncEnabled {
-                enable = true;
-                inherit (config.programs.vdirsyncer) package;
-              })
+              (lib.mkIf syncEnabled { enable = true; })
               (lib.mkIf (syncEnabled && cfg.frequency != null) {
                 frequency = cfg.frequency;
               })
