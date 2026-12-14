@@ -78,13 +78,9 @@ const K: [u32; 64] = [
     0x8cc7_0208,
     0x90be_fffa,
     0xa450_6ceb,
-    0xbe_f9_a3f7,
+    0xbef9_a3f7,
     0xc671_78f2,
 ];
-
-fn rotr(x: u32, n: u32) -> u32 {
-    x.rotate_right(n)
-}
 
 fn compress(state: &mut [u32; 8], block: &[u8; 64]) {
     let mut w = [0u32; 64];
@@ -97,8 +93,8 @@ fn compress(state: &mut [u32; 8], block: &[u8; 64]) {
         ]);
     }
     for i in 16..64 {
-        let s0 = rotr(w[i - 15], 7) ^ rotr(w[i - 15], 18) ^ (w[i - 15] >> 3);
-        let s1 = rotr(w[i - 2], 17) ^ rotr(w[i - 2], 19) ^ (w[i - 2] >> 10);
+        let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
+        let s1 = w[i - 2].rotate_right(17) ^ w[i - 2].rotate_right(19) ^ (w[i - 2] >> 10);
         w[i] = w[i - 16]
             .wrapping_add(s0)
             .wrapping_add(w[i - 7])
@@ -107,14 +103,14 @@ fn compress(state: &mut [u32; 8], block: &[u8; 64]) {
 
     let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut h] = *state;
     for i in 0..64 {
-        let s1 = rotr(e, 6) ^ rotr(e, 11) ^ rotr(e, 25);
+        let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
         let ch = (e & f) ^ ((!e) & g);
         let temp1 = h
             .wrapping_add(s1)
             .wrapping_add(ch)
             .wrapping_add(K[i])
             .wrapping_add(w[i]);
-        let s0 = rotr(a, 2) ^ rotr(a, 13) ^ rotr(a, 22);
+        let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
         let maj = (a & b) ^ (a & c) ^ (b & c);
         let temp2 = s0.wrapping_add(maj);
 
@@ -141,26 +137,24 @@ fn compress(state: &mut [u32; 8], block: &[u8; 64]) {
 pub fn sha256(data: &[u8]) -> [u8; 32] {
     let mut state = H;
 
+    for block in data.chunks_exact(64) {
+        compress(&mut state, block.try_into().expect("chunks_exact(64)"));
+    }
+    // The padding block: the tail, the 0x80 separator, zero fill and
+    // the 64-bit big-endian bit length. The separator lands at index
+    // `tail`; when that is 56 or more the padding no longer fits in
+    // one block and spills into a second one.
+    let tail = data.len() % 64;
     let mut chunk = [0u8; 64];
-    let mut filled = 0usize;
-    for &byte in data {
-        chunk[filled] = byte;
-        filled += 1;
-        if filled == 64 {
-            compress(&mut state, &chunk);
-            filled = 0;
-        }
-    }
-
+    chunk[..tail].copy_from_slice(&data[data.len() - tail..]);
     let bit_len = (data.len() as u128).wrapping_mul(8);
-    chunk[filled] = 0x80;
-    filled += 1;
-    if filled > 56 {
-        chunk[filled..].fill(0);
+    chunk[tail] = 0x80;
+    if tail >= 56 {
         compress(&mut state, &chunk);
-        filled = 0;
+        chunk.fill(0);
+    } else {
+        chunk[tail + 1..56].fill(0);
     }
-    chunk[filled..56].fill(0);
     chunk[56..].copy_from_slice(&(bit_len as u64).to_be_bytes());
     compress(&mut state, &chunk);
 
@@ -172,7 +166,13 @@ pub fn sha256(data: &[u8]) -> [u8; 32] {
 }
 
 pub fn sha256_hex(data: &[u8]) -> String {
-    sha256(data).iter().map(|b| format!("{b:02x}")).collect()
+    use std::fmt::Write;
+    let mut out = String::with_capacity(64);
+    for b in sha256(data) {
+        // Writing to a String never fails.
+        let _ = write!(out, "{b:02x}");
+    }
+    out
 }
 
 #[cfg(test)]
@@ -218,6 +218,25 @@ mod tests {
         assert_eq!(
             sha256_hex(&input),
             "31eba51c313a5c08226adf18d4a359cfdfd8d2e816b13f4af952f7ea6584dcfb"
+        );
+    }
+
+    #[test]
+    fn exact_multiple_of_a_block() {
+        // 64 bytes: one whole block, then the padding block alone.
+        assert_eq!(
+            sha256_hex(&vec![0x61u8; 64]),
+            "ffe054fe7ae0cb6dc65c3af9b61d5209f439851db43d0ba5997337df154668eb"
+        );
+    }
+
+    #[test]
+    fn padding_fits_exactly_in_one_block() {
+        // 55 bytes: the 0x80 lands at index 55 and the length field
+        // fills the block exactly — no spill, no empty gap.
+        assert_eq!(
+            sha256_hex(&vec![0x61u8; 55]),
+            "9f4390f8d30c2dd92ec9f095b65e2b9ae9b0a925a5258e241c9f1e910f734318"
         );
     }
 

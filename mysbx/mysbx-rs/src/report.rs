@@ -46,6 +46,20 @@ pub enum RepoConfigLine {
     NotRead,
 }
 
+/// One configuration file the report shows, with the presence fact
+/// the renderer needs next to its path.
+pub struct LayerView<'a> {
+    pub path: &'a Path,
+    pub exists: bool,
+}
+
+/// The in-repo config's report view: the file and the state THIS run
+/// put it in — see [`RepoConfigLine`].
+pub struct RepoConfigView<'a> {
+    pub path: &'a Path,
+    pub state: RepoConfigLine,
+}
+
 /// Everything the report shows. Borrowed, so building it costs nothing
 /// and cannot drift from the values the pipeline actually uses.
 pub struct Report<'a> {
@@ -58,16 +72,14 @@ pub struct Report<'a> {
     /// resolved — `repo::resolve` does not return that — so it says what
     /// it does know: the two paths and whether the sidecar is there.
     pub sidecar_exists: bool,
-    /// The user configuration path `load_layers_ext` used, and whether that
-    /// file exists (an absent file is an empty layer, not an error).
-    pub user_config: &'a Path,
-    pub user_config_exists: bool,
+    /// The user configuration layer: the path `load_layers_ext` used,
+    /// and whether that file exists (an absent file is an empty layer,
+    /// not an error).
+    pub user_config: LayerView<'a>,
     /// The in-repo configuration path `<repo>/.mysbx/config.toml` and
     /// what THIS run did with it — see [`RepoConfigLine`].
-    pub repo_config: &'a Path,
-    pub repo_config_state: RepoConfigLine,
-    pub sidecar_config: &'a Path,
-    pub sidecar_config_exists: bool,
+    pub repo_config: RepoConfigView<'a>,
+    pub sidecar_config: LayerView<'a>,
     /// The parent-chain ancestors that took part in this run's
     /// configuration, in load order (user chain first, then sidecar
     /// chain, deepest ancestor first within each — the sequence the
@@ -179,13 +191,13 @@ pub fn lines(r: &Report<'_>) -> Vec<String> {
     ));
     p(format!(
         "user config:    {} ({})",
-        r.user_config.display(),
-        present(r.user_config_exists)
+        r.user_config.path.display(),
+        present(r.user_config.exists)
     ));
     p(format!(
         "repo config:    {} ({})",
-        r.repo_config.display(),
-        match r.repo_config_state {
+        r.repo_config.path.display(),
+        match r.repo_config.state {
             RepoConfigLine::Loaded => "loaded",
             RepoConfigLine::Absent => "absent — empty layer",
             RepoConfigLine::NotRead => "not read (once mode)",
@@ -193,8 +205,8 @@ pub fn lines(r: &Report<'_>) -> Vec<String> {
     ));
     p(format!(
         "sidecar config: {} ({})",
-        r.sidecar_config.display(),
-        present(r.sidecar_config_exists)
+        r.sidecar_config.path.display(),
+        present(r.sidecar_config.exists)
     ));
     // The parent chains (config.md D29): the report names every file
     // that decided the run — an inherited key is invisible otherwise,
@@ -1132,12 +1144,18 @@ mod tests {
         lines(&Report {
             repo: &repo,
             sidecar_exists: true,
-            user_config: Path::new("/synth/xdg/mysbx/config.toml"),
-            user_config_exists: true,
-            sidecar_config: Path::new("/synth/repo.mysbx/config.toml"),
-            sidecar_config_exists: false,
-            repo_config: Path::new("/synth/repo/.mysbx/config.toml"),
-            repo_config_state: RepoConfigLine::Absent,
+            user_config: LayerView {
+                path: Path::new("/synth/xdg/mysbx/config.toml"),
+                exists: true,
+            },
+            sidecar_config: LayerView {
+                path: Path::new("/synth/repo.mysbx/config.toml"),
+                exists: false,
+            },
+            repo_config: RepoConfigView {
+                path: Path::new("/synth/repo/.mysbx/config.toml"),
+                state: RepoConfigLine::Absent,
+            },
             parent_configs: &[],
             merged: &merged,
             backend_from_cli: false,
@@ -1259,12 +1277,18 @@ mod tests {
         let joined = lines(&Report {
             repo: &repo,
             sidecar_exists: true,
-            user_config: Path::new("/synth/xdg/mysbx/config.toml"),
-            user_config_exists: true,
-            sidecar_config: Path::new("/synth/repo.mysbx/config.toml"),
-            sidecar_config_exists: true,
-            repo_config: Path::new("/synth/repo/.mysbx/config.toml"),
-            repo_config_state: RepoConfigLine::Absent,
+            user_config: LayerView {
+                path: Path::new("/synth/xdg/mysbx/config.toml"),
+                exists: true,
+            },
+            sidecar_config: LayerView {
+                path: Path::new("/synth/repo.mysbx/config.toml"),
+                exists: true,
+            },
+            repo_config: RepoConfigView {
+                path: Path::new("/synth/repo/.mysbx/config.toml"),
+                state: RepoConfigLine::Absent,
+            },
             parent_configs: &[],
             merged: &merged,
             backend_from_cli: false,
@@ -1321,12 +1345,18 @@ mod tests {
         let joined = lines(&Report {
             repo: &repo,
             sidecar_exists: true,
-            user_config: Path::new("/synth/xdg/mysbx/config.toml"),
-            user_config_exists: true,
-            sidecar_config: Path::new("/synth/repo.mysbx/config.toml"),
-            sidecar_config_exists: true,
-            repo_config: Path::new("/synth/repo/.mysbx/config.toml"),
-            repo_config_state: RepoConfigLine::Absent,
+            user_config: LayerView {
+                path: Path::new("/synth/xdg/mysbx/config.toml"),
+                exists: true,
+            },
+            sidecar_config: LayerView {
+                path: Path::new("/synth/repo.mysbx/config.toml"),
+                exists: true,
+            },
+            repo_config: RepoConfigView {
+                path: Path::new("/synth/repo/.mysbx/config.toml"),
+                state: RepoConfigLine::Absent,
+            },
             parent_configs: &[],
             merged: &merged,
             backend_from_cli: false,
@@ -1415,12 +1445,18 @@ mod tests {
             let joined = lines(&Report {
                 repo: &repo,
                 sidecar_exists: true,
-                user_config: Path::new("/synth/xdg/mysbx/config.toml"),
-                user_config_exists: true,
-                sidecar_config: Path::new("/synth/repo.mysbx/config.toml"),
-                sidecar_config_exists: false,
-                repo_config: Path::new("/synth/repo/.mysbx/config.toml"),
-                repo_config_state: RepoConfigLine::Absent,
+                user_config: LayerView {
+                    path: Path::new("/synth/xdg/mysbx/config.toml"),
+                    exists: true,
+                },
+                sidecar_config: LayerView {
+                    path: Path::new("/synth/repo.mysbx/config.toml"),
+                    exists: false,
+                },
+                repo_config: RepoConfigView {
+                    path: Path::new("/synth/repo/.mysbx/config.toml"),
+                    state: RepoConfigLine::Absent,
+                },
                 parent_configs: &[],
                 merged: &merged,
                 backend_from_cli: false,
@@ -1493,12 +1529,18 @@ mod tests {
         let joined = lines(&Report {
             repo: &repo,
             sidecar_exists: true,
-            user_config: Path::new("/synth/xdg/mysbx/config.toml"),
-            user_config_exists: true,
-            sidecar_config: Path::new("/synth/repo.mysbx/config.toml"),
-            sidecar_config_exists: true,
-            repo_config: Path::new("/synth/repo/.mysbx/config.toml"),
-            repo_config_state: RepoConfigLine::Absent,
+            user_config: LayerView {
+                path: Path::new("/synth/xdg/mysbx/config.toml"),
+                exists: true,
+            },
+            sidecar_config: LayerView {
+                path: Path::new("/synth/repo.mysbx/config.toml"),
+                exists: true,
+            },
+            repo_config: RepoConfigView {
+                path: Path::new("/synth/repo/.mysbx/config.toml"),
+                state: RepoConfigLine::Absent,
+            },
             parent_configs: &[],
             merged: &merged,
             backend_from_cli: false,
@@ -1556,12 +1598,18 @@ mod tests {
         let joined = lines(&Report {
             repo: &repo,
             sidecar_exists: false,
-            user_config: Path::new("/synth/xdg/mysbx/config.toml"),
-            user_config_exists: false,
-            sidecar_config: Path::new("/synth/repo.mysbx/config.toml"),
-            sidecar_config_exists: true,
-            repo_config: Path::new("/synth/repo/.mysbx/config.toml"),
-            repo_config_state: RepoConfigLine::Absent,
+            user_config: LayerView {
+                path: Path::new("/synth/xdg/mysbx/config.toml"),
+                exists: false,
+            },
+            sidecar_config: LayerView {
+                path: Path::new("/synth/repo.mysbx/config.toml"),
+                exists: true,
+            },
+            repo_config: RepoConfigView {
+                path: Path::new("/synth/repo/.mysbx/config.toml"),
+                state: RepoConfigLine::Absent,
+            },
             parent_configs: &[],
             merged: &merged,
             backend_from_cli: false,
@@ -1625,12 +1673,18 @@ mod tests {
         let joined = lines(&Report {
             repo: &repo,
             sidecar_exists: true,
-            user_config: Path::new("/synth/xdg/mysbx/config.toml"),
-            user_config_exists: true,
-            sidecar_config: Path::new("/synth/repo.mysbx/config.toml"),
-            sidecar_config_exists: true,
-            repo_config: Path::new("/synth/repo/.mysbx/config.toml"),
-            repo_config_state: RepoConfigLine::Absent,
+            user_config: LayerView {
+                path: Path::new("/synth/xdg/mysbx/config.toml"),
+                exists: true,
+            },
+            sidecar_config: LayerView {
+                path: Path::new("/synth/repo.mysbx/config.toml"),
+                exists: true,
+            },
+            repo_config: RepoConfigView {
+                path: Path::new("/synth/repo/.mysbx/config.toml"),
+                state: RepoConfigLine::Absent,
+            },
             parent_configs: &[],
             merged: &merged,
             backend_from_cli: false,
@@ -1691,12 +1745,18 @@ mod tests {
         let joined = lines(&Report {
             repo: &repo,
             sidecar_exists: true,
-            user_config: Path::new("/synth/xdg/mysbx/config.toml"),
-            user_config_exists: true,
-            sidecar_config: Path::new("/synth/repo.mysbx/config.toml"),
-            sidecar_config_exists: true,
-            repo_config: Path::new("/synth/repo/.mysbx/config.toml"),
-            repo_config_state: RepoConfigLine::Absent,
+            user_config: LayerView {
+                path: Path::new("/synth/xdg/mysbx/config.toml"),
+                exists: true,
+            },
+            sidecar_config: LayerView {
+                path: Path::new("/synth/repo.mysbx/config.toml"),
+                exists: true,
+            },
+            repo_config: RepoConfigView {
+                path: Path::new("/synth/repo/.mysbx/config.toml"),
+                state: RepoConfigLine::Absent,
+            },
             parent_configs: &[],
             merged: &merged,
             backend_from_cli: false,
@@ -1763,12 +1823,18 @@ mod tests {
                 lines(&Report {
                     repo: &repo,
                     sidecar_exists: true,
-                    user_config: Path::new("/synth/xdg/mysbx/config.toml"),
-                    user_config_exists: true,
-                    sidecar_config: Path::new("/synth/repo.mysbx/config.toml"),
-                    sidecar_config_exists: false,
-                    repo_config: Path::new("/synth/repo/.mysbx/config.toml"),
-                    repo_config_state: RepoConfigLine::Absent,
+                    user_config: LayerView {
+                        path: Path::new("/synth/xdg/mysbx/config.toml"),
+                        exists: true,
+                    },
+                    sidecar_config: LayerView {
+                        path: Path::new("/synth/repo.mysbx/config.toml"),
+                        exists: false,
+                    },
+                    repo_config: RepoConfigView {
+                        path: Path::new("/synth/repo/.mysbx/config.toml"),
+                        state: RepoConfigLine::Absent,
+                    },
                     parent_configs: &[],
                     merged: &merged,
                     backend_from_cli: false,
@@ -1864,12 +1930,18 @@ mod tests {
             lines(&Report {
                 repo: &repo,
                 sidecar_exists: true,
-                user_config: Path::new("/synth/xdg/mysbx/config.toml"),
-                user_config_exists: true,
-                sidecar_config: Path::new("/synth/repo.mysbx/config.toml"),
-                sidecar_config_exists: false,
-                repo_config: Path::new("/synth/repo/.mysbx/config.toml"),
-                repo_config_state: RepoConfigLine::Absent,
+                user_config: LayerView {
+                    path: Path::new("/synth/xdg/mysbx/config.toml"),
+                    exists: true,
+                },
+                sidecar_config: LayerView {
+                    path: Path::new("/synth/repo.mysbx/config.toml"),
+                    exists: false,
+                },
+                repo_config: RepoConfigView {
+                    path: Path::new("/synth/repo/.mysbx/config.toml"),
+                    state: RepoConfigLine::Absent,
+                },
                 parent_configs: &[],
                 merged: &merged,
                 backend_from_cli: false,
@@ -1965,12 +2037,18 @@ mod tests {
             lines(&Report {
                 repo: &repo,
                 sidecar_exists: true,
-                user_config: Path::new("/synth/xdg/mysbx/config.toml"),
-                user_config_exists: true,
-                sidecar_config: Path::new("/synth/repo.mysbx/config.toml"),
-                sidecar_config_exists: false,
-                repo_config: Path::new("/synth/repo/.mysbx/config.toml"),
-                repo_config_state: RepoConfigLine::Absent,
+                user_config: LayerView {
+                    path: Path::new("/synth/xdg/mysbx/config.toml"),
+                    exists: true,
+                },
+                sidecar_config: LayerView {
+                    path: Path::new("/synth/repo.mysbx/config.toml"),
+                    exists: false,
+                },
+                repo_config: RepoConfigView {
+                    path: Path::new("/synth/repo/.mysbx/config.toml"),
+                    state: RepoConfigLine::Absent,
+                },
                 parent_configs: &[],
                 merged: &merged,
                 backend_from_cli: false,
@@ -2020,12 +2098,18 @@ mod tests {
         let marked = lines(&Report {
             repo: &repo,
             sidecar_exists: true,
-            user_config: Path::new("/synth/xdg/mysbx/config.toml"),
-            user_config_exists: true,
-            sidecar_config: Path::new("/synth/repo.mysbx/config.toml"),
-            sidecar_config_exists: false,
-            repo_config: Path::new("/synth/repo/.mysbx/config.toml"),
-            repo_config_state: RepoConfigLine::Absent,
+            user_config: LayerView {
+                path: Path::new("/synth/xdg/mysbx/config.toml"),
+                exists: true,
+            },
+            sidecar_config: LayerView {
+                path: Path::new("/synth/repo.mysbx/config.toml"),
+                exists: false,
+            },
+            repo_config: RepoConfigView {
+                path: Path::new("/synth/repo/.mysbx/config.toml"),
+                state: RepoConfigLine::Absent,
+            },
             parent_configs: &[],
             merged: &with_env,
             backend_from_cli: false,
@@ -2060,12 +2144,18 @@ mod tests {
         let refused = lines(&Report {
             repo: &repo,
             sidecar_exists: true,
-            user_config: Path::new("/synth/xdg/mysbx/config.toml"),
-            user_config_exists: true,
-            sidecar_config: Path::new("/synth/repo.mysbx/config.toml"),
-            sidecar_config_exists: false,
-            repo_config: Path::new("/synth/repo/.mysbx/config.toml"),
-            repo_config_state: RepoConfigLine::Absent,
+            user_config: LayerView {
+                path: Path::new("/synth/xdg/mysbx/config.toml"),
+                exists: true,
+            },
+            sidecar_config: LayerView {
+                path: Path::new("/synth/repo.mysbx/config.toml"),
+                exists: false,
+            },
+            repo_config: RepoConfigView {
+                path: Path::new("/synth/repo/.mysbx/config.toml"),
+                state: RepoConfigLine::Absent,
+            },
             parent_configs: &[],
             merged: &merged,
             backend_from_cli: false,
@@ -2136,12 +2226,18 @@ mod tests {
         let out = lines(&Report {
             repo: &repo,
             sidecar_exists: true,
-            user_config: Path::new("/synth/xdg/mysbx/config.toml"),
-            user_config_exists: true,
-            sidecar_config: Path::new("/synth/repo.mysbx/config.toml"),
-            sidecar_config_exists: false,
-            repo_config: Path::new("/synth/repo/.mysbx/config.toml"),
-            repo_config_state: RepoConfigLine::Absent,
+            user_config: LayerView {
+                path: Path::new("/synth/xdg/mysbx/config.toml"),
+                exists: true,
+            },
+            sidecar_config: LayerView {
+                path: Path::new("/synth/repo.mysbx/config.toml"),
+                exists: false,
+            },
+            repo_config: RepoConfigView {
+                path: Path::new("/synth/repo/.mysbx/config.toml"),
+                state: RepoConfigLine::Absent,
+            },
             parent_configs: &[],
             merged: &merged,
             backend_from_cli: false,
@@ -2202,12 +2298,18 @@ mod tests {
         let joined = lines(&Report {
             repo: &repo,
             sidecar_exists: true,
-            user_config: Path::new("/synth/xdg/mysbx/config.toml"),
-            user_config_exists: true,
-            sidecar_config: Path::new("/synth/repo.mysbx/config.toml"),
-            sidecar_config_exists: true,
-            repo_config: Path::new("/synth/repo/.mysbx/config.toml"),
-            repo_config_state: RepoConfigLine::Absent,
+            user_config: LayerView {
+                path: Path::new("/synth/xdg/mysbx/config.toml"),
+                exists: true,
+            },
+            sidecar_config: LayerView {
+                path: Path::new("/synth/repo.mysbx/config.toml"),
+                exists: true,
+            },
+            repo_config: RepoConfigView {
+                path: Path::new("/synth/repo/.mysbx/config.toml"),
+                state: RepoConfigLine::Absent,
+            },
             parent_configs: &[],
             merged: &merged,
             backend_from_cli: false,
@@ -2271,12 +2373,18 @@ mod tests {
         let joined = lines(&Report {
             repo: &repo,
             sidecar_exists: true,
-            user_config: Path::new("/synth/xdg/mysbx/config.toml"),
-            user_config_exists: true,
-            sidecar_config: Path::new("/synth/repo.mysbx/config.toml"),
-            sidecar_config_exists: true,
-            repo_config: Path::new("/synth/repo/.mysbx/config.toml"),
-            repo_config_state: RepoConfigLine::Absent,
+            user_config: LayerView {
+                path: Path::new("/synth/xdg/mysbx/config.toml"),
+                exists: true,
+            },
+            sidecar_config: LayerView {
+                path: Path::new("/synth/repo.mysbx/config.toml"),
+                exists: true,
+            },
+            repo_config: RepoConfigView {
+                path: Path::new("/synth/repo/.mysbx/config.toml"),
+                state: RepoConfigLine::Absent,
+            },
             parent_configs: &[],
             merged: &merged,
             backend_from_cli: false,
@@ -2368,12 +2476,18 @@ mod tests {
         let joined = lines(&Report {
             repo: &repo,
             sidecar_exists: true,
-            user_config: Path::new("/synth/xdg/mysbx/config.toml"),
-            user_config_exists: true,
-            sidecar_config: Path::new("/synth/repo.mysbx/config.toml"),
-            sidecar_config_exists: true,
-            repo_config: Path::new("/synth/repo/.mysbx/config.toml"),
-            repo_config_state: RepoConfigLine::Absent,
+            user_config: LayerView {
+                path: Path::new("/synth/xdg/mysbx/config.toml"),
+                exists: true,
+            },
+            sidecar_config: LayerView {
+                path: Path::new("/synth/repo.mysbx/config.toml"),
+                exists: true,
+            },
+            repo_config: RepoConfigView {
+                path: Path::new("/synth/repo/.mysbx/config.toml"),
+                state: RepoConfigLine::Absent,
+            },
             parent_configs: &[],
             merged: &merged,
             backend_from_cli: false,
@@ -2446,12 +2560,18 @@ mod tests {
             lines(&Report {
                 repo: &repo,
                 sidecar_exists: true,
-                user_config: Path::new("/synth/xdg/mysbx/config.toml"),
-                user_config_exists: true,
-                sidecar_config: Path::new("/synth/repo.mysbx/config.toml"),
-                sidecar_config_exists: false,
-                repo_config: Path::new("/synth/repo/.mysbx/config.toml"),
-                repo_config_state: RepoConfigLine::Absent,
+                user_config: LayerView {
+                    path: Path::new("/synth/xdg/mysbx/config.toml"),
+                    exists: true,
+                },
+                sidecar_config: LayerView {
+                    path: Path::new("/synth/repo.mysbx/config.toml"),
+                    exists: false,
+                },
+                repo_config: RepoConfigView {
+                    path: Path::new("/synth/repo/.mysbx/config.toml"),
+                    state: RepoConfigLine::Absent,
+                },
                 parent_configs: &[],
                 merged,
                 backend_from_cli: false,
@@ -2517,12 +2637,18 @@ mod tests {
             lines(&Report {
                 repo: &repo,
                 sidecar_exists: true,
-                user_config: Path::new("/synth/xdg/mysbx/config.toml"),
-                user_config_exists: true,
-                sidecar_config: Path::new("/synth/repo.mysbx/config.toml"),
-                sidecar_config_exists: false,
-                repo_config: Path::new("/synth/repo/.mysbx/config.toml"),
-                repo_config_state: RepoConfigLine::Absent,
+                user_config: LayerView {
+                    path: Path::new("/synth/xdg/mysbx/config.toml"),
+                    exists: true,
+                },
+                sidecar_config: LayerView {
+                    path: Path::new("/synth/repo.mysbx/config.toml"),
+                    exists: false,
+                },
+                repo_config: RepoConfigView {
+                    path: Path::new("/synth/repo/.mysbx/config.toml"),
+                    state: RepoConfigLine::Absent,
+                },
                 parent_configs: &[],
                 merged,
                 backend_from_cli: false,

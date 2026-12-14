@@ -814,6 +814,7 @@ pub fn load_layers_ext(
         None => ChainLoaded {
             config: Config::default(),
             top: PathBuf::new(),
+            top_text: String::new(),
             parents: Vec::new(),
             files: Vec::new(),
         },
@@ -832,8 +833,8 @@ pub fn load_layers_ext(
     })
 }
 
-/// The read-only consumers' load (status, check, doctor, the tui
-/// picker, ssh-pubkey): the same three layers a run computes, with the
+/// The read-only consumers' load (check, doctor, the tui picker,
+/// ssh-pubkey): the same three layers a run computes, with the
 /// in-repo config ALWAYS participating. Read-only means no acceptance
 /// gate and no record write — a report must answer even before the
 /// config is accepted. A refused repo layer (v1: a `parent` chain)
@@ -942,6 +943,11 @@ pub struct ChainLoaded {
     /// The chain's own file, the path the caller named (not canonicalized
     /// — `LoadedLayers` passes it on to `merge` verbatim).
     pub top: PathBuf,
+    /// The text of [`Self::top`] exactly as THIS load read it — empty
+    /// when the file was absent. Consumers that must derive facts from
+    /// the same bytes the load parsed (the acceptance verdict's digest)
+    /// reuse this instead of reading the file a second time.
+    pub top_text: String,
     /// The chain's ancestors in load order: the deepest ancestor first,
     /// the top's own parent last — the sequence the files were read in.
     /// Empty when the top file names no parent.
@@ -992,6 +998,7 @@ pub fn load_layer_chain(
         return Ok(ChainLoaded {
             config: Config::default(),
             top: start.to_path_buf(),
+            top_text: String::new(),
             parents: Vec::new(),
             files: Vec::new(),
         });
@@ -1008,6 +1015,7 @@ pub fn load_layer_chain(
     let mut seen: Vec<PathBuf> = Vec::new();
     let repo_canon = repo_root.and_then(|r| std::fs::canonicalize(r).ok());
     let mut current = start.to_path_buf();
+    let mut top_text = String::new();
     loop {
         let canon = std::fs::canonicalize(&current).map_err(|e| {
             Error::Load(format!(
@@ -1027,7 +1035,10 @@ pub fn load_layer_chain(
             )));
         }
         seen.push(canon);
-        let mut cfg = load_optional(&current, layer)?;
+        let (mut cfg, text) = load_optional(&current, layer)?;
+        if current.as_path() == start {
+            top_text = text;
+        }
         // Per-file facts are preserved during the fold: a parent's
         // RELATIVE paths resolve against the parent's own directory,
         // not the top file's — so each file's mounts and git-dirs are
@@ -1099,6 +1110,7 @@ pub fn load_layer_chain(
     Ok(ChainLoaded {
         config: folded,
         top,
+        top_text,
         parents,
         files,
     })
@@ -1125,11 +1137,14 @@ pub fn user_config_path(home: &Path, xdg_config_home: Option<&str>) -> PathBuf {
 /// Load one layer; an absent file yields the all-defaults config. Any
 /// other I/O error, and any schema or TOML error, is a hard error that
 /// names the file.
-fn load_optional(path: &Path, layer: &str) -> Result<Config, Error> {
+fn load_optional(path: &Path, layer: &str) -> Result<(Config, String), Error> {
     match std::fs::read_to_string(path) {
         Ok(text) => Config::parse(&text)
+            .map(|config| (config, text))
             .map_err(|e| Error::Load(format!("{} ({} config): {e}", path.display(), layer))),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Config::default()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            Ok((Config::default(), String::new()))
+        }
         Err(e) => Err(Error::Load(format!(
             "{} ({} config): cannot read: {e}",
             path.display(),

@@ -5,6 +5,7 @@
 //! sidecar stores the sha256 of the repo config the operator accepted,
 //! so an edited config must be accepted again before a run uses it.
 
+use crate::merge;
 use std::path::{Path, PathBuf};
 
 pub const RECORD_FILE: &str = "accepted-repo-config.txt";
@@ -69,44 +70,56 @@ pub(crate) struct BrokenRepoConfig {
 }
 
 /// Compute [`RepoConfigState`] for the in-repo config of `repo_root`
-/// (its config file is [`config_path`] of it); `sidecar_dir` is where
-/// the acceptance record lives; `home` feeds the load check exactly as
-/// a run's gate uses it (tilde resolution and the parent containment
-/// check).
+/// (its config file is [`config_path`] of it) from the repo layer the
+/// caller ALREADY loaded: one read, one hash, one parse — the state,
+/// its digest and the layer a caller folds into its merge all come
+/// from the same bytes, so a report can never print a state computed
+/// from different bytes than the merge it shows. `sidecar_dir` is
+/// where the acceptance record lives.
+///
+/// Returns the state and the loaded chain — the layer to fold into a
+/// merge (`None` only for [`RepoConfigState::Broken`], whose layer a
+/// run would exclude).
 pub(crate) fn acceptance_state(
     repo_root: &Path,
     sidecar_dir: &Path,
-    home: &Path,
-) -> RepoConfigState {
+    loaded: Result<merge::ChainLoaded, merge::Error>,
+) -> (RepoConfigState, Option<merge::ChainLoaded>) {
     let config_path = config_path(repo_root);
+    let chain = match loaded {
+        Ok(c) => c,
+        // The load check comes FIRST: the state answers what a run
+        // would face, and a run faces the load refusal before any
+        // gate could accept the bytes.
+        Err(e) => {
+            return (
+                RepoConfigState::Broken(broken_from_load_error(&config_path, &e)),
+                None,
+            )
+        }
+    };
     if !config_exists(repo_root) {
-        return RepoConfigState::Absent;
+        // An absent file's chain is the empty layer with the nominal
+        // path — the shape the read-only load produces for it.
+        return (RepoConfigState::Absent, Some(chain));
     }
-    // The load check comes FIRST: the state answers what a run would
-    // face, and a run faces the load refusal before any gate could
-    // accept the bytes.
-    if let Err(e) = crate::merge::load_repo_layer(&config_path, home, Some(repo_root)) {
-        return RepoConfigState::Broken(broken_from_load_error(&config_path, &e));
-    }
-    match record_verdict(repo_root, sidecar_dir) {
-        Ok(Some(RecordVerdict::Accepted { .. })) => RepoConfigState::Accepted,
-        Ok(Some(RecordVerdict::Changed { .. })) => RepoConfigState::Changed,
-        Ok(Some(RecordVerdict::NotAccepted { .. })) => RepoConfigState::NotAccepted,
-        Ok(None) => RepoConfigState::Absent,
-        Err(e) => RepoConfigState::Broken(BrokenRepoConfig {
-            path: config_path.clone(),
-            reason: short_reason(&e),
-        }),
-    }
+    // One hash — of the exact bytes the load parsed — classified by
+    // the ONE decision point every consumer shares.
+    let hash = crate::sha256::sha256_hex(chain.top_text.as_bytes());
+    let state = match verdict(&hash, read_accepted(sidecar_dir)) {
+        RecordVerdict::Accepted { .. } => RepoConfigState::Accepted,
+        RecordVerdict::Changed { .. } => RepoConfigState::Changed,
+        RecordVerdict::NotAccepted { .. } => RepoConfigState::NotAccepted,
+    };
+    (state, Some(chain))
 }
 
-/// The record-only verdict for the in-repo config — the ONE decision
-/// point that classifies a present config against the acceptance
-/// record: one hash of the file, one read of the record, no load
-/// check. Both consumers derive their wording from this: the run gate
-/// (`gate_repo_config` in lib.rs) and [`acceptance_state`], so run and
-/// `status` can never disagree about the no-record vs changed-record
-/// distinction.
+/// The record-only verdict for the in-repo config: one hash of the
+/// file, one read of the record, no load check. The run gate
+/// (`gate_repo_config` in lib.rs) takes this; [`acceptance_state`]
+/// shares the classification ([`verdict`]) with a digest it already
+/// has, so run and `status` can never disagree about the no-record
+/// vs changed-record distinction.
 pub(crate) fn record_verdict(
     repo_root: &Path,
     sidecar_dir: &Path,
@@ -115,15 +128,24 @@ pub(crate) fn record_verdict(
         return Ok(None);
     }
     let hash = hash_repo_config(&config_path(repo_root))?;
-    let accepted = read_accepted(sidecar_dir);
-    Ok(Some(match accepted {
-        Some(a) if a == hash => RecordVerdict::Accepted { digest: hash },
+    Ok(Some(verdict(&hash, read_accepted(sidecar_dir))))
+}
+
+/// The ONE decision point that classifies a present config's digest
+/// against the acceptance record.
+fn verdict(digest: &str, accepted: Option<String>) -> RecordVerdict {
+    match accepted {
+        Some(a) if a == digest => RecordVerdict::Accepted {
+            digest: digest.to_owned(),
+        },
         Some(a) => RecordVerdict::Changed {
             accepted: a,
-            digest: hash,
+            digest: digest.to_owned(),
         },
-        None => RecordVerdict::NotAccepted { digest: hash },
-    }))
+        None => RecordVerdict::NotAccepted {
+            digest: digest.to_owned(),
+        },
+    }
 }
 
 /// The verdict of [`record_verdict`]: what the acceptance record says
@@ -201,8 +223,7 @@ fn broken_from_load_error(config_path: &Path, e: &crate::merge::Error) -> Broken
 /// roughly WHY.
 fn short_reason(e: &str) -> String {
     const MAX: usize = 120;
-    let text = e.to_string();
-    let first = text.lines().next().unwrap_or_default();
+    let first = e.lines().next().unwrap_or_default();
     if first.chars().count() <= MAX {
         first.to_owned()
     } else {
@@ -225,7 +246,7 @@ pub fn read_accepted(sidecar_dir: &Path) -> Option<String> {
     let text = std::fs::read_to_string(record_path(sidecar_dir)).ok()?;
     let mut accepted = None;
     for line in text.lines() {
-        let line = line.trim_end();
+        // `str::lines` already strips the `\r` of a CRLF record.
         if line.trim().is_empty() {
             continue;
         }
@@ -240,15 +261,15 @@ pub fn read_accepted(sidecar_dir: &Path) -> Option<String> {
     accepted
 }
 
-/// Rewrite the record with `rel_path` accepted at digest `hex`.
-pub fn write_accepted(sidecar_dir: &Path, rel_path: &str, hex: &str) -> Result<(), String> {
+/// Rewrite the record with [`CONFIG_REL_PATH`] accepted at digest `hex`.
+pub fn write_accepted(sidecar_dir: &Path, hex: &str) -> Result<(), String> {
     if !is_hex64(hex) {
         return Err(format!("not a sha256 hex digest: {hex}"));
     }
     std::fs::create_dir_all(sidecar_dir)
         .map_err(|e| format!("cannot create {}: {e}", sidecar_dir.display()))?;
     let record = record_path(sidecar_dir);
-    std::fs::write(&record, format!("{hex}  {rel_path}\n"))
+    std::fs::write(&record, format!("{hex}  {CONFIG_REL_PATH}\n"))
         .map_err(|e| format!("cannot write {}: {e}", record.display()))
 }
 
@@ -298,7 +319,7 @@ mod tests {
     fn round_trip() {
         let sidecar = scratch("roundtrip");
         let hex = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
-        write_accepted(&sidecar, CONFIG_REL_PATH, hex).unwrap();
+        write_accepted(&sidecar, hex).unwrap();
         assert_eq!(read_accepted(&sidecar).as_deref(), Some(hex));
 
         let on_disk = std::fs::read_to_string(sidecar.join(RECORD_FILE)).unwrap();
@@ -354,10 +375,6 @@ mod tests {
             config_path(Path::new("/repo")),
             Path::new("/repo/.mysbx/config.toml")
         );
-        assert_eq!(
-            config_path(Path::new("/repo")),
-            Path::new("/repo").join(CONFIG_REL_PATH)
-        );
     }
 
     // ---- acceptance_state: the read-only consumers' view ------------
@@ -377,7 +394,8 @@ mod tests {
     }
 
     fn state_of(root: &Path, sidecar: &Path) -> RepoConfigState {
-        acceptance_state(root, sidecar, root)
+        let loaded = crate::merge::load_repo_layer(&config_path(root), root, Some(root));
+        acceptance_state(root, sidecar, loaded).0
     }
 
     #[test]
@@ -416,7 +434,7 @@ mod tests {
     fn state_accepted_when_the_digest_matches() {
         let (root, sidecar) = scratch_repo_with_config("state-accepted", "backend = \"nono\"\n");
         let hash = hash_repo_config(&config_path(&root)).unwrap();
-        write_accepted(&sidecar, CONFIG_REL_PATH, &hash).unwrap();
+        write_accepted(&sidecar, &hash).unwrap();
         assert_eq!(state_of(&root, &sidecar), RepoConfigState::Accepted);
         let _ = std::fs::remove_dir_all(&root);
         let _ = std::fs::remove_dir_all(&sidecar);
@@ -426,7 +444,7 @@ mod tests {
     fn state_changed_when_an_accepted_file_is_edited() {
         let (root, sidecar) = scratch_repo_with_config("state-changed", "backend = \"nono\"\n");
         let hash = hash_repo_config(&config_path(&root)).unwrap();
-        write_accepted(&sidecar, CONFIG_REL_PATH, &hash).unwrap();
+        write_accepted(&sidecar, &hash).unwrap();
         // Any byte edit — even a comment — changes the digest: a run
         // would re-ask or refuse.
         std::fs::write(config_path(&root), "backend = \"nono\"\n# edited\n").unwrap();
@@ -536,7 +554,14 @@ mod tests {
     fn a_different_rel_path_is_ignored() {
         let sidecar = scratch("other-rel");
         let hex = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
-        write_accepted(&sidecar, "other/config.toml", hex).unwrap();
+        // Written by hand: a record line for a FOREIGN rel_path is the
+        // one shape `write_accepted` no longer produces.
+        std::fs::create_dir_all(&sidecar).unwrap();
+        std::fs::write(
+            sidecar.join(RECORD_FILE),
+            format!("{hex}  other/config.toml\n"),
+        )
+        .unwrap();
         assert_eq!(read_accepted(&sidecar), None);
         let _ = std::fs::remove_dir_all(&sidecar);
     }

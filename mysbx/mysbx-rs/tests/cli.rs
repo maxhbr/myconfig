@@ -19844,6 +19844,14 @@ fn run_once(inv: &Invocation, args: &[&str]) -> (i32, String, String) {
     )
 }
 
+/// [`spawn_once`] with an explicit stdin: the gate tests pin it to
+/// /dev/null so a tty harness can never reach the prompt path.
+fn spawn_once_with_stdin(inv: &Invocation, args: &[&str], stdin: std::process::Stdio) -> Command {
+    let mut cmd = spawn_once(inv, args);
+    cmd.stdin(stdin);
+    cmd
+}
+
 /// The repo WITHOUT a sidecar: once-mode must run where the plain
 /// form refuses (D13's exception, cli.md D22), and the host must be
 /// untouched afterwards — no `<repo>.mysbx`, no `<repo>__worktrees`.
@@ -23724,17 +23732,11 @@ fn once_mode_never_reads_or_accepts_the_repo_config() {
     // As `spawn_once`, but with the gate's stdin pin: once-mode reads
     // nothing persistent, yet the pin keeps a tty harness from
     // ever reaching a prompt path.
-    let runtime = inv.home.join("runtime");
-    std::fs::create_dir_all(&runtime).unwrap();
-    std::fs::create_dir_all(inv.xdg.join("mysbx")).unwrap();
-    std::fs::write(
-        inv.xdg.join("mysbx").join("config.toml"),
-        "backend = \"bubblewrap\"\n",
-    )
-    .unwrap();
-    let mut cmd = spawn_gate(&inv, &["--dry-run"]);
-    cmd.env("MYSBX_ONCE", "1").env("XDG_RUNTIME_DIR", &runtime);
-    let (code, stdout, stderr) = run_command(cmd);
+    let (code, stdout, stderr) = run_command(spawn_once_with_stdin(
+        &inv,
+        &["--dry-run"],
+        std::process::Stdio::null(),
+    ));
     assert_eq!(code, 0, "stderr: {stderr}");
     assert!(!stdout.contains("## accepted"), "{stdout}");
     assert!(!stderr.contains("repo-config"), "{stderr}");
@@ -23760,15 +23762,15 @@ fn the_accepted_repo_config_decides_the_run() {
     assert!(repo_config_record(&sidecar).exists());
 
     // The channel pins a proxy-only dry run needs (D20): with them
-    // the argv prints — carrying the repo layer's table.
-    let runtime = std::env::temp_dir().join(format!("mysbx-rt-gate-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&runtime);
+    // the argv prints — carrying the repo layer's table. The runtime
+    // root is the fixture home's, like every other runtime-dir pin in
+    // this file.
+    let runtime = inv.home.join("runtime");
     std::fs::create_dir_all(&runtime).unwrap();
     let mut cmd = spawn_proxy_only(&inv, &["--dry-run"]);
     cmd.env("XDG_RUNTIME_DIR", &runtime);
     cmd.stdin(std::process::Stdio::null());
     let (code, stdout, stderr) = run_command(cmd);
-    let _ = std::fs::remove_dir_all(&runtime);
     assert_eq!(code, 0, "stderr: {stderr}");
     assert!(
         stdout.contains("--allow-domain") && stdout.contains("api.openai.com"),
@@ -24032,7 +24034,7 @@ fn status_names_the_repo_config_acceptance_state() {
                 } else {
                     repo_config_hash(&repo)
                 };
-                mysbx::repoconfig::write_accepted(&sidecar, ".mysbx/config.toml", &hex).unwrap();
+                mysbx::repoconfig::write_accepted(&sidecar, &hex).unwrap();
             }
             false => {}
         }

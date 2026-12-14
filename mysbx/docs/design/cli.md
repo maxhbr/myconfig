@@ -1451,7 +1451,11 @@ the sidecar, and an edit re-asks (config.md D38). This flag is the
 non-interactive answer of the gate: `mysbx --accept-repo-config` and
 `mysbx run --accept-repo-config -- CMD` accept the file as it stands
 and record its sha256 in the sidecar; later runs read the config
-until it changes again.
+until it changes again. This is a TRUST judgment, distinct from the
+validity judgment `check` (D34) makes: `check` reports a configuration
+as valid even when its in-repo layer is unaccepted — intended, because
+check adjudicates the config's validity while the gate adjudicates
+trust, and a run still refuses at this gate.
 
 **A bare boolean, the `--config` position rule.** The flag takes no
 value and is accepted before the verb and after it for `run` — the

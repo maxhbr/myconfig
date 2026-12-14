@@ -8,8 +8,9 @@
 //! started, the repo is the one the cwd resolves to (D1). Every line
 //! it prints is a fact another verb already owns — the init state is
 //! `require_initialized_sidecar`'s question, the effective
-//! configuration is the merge of `merge::load_layers_read_only`, and the
-//! session/worktree rows are the SAME lines `session list` /
+//! configuration is the merge of the layers the run's own loaders
+//! produce, and the session/worktree rows are the SAME lines
+//! `session list` /
 //! `worktree list` print ([`crate::sessionverbs::list_lines`],
 //! [`crate::worktreeverbs::list_lines`]) — so the overview cannot
 //! drift from the verbs it summarizes.
@@ -34,6 +35,19 @@ use std::path::Path;
 /// The verb's own usage line, printed by its usage errors (the same
 /// pairing rule usage.txt follows, cli.md D5).
 const USAGE_STATUS: &str = "usage: mysbx status";
+
+/// Which layer contributed the backend: the merge takes the sidecar's
+/// value over the repo's over the user's (config.md D6), so the
+/// attribution is exactly the layers' own answers.
+fn attribution(layers: &merge::LoadedLayers) -> &'static str {
+    if layers.sidecar.0.backend.is_some() {
+        "sidecar config"
+    } else if layers.repo.0.backend.is_some() {
+        "repo config"
+    } else {
+        "user config"
+    }
+}
 
 /// One `detached:` line of the listing (detach.md B9): the workspace
 /// (`live` or the session name), the state, the backend, the
@@ -159,33 +173,35 @@ pub fn run(args: &[String], dry_run: bool) -> i32 {
     let home = std::env::var_os("HOME").unwrap_or_default();
     let xdg = std::env::var("XDG_CONFIG_HOME").ok();
     let repo_config_path = crate::repoconfig::config_path(&repo.root);
-    // The in-repo config's acceptance state (repoconfig): the gate a
-    // run would run before reading this layer. Read-only here — no
-    // prompt, no record write.
-    let repo_config_state =
-        crate::repoconfig::acceptance_state(&repo.root, &repo.sidecar, Path::new(&home));
-    let layers = if matches!(
-        repo_config_state,
-        crate::repoconfig::RepoConfigState::Broken(_)
-    ) {
-        // The in-repo layer is excluded — the broken file is reported
-        // in its acceptance line instead of a merge it cannot parse.
+    // The in-repo config is loaded ONCE: its bytes decide the Broken
+    // state, feed the acceptance verdict's hash, AND are the layer
+    // folded into the merge below — the printed state and the printed
+    // merge can never come from different bytes of a file an editor
+    // could change in between. Read-only throughout — no prompt, no
+    // record write.
+    let repo_layer = merge::load_repo_layer(
+        &repo_config_path,
+        Path::new(&home),
+        Some(repo.root.as_path()),
+    );
+    let (repo_config_state, repo_chain) =
+        crate::repoconfig::acceptance_state(&repo.root, &repo.sidecar, repo_layer);
+    let mut layers =
         match merge::load_layers_ext(Path::new(&home), xdg.as_deref(), &repo.sidecar, None, None) {
             Ok(l) => l,
             Err(e) => {
                 let hint = crate::hint_for_merge_error(&e);
                 return crate::hints::refuse(e, hint);
             }
-        }
-    } else {
-        match merge::load_layers_read_only(Path::new(&home), xdg.as_deref(), &repo) {
-            Ok(l) => l,
-            Err(e) => {
-                let hint = crate::hint_for_merge_error(&e);
-                return crate::hints::refuse(e, hint);
-            }
-        }
-    };
+        };
+    // Fold in the already-loaded in-repo layer. A Broken state carries
+    // no chain: the broken file is reported in its acceptance line
+    // instead of a merge it cannot parse, and the empty layer stays.
+    if let Some(chain) = repo_chain {
+        layers.repo = (chain.config, chain.top);
+        layers.repo_parents = chain.parents;
+        layers.repo_files = chain.files;
+    }
     let merged = match merge::merge_layers(layers.layers(), Path::new(&home)) {
         Ok(m) => m,
         Err(e) => {
@@ -225,22 +241,13 @@ pub fn run(args: &[String], dry_run: bool) -> i32 {
     // Which layer contributed the backend: the merge takes the
     // sidecar's value over the repo's over the user's (config.md D6),
     // so the attribution is exactly the layers' own answers.
-    let backend_line = match (&merged.backend, layers.sidecar.0.backend.is_some()) {
-        (Some(_), true) => format!(
-            "backend:         {} [sidecar config]",
-            merged.backend.as_deref().unwrap_or_default()
+    let backend_line = match merged.backend {
+        Some(_) => format!(
+            "backend:         {} [{}]",
+            merged.backend.as_deref().unwrap_or_default(),
+            attribution(&layers)
         ),
-        (Some(_), false) if layers.repo.0.backend.is_some() => format!(
-            "backend:         {} [repo config]",
-            merged.backend.as_deref().unwrap_or_default()
-        ),
-        (Some(_), false) => format!(
-            "backend:         {} [user config]",
-            merged.backend.as_deref().unwrap_or_default()
-        ),
-        (None, _) => {
-            "backend:         (none — a run would be refused: no layer names one)".to_string()
-        }
+        None => "backend:         (none — a run would be refused: no layer names one)".to_string(),
     };
     p(backend_line);
     p(format!("multiplexer:     {}", merged.multiplexer.name()));

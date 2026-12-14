@@ -2931,7 +2931,7 @@ fn gate_repo_config(
     // A dry run creates nothing: the record is skipped, the print
     // stays — the next real run asks again.
     if !dry_run {
-        repoconfig::write_accepted(sidecar_dir, repoconfig::CONFIG_REL_PATH, &hash)?;
+        repoconfig::write_accepted(sidecar_dir, &hash)?;
     }
     println!("## accepted {} (sha256 {})", config_path.display(), hash);
     Ok(Some(hash.clone()))
@@ -6264,20 +6264,26 @@ fn sandbox_pipeline(
         for line in report::lines(&report::Report {
             repo: &repo,
             sidecar_exists: sidecar_existed,
-            user_config: &user_config_path,
-            user_config_exists,
-            repo_config: &repo_config_path,
-            repo_config_state: if matches!(mode, RunMode::Once) {
-                // cli.md D22/D38: once mode reads no in-repo layer,
-                // so the report must not claim a file it never opened.
-                report::RepoConfigLine::NotRead
-            } else if repoconfig::config_exists(&repo.root) {
-                report::RepoConfigLine::Loaded
-            } else {
-                report::RepoConfigLine::Absent
+            user_config: report::LayerView {
+                path: &user_config_path,
+                exists: user_config_exists,
             },
-            sidecar_config: &sidecar_config_path,
-            sidecar_config_exists,
+            repo_config: report::RepoConfigView {
+                path: &repo_config_path,
+                state: if matches!(mode, RunMode::Once) {
+                    // cli.md D22/D38: once mode reads no in-repo layer,
+                    // so the report must not claim a file it never opened.
+                    report::RepoConfigLine::NotRead
+                } else if repoconfig::config_exists(&repo.root) {
+                    report::RepoConfigLine::Loaded
+                } else {
+                    report::RepoConfigLine::Absent
+                },
+            },
+            sidecar_config: report::LayerView {
+                path: &sidecar_config_path,
+                exists: sidecar_config_exists,
+            },
             parent_configs: &parent_configs,
             merged: &merged,
             backend_from_cli: cli_set_backend,
@@ -11903,7 +11909,7 @@ mod tests {
     fn gate_a_known_hash_passes_silently_and_writes_nothing() {
         let (base, config, sidecar) = gate_scratch("known", b"[env]\n");
         let hash = repoconfig::hash_repo_config(&config).unwrap();
-        repoconfig::write_accepted(&sidecar, repoconfig::CONFIG_REL_PATH, &hash).unwrap();
+        repoconfig::write_accepted(&sidecar, &hash).unwrap();
 
         let accepted = gate_repo_config(&base.join("repo"), &sidecar, false, false, false).unwrap();
         assert_eq!(accepted.as_deref(), Some(hash.as_str()));
@@ -11920,7 +11926,7 @@ mod tests {
     fn gate_a_changed_hash_with_the_flag_records_the_new_hash() {
         let (base, config, sidecar) = gate_scratch("changed", b"[env]\n");
         let old = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
-        repoconfig::write_accepted(&sidecar, repoconfig::CONFIG_REL_PATH, old).unwrap();
+        repoconfig::write_accepted(&sidecar, old).unwrap();
 
         let accepted = gate_repo_config(&base.join("repo"), &sidecar, true, false, false).unwrap();
         let new_hash = repoconfig::hash_repo_config(&config).unwrap();
