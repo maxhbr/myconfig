@@ -45,8 +45,16 @@ in
               url = mkOption {
                 type = types.nullOr types.str;
                 default = null;
-                example = "https://cloud.example.org/remote.php/dav";
-                description = "The URL of the remote storage.";
+                example = "https://cloud.example.org/remote.php/dav/calendars/jane/";
+                description = ''
+                  The URL of the remote storage. For `caldav`/`carddav` this has
+                  to be the collection home or a single collection: discovery
+                  PROPFINDs it first and, if it does not list collections, falls
+                  back to the `calendar-home-set`/`addressbook-home-set` of the
+                  server's principal, which not every server advertises (the
+                  symptom is `Couldn't find home-set.`). The bare server root
+                  works for `http` feeds only.
+                '';
               };
 
               userName = mkOption {
