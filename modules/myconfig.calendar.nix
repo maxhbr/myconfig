@@ -87,7 +87,8 @@ in
             in
             lib.recursiveUpdate {
               primary = calendar.primary;
-              inherit (calendar) primaryCollection remote;
+              inherit (calendar) primaryCollection;
+              inherit remote;
               vdirsyncer = {
                 # `localReadOnly` stays at vdirsyncer's default (writable): a
                 # read-only calendar in khal still gets server-side changes.
