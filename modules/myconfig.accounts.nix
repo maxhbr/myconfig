@@ -103,6 +103,21 @@ in
             "remote wins"
             "local wins"
           ]) (types.listOf types.str);
+          mkPersistenceOption = mkOption {
+            type = types.enum [
+              "priv"
+              "work"
+              "other"
+              "cache"
+            ];
+            default = "priv";
+            description = ''
+              Persistence tree the local copy lives in: `priv` (default),
+              `work`, `other` or `cache`. The trees differ in which
+              subvolume they are mounted from and whether they are backed
+              up, see `myconfig.persistence`.
+            '';
+          };
           collectionsType = types.listOf (types.either types.str (types.listOf types.str));
           mkHomeManagerOverwritesOption =
             what:
@@ -217,6 +232,8 @@ in
                   '';
                 };
 
+                persistence = mkPersistenceOption;
+
                 homeManagerOverwrites = mkHomeManagerOverwritesOption "calendar";
               };
             };
@@ -262,6 +279,8 @@ in
                     a command.
                   '';
                 };
+
+                persistence = mkPersistenceOption;
 
                 homeManagerOverwrites = mkHomeManagerOverwritesOption "contact";
               };

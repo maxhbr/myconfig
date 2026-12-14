@@ -111,6 +111,12 @@ in
 
           syncEnabled =
             cfg.syncer == "vdirsyncer" && lib.any (a: a.vdirsyncer.enable) (lib.attrValues homeManagerAccounts);
+
+          persistedPaths =
+            tree:
+            lib.map (name: config.accounts.calendar.accounts.${name}.local.path) (
+              lib.attrNames (lib.filterAttrs (_: a: a.calendar.persistence == tree) calendarAccounts)
+            );
         in
         {
           options.myconfig.calendar = {
@@ -159,10 +165,10 @@ in
             };
 
             myconfig.persistence.directories =
-              lib.map (name: config.accounts.calendar.accounts.${name}.local.path) (
-                lib.attrNames calendarAccounts
-              )
-              ++ lib.optionals syncEnabled [ "${config.xdg.dataHome}/vdirsyncer" ];
+              persistedPaths "priv" ++ lib.optionals syncEnabled [ "${config.xdg.dataHome}/vdirsyncer" ];
+            myconfig.persistence.work-directories = persistedPaths "work";
+            myconfig.persistence.other-directories = persistedPaths "other";
+            myconfig.persistence.cache-directories = persistedPaths "cache";
           };
         }
       )
