@@ -206,6 +206,28 @@ in
 
           config =
             let
+              # khal refuses any read-only `default_calendar` at startup
+              # (`critical: default_calendar may not be read_only!`), even for
+              # `list`, which never writes. home-manager derives that default
+              # from the primary calendar account (its `primaryCollection`,
+              # else its name) whenever one exists, and a discovery-mode
+              # primary fails the same way regardless of the discovered
+              # collection's name (each inherits `readonly` from its section).
+              # So the assertable condition is `primary && readOnly` on the
+              # final merged account — `homeManagerOverwrites` included — and
+              # khal being enabled at all. Explicit `khal.readOnly = false`
+              # overrides make the account writable and pass this check.
+              readOnlyDefaultCalendarAssertions =
+                let
+                  primaries = lib.filterAttrs (_: a: a.primary) homeManagerAccounts;
+                in
+                lib.optionals (khalEnabled && haveAccounts) (
+                  lib.mapAttrsToList (name: a: {
+                    assertion = !a.khal.readOnly;
+                    message = "myconfig.calendar: primary calendar \"${name}\" is read-only, but home-manager derives khal's `default_calendar` from the primary account and khal refuses a read-only default at startup. Drop `primary` on it (and set `programs.khal.settings.default.highlight_event_days = true` to keep highlighting) or make it writable.";
+                  }) primaries
+                );
+
               # vdirsyncer's `google_calendar` storage refuses to run without a
               # collection (unlike caldav, which can discover a single one), and
               # its OAuth token file must survive reboots to avoid re-consent.
@@ -236,7 +258,7 @@ in
               );
             in
             lib.mkIf (cfg.enable && config.home.username == myconfig.user) {
-              inherit assertions;
+              assertions = assertions ++ readOnlyDefaultCalendarAssertions;
 
               accounts.calendar = {
                 basePath = cfg.basePath;
