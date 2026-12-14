@@ -29,7 +29,6 @@
 //! arguments; the podman runtime settings mirror the ones `sandbox`
 //! in lib.rs computes for a run.
 
-use crate::config::Config;
 use crate::merge;
 use crate::repo;
 use std::collections::BTreeMap;
@@ -2207,19 +2206,9 @@ fn effective_config() -> Result<(merge::Merged, Check), String> {
                 let user_path = merge::user_config_path(home, xdg.as_deref());
                 let user = merge::load_layer_chain(&user_path, "user", home, None)
                     .map_err(|e| e.to_string())?;
-                let merged = merge::merge_layers(
-                    merge::LayerSet {
-                        user: merge::Layer::new(merge::LayerName::User, &user.top, user.config),
-                        repo: None,
-                        sidecar: merge::Layer::new(
-                            merge::LayerName::Sidecar,
-                            &user.top,
-                            Config::default(),
-                        ),
-                    },
-                    home,
-                )
-                .map_err(|e| e.to_string())?;
+                let merged =
+                    merge::merge_layers(merge::LayerSet::user_only(&user.top, user.config), home)
+                        .map_err(|e| e.to_string())?;
                 (
                     merged,
                     Check::ok(
@@ -2273,19 +2262,9 @@ fn effective_config() -> Result<(merge::Merged, Check), String> {
             let user_path = merge::user_config_path(home, xdg.as_deref());
             let user = merge::load_layer_chain(&user_path, "user", home, None)
                 .map_err(|e| e.to_string())?;
-            let merged = merge::merge_layers(
-                merge::LayerSet {
-                    user: merge::Layer::new(merge::LayerName::User, &user.top, user.config),
-                    repo: None,
-                    sidecar: merge::Layer::new(
-                        merge::LayerName::Sidecar,
-                        &user.top,
-                        Config::default(),
-                    ),
-                },
-                home,
-            )
-            .map_err(|e| e.to_string())?;
+            let merged =
+                merge::merge_layers(merge::LayerSet::user_only(&user.top, user.config), home)
+                    .map_err(|e| e.to_string())?;
             let check = match err {
                 repo::Error::HomeDir(_) | repo::Error::RootDir => Check::ok(
                     "configuration",

@@ -1315,6 +1315,18 @@ pub struct LayerSet {
     pub sidecar: Layer,
 }
 
+impl LayerSet {
+    /// The "user layer only" set: the user config, no repo layer,
+    /// and an empty sidecar (defaults) sharing the user's file path.
+    pub fn user_only(file: impl AsRef<Path>, config: Config) -> LayerSet {
+        LayerSet {
+            user: Layer::new(LayerName::User, file.as_ref(), config),
+            repo: None,
+            sidecar: Layer::new(LayerName::Sidecar, file, Config::default()),
+        }
+    }
+}
+
 /// The layer pairs the narrowing rules (`network`/`nested-virt`)
 /// compare, in the order the refusals were written: (user, repo),
 /// (repo, sidecar), (user, sidecar). The order is BEHAVIOR: the

@@ -1093,19 +1093,7 @@ fn load_merged(repo: &repo::Repo, once: bool) -> Result<(Merged, NestedVirtSeed)
         user: user.config.nested_virt,
         sidecar: None,
     };
-    merge::merge_layers(
-        merge::LayerSet {
-            user: merge::Layer::new(merge::LayerName::User, &user.top, user.config),
-            repo: None,
-            sidecar: merge::Layer::new(
-                merge::LayerName::Sidecar,
-                &user.top,
-                crate::config::Config::default(),
-            ),
-        },
-        &home,
-    )
-    .map(|m| (m, nv))
+    merge::merge_layers(merge::LayerSet::user_only(&user.top, user.config), &home).map(|m| (m, nv))
 }
 
 /// One decoded key of the loop — the subset the picker binds,
@@ -2291,19 +2279,10 @@ mod tests {
     /// the base the picker tests override fields of.
     fn empty_layers_base() -> Merged {
         crate::merge::merge_layers(
-            crate::merge::LayerSet {
-                user: crate::merge::Layer::new(
-                    crate::merge::LayerName::User,
-                    Path::new("/tmp/fake-user.toml"),
-                    crate::config::Config::default(),
-                ),
-                repo: None,
-                sidecar: crate::merge::Layer::new(
-                    crate::merge::LayerName::Sidecar,
-                    Path::new("/tmp/fake-sidecar.toml"),
-                    crate::config::Config::default(),
-                ),
-            },
+            crate::merge::LayerSet::user_only(
+                Path::new("/tmp/fake-user.toml"),
+                crate::config::Config::default(),
+            ),
             Path::new("/nonexistent-home"),
         )
         .unwrap()
