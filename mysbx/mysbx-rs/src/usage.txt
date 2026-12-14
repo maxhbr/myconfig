@@ -1,8 +1,8 @@
 mysbx - my sandboxing tool
 
 Usage:
-  mysbx [--detach] [--dry-run] [--verbose] [--multiplexer <mux>] [--agent <kind>] [--backend <name>] [--session <name>] [--sidecar <path>] [--config <path>] [--ro <path>]... [--rw <path>]...
-  mysbx run [--dry-run] [--verbose] [--result] [--timeout <seconds>] [--backend <name>] [--session <name>] [--sidecar <path>] [--config <path>] [--ro <path>]... [--rw <path>]... -- COMMAND...
+  mysbx [--detach] [--dry-run] [--verbose] [--multiplexer <mux>] [--agent <kind>] [--backend <name>] [--session <name>] [--sidecar <path>] [--config <path>] [--accept-repo-config] [--ro <path>]... [--rw <path>]...
+  mysbx run [--dry-run] [--verbose] [--result] [--timeout <seconds>] [--backend <name>] [--session <name>] [--sidecar <path>] [--config <path>] [--accept-repo-config] [--ro <path>]... [--rw <path>]... -- COMMAND...
   mysbx gui [ARG...]
   mysbx session fetch | session merge | session push | session diff NAME [verb-arguments...]
   mysbx session list | session destroy NAME [--force] | session hunk NAME
@@ -26,9 +26,9 @@ The same binary, second name:
                 the forms that need persistent state — init, edit,
                 status, check, the session/worktree groups (including the
                 session fetch/merge/push/diff handoff verbs), attach,
-                ssh-pubkey, --session, --sidecar,
-                --config, --result/--timeout, --detach/--detachable — are
-                refused with exit 70 (D22)
+                ssh-pubkey, --session, --sidecar, --config,
+                --accept-repo-config, --result/--timeout,
+                --detach/--detachable — are refused with exit 70 (D22)
 
 Commands:
   (none)        enter an interactive sandbox shell for the current repo;
@@ -501,6 +501,19 @@ Options:
                 after it for `run`; every other verb rejects it, and
                 so does `mysbx-once` (its config layer is the temp
                 root's own, a named file would be read by no one)
+  --accept-repo-config
+                accept the in-repo `<repo>/.mysbx/config.toml` as it
+                stands: the acceptance gate records the file's sha256
+                in the sidecar, and later runs read the in-repo config
+                until it changes again — an edit re-asks. With a
+                terminal on stdin the gate prompts instead (y/N); a
+                changed config without an acceptance is a refused run
+                (70). With `--dry-run` the acceptance print happens
+                but the record is NOT written — a dry run creates
+                nothing. Valid before the verb and after it for
+                `run`; every other verb rejects it, and so does
+                `mysbx-once` (its sidecar is the temp root — an
+                acceptance there would die with it)
   --ro <path>   bind one more host file or directory into the sandbox
                 of THIS run, read-only — on top of every `[[mounts]]`
                 entry of the config layers, in addition to them, never
@@ -670,3 +683,7 @@ Hint IDs (cli.md D8's exit-70 refusals, bd myconfig-nj1s):
                                        resolved, is not a usable
                                        linked worktree, or has no base
                                        branch
+    hint.repo-config-not-accepted      the in-repo config changed and
+                                       was not accepted — re-run from
+                                       a terminal, or with
+                                       --accept-repo-config

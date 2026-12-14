@@ -339,6 +339,7 @@ pub fn run(args: Vec<String>) -> i32 {
                 || (flags.session.is_some() && other != "run" && other != "attach")
                 || (flags.sidecar.is_some() && other != "run")
                 || (flags.config.is_some() && other != "run")
+                || (flags.accept_repo_config && other != "run")
                 || ((flags.result || flags.timeout.is_some()) && other != "run")
                 || ((!flags.ro.is_empty() || !flags.rw.is_empty()) && other != "run")
                 || flags.detach
@@ -689,6 +690,9 @@ pub fn run(args: Vec<String>) -> i32 {
 ///   sidecar is the temp root — the named directory would be read by
 ///   no one and written by no one; refusing says that instead of
 ///   accepting and ignoring.
+/// * `--accept-repo-config` records an acceptance in the temp
+///   sidecar — deleted with it before the next run could read it;
+///   the in-repo config stays unaccepted.
 /// * `--result`/`--timeout` write result.json into the temp
 ///   sidecar — deleted with it before anyone could read it. No
 ///   consumable outcome, refused rather than accepted-and-deleted.
@@ -727,6 +731,8 @@ fn once_gate(flags: &Flags, rest: &[String]) -> Option<i32> {
         Some("--sidecar is refused in once-mode".to_owned())
     } else if flags.config.is_some() {
         Some("--config is refused in once-mode".to_owned())
+    } else if flags.accept_repo_config {
+        Some("--accept-repo-config is refused in once-mode".to_owned())
     } else if flags.result {
         Some("--result is refused in once-mode".to_owned())
     } else if flags.timeout.is_some() {
@@ -874,6 +880,14 @@ pub struct Flags {
     /// `run` only — every other verb refuses the flag, and so does
     /// once-mode.
     pub config: Option<String>,
+    /// The `--accept-repo-config` flag: the non-interactive answer of
+    /// the in-repo config acceptance gate (repoconfig) — accept
+    /// `<repo>/.mysbx/config.toml` as it stands and record its
+    /// sha256 in the sidecar, so later runs use the config until it
+    /// changes again. Parsed exactly where `--config` is (before the
+    /// verb; bare form and `run`); refused by once-mode, whose temp
+    /// sidecar has no next run to carry an acceptance.
+    pub accept_repo_config: bool,
     /// The `--detach` flag (docs/design/detach.md B2, cli.md D21):
     /// start the bare form's run under a host-side `dtach` master
     /// and return once the sandbox runs (B4). Bare form only — with
@@ -1037,6 +1051,8 @@ impl Flags {
             "--sidecar"
         } else if self.config.is_some() {
             "--config"
+        } else if self.accept_repo_config {
+            "--accept-repo-config"
         } else if !self.ro.is_empty() {
             "--ro"
         } else if !self.rw.is_empty() {
@@ -1453,6 +1469,19 @@ fn split_global_flags_traced(args: &[String]) -> Result<(Flags, Selections, &[St
                 rest = tail.split_first().map(|(_, t)| t).unwrap_or(&[]);
                 continue;
             }
+            "--accept-repo-config" => {
+                // The acceptance gate's one-shot answer (repoconfig):
+                // accept the in-repo `<repo>/.mysbx/config.toml` as it
+                // stands — the gate records its sha256 in the sidecar.
+                // The same position rule as `--config` (before the
+                // verb, and after it for `run`).
+                if flags.accept_repo_config {
+                    eprintln!("mysbx: repeated flag: --accept-repo-config");
+                    eprintln!("try `mysbx --help`");
+                    return Err(2);
+                }
+                flags.accept_repo_config = true;
+            }
             "--result" => {
                 // bd myconfig-0ql (the D8/D17 extension): the run mode
                 // itself, so it follows the one position rule of D10 —
@@ -1845,6 +1874,18 @@ fn run_command(global: Flags, selections: &Selections, args: &[String]) -> i32 {
                 }
                 flags.config = Some(value);
                 idx += 2;
+            }
+            "--accept-repo-config" => {
+                // The same flag after the verb, the same position
+                // rule as `--config` (D30/D10/D16). Not repeatable in
+                // EITHER position (D5).
+                if flags.accept_repo_config {
+                    eprintln!("mysbx run: repeated flag: --accept-repo-config");
+                    eprintln!("usage: {RUN_USAGE}");
+                    return 2;
+                }
+                flags.accept_repo_config = true;
+                idx += 1;
             }
             "--" => {
                 idx += 1;
@@ -2817,6 +2858,62 @@ fn sandbox(flags: Flags, payload: bwrap::Payload, mode: RunMode) -> i32 {
     exit
 }
 
+/// The in-repo config acceptance gate (repoconfig): the
+/// `<repo>/.mysbx/config.toml` layer is read only once its exact
+/// bytes are accepted — the acceptance (the sha256 of the raw file)
+/// lives in the sidecar, so an edit re-asks. An absent file has
+/// nothing to accept. The known-hash case passes silently; a changed
+/// hash is accepted by `--accept-repo-config` (the record write
+/// skipped under `--dry-run`, which creates nothing), by an explicit
+/// `y`/`yes` at the terminal prompt, or refused. On success the
+/// accepted sha256 comes back (`Ok(None)` when there is no file to
+/// accept) so the caller can re-verify the file after loading it.
+fn gate_repo_config(
+    config_path: &Path,
+    sidecar_dir: &Path,
+    accept: bool,
+    dry_run: bool,
+    interactive: bool,
+) -> Result<Option<String>, String> {
+    if !config_path.exists() {
+        return Ok(None);
+    }
+    let hash = repoconfig::hash_repo_config(config_path)?;
+    let accepted = repoconfig::read_accepted(sidecar_dir);
+    if accepted.as_deref() == Some(hash.as_str()) {
+        return Ok(Some(hash));
+    }
+    if !accept {
+        if !interactive {
+            return Err(format!(
+                "the in-repo config {} changed and cannot be accepted non-interactively — re-run from a terminal, or with --accept-repo-config",
+                config_path.display()
+            ));
+        }
+        eprintln!("the in-repo config {} changed:", config_path.display());
+        eprintln!("  accepted: {}", accepted.as_deref().unwrap_or("none"));
+        eprintln!("  new:      {hash}");
+        eprint!("accept these changes? [y/N] ");
+        let mut answer = String::new();
+        // EOF or a read error leaves the answer empty — the match
+        // below refuses (fail closed).
+        let _ = std::io::stdin().read_line(&mut answer);
+        if !matches!(answer.trim(), "y" | "Y" | "yes") {
+            return Err(format!(
+                "the in-repo config {} was not accepted — re-run with --accept-repo-config to accept it",
+                config_path.display()
+            ));
+        }
+    }
+    // A dry run creates nothing: the record is skipped, the print
+    // stays — the next real run asks again.
+    if !dry_run {
+        repoconfig::write_accepted(sidecar_dir, repoconfig::CONFIG_REL_PATH, &hash)?;
+    }
+    println!("## accepted {} (sha256 {})", config_path.display(), hash);
+    Ok(Some(hash))
+}
+
 /// The pipeline every run mode shares — [`sandbox`] above owns the
 /// once-mode lifecycle around it.
 fn sandbox_pipeline(
@@ -2996,7 +3093,32 @@ fn sandbox_pipeline(
     // the report keeps describing what the run FOUND.
     let sidecar_existed = repo.sidecar.is_dir();
 
-    // 3. both layers, merged (merge.rs, docs/design/config.md D7). Merge
+    // 2b. the in-repo config acceptance gate (repoconfig): the
+    // `<repo>/.mysbx/config.toml` layer is read below only once its
+    // exact bytes are accepted — the acceptance (sha256) lives in the
+    // sidecar, so an edit re-asks. The detached pre-flight runs this
+    // pipeline in the foreground too, so the acceptance is recorded
+    // before the inner mysbx spawns and the inner run passes
+    // silently. ONCE mode reads nothing persistent (cli.md D22): no
+    // gate, no in-repo layer at all — `--accept-repo-config` was
+    // already refused before the pipeline.
+    let repo_config_path = repo.root.join(".mysbx").join("config.toml");
+    let accepted_repo_config_hash = if matches!(mode, RunMode::Once) {
+        None
+    } else {
+        match gate_repo_config(
+            &repo_config_path,
+            &repo.sidecar,
+            flags.accept_repo_config,
+            dry_run,
+            stdin_is_tty(),
+        ) {
+            Ok(hash) => hash,
+            Err(msg) => return crate::hints::refuse(msg, crate::hints::REPO_CONFIG_NOT_ACCEPTED),
+        }
+    };
+
+    // 3. the layers, merged (merge.rs, docs/design/config.md D7). Merge
     // errors (broken paths, unparseable files, an `[env]` override) are
     // runtime failures: the full validation still runs under --dry-run —
     // a dry run that skipped it would exercise the wrong function. The
@@ -3012,11 +3134,13 @@ fn sandbox_pipeline(
         xdg.as_deref(),
         &repo.sidecar,
         config_override.as_deref(),
-        // The in-repo config layer stays OFF until the acceptance gate
-        // (repoconfig) authorizes reading `<repo>/.mysbx/config.toml` —
-        // passing `Some` before the gate would silently apply unaccepted
-        // config.
-        None,
+        // The acceptance gate above authorized reading the in-repo
+        // config: the same path it hashed is the layer, loaded through
+        // the repo-layer door (merge.rs, config.md D3). Once mode ran
+        // no gate, so it passes `None` — no in-repo layer.
+        accepted_repo_config_hash
+            .as_ref()
+            .map(|_| repo_config_path.as_path()),
     ) {
         Ok(l) => l,
         Err(e) => {
@@ -3032,6 +3156,35 @@ fn sandbox_pipeline(
             return crate::hints::refuse(e, hint);
         }
     };
+    // The gate hashed the file above; `load_layers_ext` re-read it
+    // from disk. Close the TOCTOU window: re-hash and compare against
+    // the hash the gate accepted — an edit landing in the window is a
+    // refused run, not a silently applied one.
+    if let Some(accepted) = accepted_repo_config_hash.as_deref() {
+        let now = match repoconfig::hash_repo_config(&repo_config_path) {
+            Ok(h) => h,
+            Err(e) => {
+                return crate::hints::refuse(
+                    format!(
+                        "the in-repo config {} changed during the run and can no longer be read: {e}",
+                        repo_config_path.display()
+                    ),
+                    crate::hints::REPO_CONFIG_NOT_ACCEPTED,
+                );
+            }
+        };
+        if now != accepted {
+            return crate::hints::refuse(
+                format!(
+                    "the in-repo config {} changed during the run (accepted {}, now {}) — re-run to accept it",
+                    repo_config_path.display(),
+                    accepted,
+                    now
+                ),
+                crate::hints::REPO_CONFIG_NOT_ACCEPTED,
+            );
+        }
+    }
     // Kept for the report before the configs are consumed by the merge:
     // which files were loaded, and how many mounts the user layer
     // contributed (the merge keeps them first and in order, so this one
@@ -3050,11 +3203,17 @@ fn sandbox_pipeline(
     // (cleared) environment never enters the resolution.
     // The D28 credential-name refusals name the FILE each offending key
     // came from, but the merge consumes the layers — so the per-file
-    // offenders are recorded here, before it. Every file of both CHAINS
-    // takes part (config.md D29): an offence folded out of a parent
-    // names the parent that wrote it, not the top file that inherited it.
+    // offenders are recorded here, before it. Every file of every
+    // layer takes part (config.md D29): an offence folded out of a
+    // parent names the parent that wrote it, not the top file that
+    // inherited it, and the in-repo file names itself.
     let mut credential_offences: Vec<(std::path::PathBuf, String, String)> = Vec::new();
-    for (path, cfg) in layers.user_files.iter().chain(layers.sidecar_files.iter()) {
+    for (path, cfg) in layers
+        .user_files
+        .iter()
+        .chain(layers.repo_files.iter())
+        .chain(layers.sidecar_files.iter())
+    {
         if let Some(bad) = credential_env_key(&cfg.env) {
             credential_offences.push((path.clone(), "env".to_owned(), bad.to_owned()));
         }
@@ -3076,7 +3235,7 @@ fn sandbox_pipeline(
     let user_nested_virt_file = layers.user.1.clone();
     let mut merged = match merge::merge(
         layers.user.0,
-        None,
+        Some((layers.repo.0, layers.repo.1.as_path())),
         layers.sidecar.0,
         &layers.user.1,
         &layers.sidecar.1,
@@ -11076,6 +11235,7 @@ mod tests {
                 session: None,
                 sidecar: None,
                 config: None,
+                accept_repo_config: false,
                 detach: false,
                 detachable: false,
             }
@@ -11122,6 +11282,17 @@ mod tests {
         assert_eq!(flags.sidecar.as_deref(), Some("/s"));
         assert_eq!(flags.config.as_deref(), Some("/c.toml"));
         assert_eq!(rest, &s(&["run"])[..]);
+
+        // The acceptance gate's flag (repoconfig): a bare boolean in
+        // the same position as `--config`, the same repeat refusal.
+        let args = s(&["--accept-repo-config", "run"]);
+        let (flags, rest) = split_global_flags(&args).unwrap();
+        assert!(flags.accept_repo_config);
+        assert_eq!(rest, &s(&["run"])[..]);
+        assert_eq!(
+            split_global_flags(&s(&["--accept-repo-config", "--accept-repo-config"])),
+            Err(2)
+        );
 
         let args = s(&["--dry-run", "--verbose"]);
         let (flags, rest) = split_global_flags(&args).unwrap();
@@ -11652,6 +11823,106 @@ mod tests {
         let _ = std::fs::remove_dir_all(&base);
     }
 
+    // ---- the in-repo config acceptance gate (repoconfig) ------------
+
+    /// A scratch base dir with a repo config and a sidecar dir, for
+    /// the gate tests: `<base>/repo/.mysbx/config.toml`,
+    /// `<base>/repo.mysbx`.
+    fn gate_scratch(
+        name: &str,
+        config_contents: &[u8],
+    ) -> (std::path::PathBuf, std::path::PathBuf, std::path::PathBuf) {
+        let base =
+            std::env::temp_dir().join(format!("mysbx-lib-test-gate-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let config = base.join("repo/.mysbx/config.toml");
+        std::fs::create_dir_all(config.parent().unwrap()).unwrap();
+        std::fs::write(&config, config_contents).unwrap();
+        let sidecar = base.join("repo.mysbx");
+        (base, config, sidecar)
+    }
+
+    #[test]
+    fn gate_a_known_hash_passes_silently_and_writes_nothing() {
+        let (base, config, sidecar) = gate_scratch("known", b"[env]\n");
+        let hash = repoconfig::hash_repo_config(&config).unwrap();
+        repoconfig::write_accepted(&sidecar, repoconfig::CONFIG_REL_PATH, &hash).unwrap();
+
+        let accepted = gate_repo_config(&config, &sidecar, false, false, false).unwrap();
+        assert_eq!(accepted.as_deref(), Some(hash.as_str()));
+        // The record is untouched — a known hash writes nothing.
+        assert_eq!(
+            repoconfig::read_accepted(&sidecar).as_deref(),
+            Some(hash.as_str())
+        );
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn gate_a_changed_hash_with_the_flag_records_the_new_hash() {
+        let (base, config, sidecar) = gate_scratch("changed", b"[env]\n");
+        let old = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
+        repoconfig::write_accepted(&sidecar, repoconfig::CONFIG_REL_PATH, old).unwrap();
+
+        let accepted = gate_repo_config(&config, &sidecar, true, false, false).unwrap();
+        let new_hash = repoconfig::hash_repo_config(&config).unwrap();
+        assert_ne!(new_hash, old);
+        assert_eq!(accepted.as_deref(), Some(new_hash.as_str()));
+        assert_eq!(
+            repoconfig::read_accepted(&sidecar).as_deref(),
+            Some(new_hash.as_str())
+        );
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn gate_dry_run_with_the_flag_writes_nothing() {
+        let (base, config, sidecar) = gate_scratch("dry-run", b"[env]\n");
+
+        assert!(gate_repo_config(&config, &sidecar, true, true, false)
+            .unwrap()
+            .is_some());
+        // A dry run creates nothing: no record, the next real run
+        // asks again.
+        assert!(!sidecar.join(repoconfig::RECORD_FILE).exists());
+        assert_eq!(repoconfig::read_accepted(&sidecar), None);
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn gate_without_flag_and_without_tty_refuses() {
+        let (base, config, sidecar) = gate_scratch("no-tty", b"[env]\n");
+
+        let msg = gate_repo_config(&config, &sidecar, false, false, false).unwrap_err();
+        assert!(msg.contains(&config.display().to_string()), "{msg}");
+        assert!(msg.contains("--accept-repo-config"), "{msg}");
+        assert_eq!(repoconfig::read_accepted(&sidecar), None);
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn gate_an_absent_repo_config_passes_and_writes_nothing() {
+        let base =
+            std::env::temp_dir().join(format!("mysbx-lib-test-gate-absent-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let config = base.join("repo/.mysbx/config.toml");
+        std::fs::create_dir_all(config.parent().unwrap()).unwrap();
+        let sidecar = base.join("repo.mysbx");
+
+        // An absent file has nothing to accept: `None`, no re-check.
+        assert_eq!(
+            gate_repo_config(&config, &sidecar, false, false, false).unwrap(),
+            None
+        );
+        assert!(!sidecar.exists());
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
     // Usage pairing (cli.md D5): there is no derive macro keeping the
     // parser and usage.txt in sync, so this test is the guard — every
     // accepted verb and flag must appear in the help text, and editing one
@@ -11680,6 +11951,7 @@ mod tests {
             "--timeout",
             "--sidecar",
             "--config",
+            "--accept-repo-config",
             "--help",
             "--version",
             "-h",

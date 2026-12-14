@@ -10,7 +10,7 @@ use std::path::Path;
 pub const RECORD_FILE: &str = "accepted-repo-config.txt";
 
 /// The one file v1 accepts (sha256sum style: hex, two spaces, path).
-const CONFIG_REL_PATH: &str = ".mysbx/config.toml";
+pub(crate) const CONFIG_REL_PATH: &str = ".mysbx/config.toml";
 
 /// sha256 of the RAW bytes at `path` — not of the parsed config, so
 /// any edit (even a comment) changes the digest.

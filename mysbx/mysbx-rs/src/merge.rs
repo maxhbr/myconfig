@@ -759,10 +759,10 @@ pub fn load_layers(
 /// not move with the config file.
 ///
 /// `repo_config` names the in-repo `<repo>/.mysbx/config.toml` layer.
-/// `None` loads an EMPTY repo layer — the gate that authorizes reading
-/// the file lands in a later phase, so every caller passes `None` until
-/// then; passing `Some` before the gate would silently apply unaccepted
-/// config. An absent file named by `Some` is the empty layer with the
+/// `None` loads an EMPTY repo layer. `Some` is only allowed after the
+/// acceptance gate (the gate in `sandbox_pipeline`, lib.rs) has
+/// authorized reading this exact file: passing `Some` ungated would
+/// apply unaccepted config. An absent file named by `Some` is the empty layer with the
 /// nominal path (the existing absent-file rule). v1: the in-repo config
 /// must be a SINGLE file — a `parent` (any chain file beyond the top)
 /// is a hard load error, because the acceptance record covers exactly

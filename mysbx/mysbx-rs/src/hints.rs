@@ -218,6 +218,10 @@ pub const HINTS: &[Hint] = &[
         id: WORKTREE_INVALID,
         description: "the worktree cannot be resolved, is not a usable linked worktree, or has no base branch",
     },
+    Hint {
+        id: REPO_CONFIG_NOT_ACCEPTED,
+        description: "the in-repo config changed and was not accepted — re-run from a terminal, or with --accept-repo-config",
+    },
 ];
 
 // The registry's own constants: refusal sites print THESE, so the
@@ -266,6 +270,7 @@ pub const SESSION_IN_USE: &str = "hint.session-in-use";
 pub const SESSION_WORK_UNMERGED: &str = "hint.session-work-unmerged";
 pub const SESSION_MERGE_REFUSED: &str = "hint.session-merge-refused";
 pub const WORKTREE_INVALID: &str = "hint.worktree-invalid";
+pub const REPO_CONFIG_NOT_ACCEPTED: &str = "hint.repo-config-not-accepted";
 
 /// The collection a `--result` run records: every hint ID the run's
 /// refusals printed, in first-seen order, deduplicated. Kept as data
@@ -538,6 +543,7 @@ mod tests {
             SESSION_WORK_UNMERGED,
             SESSION_MERGE_REFUSED,
             WORKTREE_INVALID,
+            REPO_CONFIG_NOT_ACCEPTED,
         );
     }
 }
