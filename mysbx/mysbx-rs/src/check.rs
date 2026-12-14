@@ -120,6 +120,7 @@ pub fn run(args: &[String], dry_run: bool) -> i32 {
     };
     let merged = match merge::merge(
         layers.user.0,
+        None,
         layers.sidecar.0,
         &layers.user.1,
         &layers.sidecar.1,

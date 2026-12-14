@@ -1084,6 +1084,7 @@ fn load_merged(repo: &repo::Repo, once: bool) -> Result<(Merged, NestedVirtSeed)
         };
         return merge::merge(
             layers.user.0,
+            None,
             layers.sidecar.0,
             &layers.user.1,
             &layers.sidecar.1,
@@ -1102,6 +1103,7 @@ fn load_merged(repo: &repo::Repo, once: bool) -> Result<(Merged, NestedVirtSeed)
     };
     merge::merge(
         user.config,
+        None,
         crate::config::Config::default(),
         &user.top,
         &user.top,
@@ -2294,6 +2296,7 @@ mod tests {
     fn merged(backend: Option<&str>, mux: Multiplexer, agent: Option<&str>) -> Merged {
         let base = crate::merge::merge(
             crate::config::Config::default(),
+            None,
             crate::config::Config::default(),
             Path::new("/tmp/fake-user.toml"),
             Path::new("/tmp/fake-sidecar.toml"),
@@ -2805,6 +2808,7 @@ mod tests {
         // reach `Flags`.
         let base = crate::merge::merge(
             crate::config::Config::default(),
+            None,
             crate::config::Config::default(),
             Path::new("/tmp/fake-user.toml"),
             Path::new("/tmp/fake-sidecar.toml"),
@@ -2954,6 +2958,7 @@ mod tests {
         // wrapped position) is still no field — the layers decide.
         let base = crate::merge::merge(
             crate::config::Config::default(),
+            None,
             crate::config::Config::default(),
             Path::new("/tmp/fake-user.toml"),
             Path::new("/tmp/fake-sidecar.toml"),

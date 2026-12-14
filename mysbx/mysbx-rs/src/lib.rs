@@ -3012,6 +3012,11 @@ fn sandbox_pipeline(
         xdg.as_deref(),
         &repo.sidecar,
         config_override.as_deref(),
+        // The in-repo config layer stays OFF until the acceptance gate
+        // (repoconfig) authorizes reading `<repo>/.mysbx/config.toml` —
+        // passing `Some` before the gate would silently apply unaccepted
+        // config.
+        None,
     ) {
         Ok(l) => l,
         Err(e) => {
@@ -3071,6 +3076,7 @@ fn sandbox_pipeline(
     let user_nested_virt_file = layers.user.1.clone();
     let mut merged = match merge::merge(
         layers.user.0,
+        None,
         layers.sidecar.0,
         &layers.user.1,
         &layers.sidecar.1,
@@ -8603,6 +8609,7 @@ fn ssh_pubkey(args: &[String], dry_run: bool) -> i32 {
             .and_then(|l| {
                 merge::merge(
                     l.user.0,
+                    None,
                     l.sidecar.0,
                     &l.user.1,
                     &l.sidecar.1,

@@ -2207,9 +2207,15 @@ fn effective_config() -> Result<(merge::Merged, Check), String> {
                 let user_path = merge::user_config_path(home, xdg.as_deref());
                 let user = merge::load_layer_chain(&user_path, "user", home, None)
                     .map_err(|e| e.to_string())?;
-                let merged =
-                    merge::merge(user.config, Config::default(), &user.top, &user.top, home)
-                        .map_err(|e| e.to_string())?;
+                let merged = merge::merge(
+                    user.config,
+                    None,
+                    Config::default(),
+                    &user.top,
+                    &user.top,
+                    home,
+                )
+                .map_err(|e| e.to_string())?;
                 (
                     merged,
                     Check::ok(
@@ -2222,6 +2228,7 @@ fn effective_config() -> Result<(merge::Merged, Check), String> {
                     .map_err(|e| e.to_string())?;
                 let merged = merge::merge(
                     layers.user.0,
+                    None,
                     layers.sidecar.0,
                     &layers.user.1,
                     &layers.sidecar.1,
@@ -2265,8 +2272,15 @@ fn effective_config() -> Result<(merge::Merged, Check), String> {
             let user_path = merge::user_config_path(home, xdg.as_deref());
             let user = merge::load_layer_chain(&user_path, "user", home, None)
                 .map_err(|e| e.to_string())?;
-            let merged = merge::merge(user.config, Config::default(), &user.top, &user.top, home)
-                .map_err(|e| e.to_string())?;
+            let merged = merge::merge(
+                user.config,
+                None,
+                Config::default(),
+                &user.top,
+                &user.top,
+                home,
+            )
+            .map_err(|e| e.to_string())?;
             let check = match err {
                 repo::Error::HomeDir(_) | repo::Error::RootDir => Check::ok(
                     "configuration",
