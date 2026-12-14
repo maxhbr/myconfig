@@ -2937,6 +2937,38 @@ fn gate_repo_config(
     Ok(Some(hash.clone()))
 }
 
+/// The TOCTOU re-check of the acceptance gate (cli.md D36): the gate
+/// hashed the config and authorized reading it, the loader re-read it
+/// from disk — hash it a second time and compare against the accepted
+/// hash: an edit landing in the window between the two reads is a
+/// refused run, not a silently applied one. The second hash arrives
+/// as its `Result` so a unit test can drive the mismatch (and the
+/// unreadable) branch without reproducing the race itself.
+fn recheck_repo_config_hash(
+    config_path: &Path,
+    accepted: &str,
+    rehash: Result<String, String>,
+) -> Result<(), String> {
+    let now = match rehash {
+        Ok(h) => h,
+        Err(e) => {
+            return Err(format!(
+                "the in-repo config {} changed during the run and can no longer be read: {e}",
+                config_path.display()
+            ));
+        }
+    };
+    if now != accepted {
+        return Err(format!(
+            "the in-repo config {} changed during the run (accepted {}, now {}) — re-run to accept it",
+            config_path.display(),
+            accepted,
+            now
+        ));
+    }
+    Ok(())
+}
+
 /// The pipeline every run mode shares — [`sandbox`] above owns the
 /// once-mode lifecycle around it.
 fn sandbox_pipeline(
@@ -3184,28 +3216,12 @@ fn sandbox_pipeline(
     // the hash the gate accepted — an edit landing in the window is a
     // refused run, not a silently applied one.
     if let Some(accepted) = accepted_repo_config_hash.as_deref() {
-        let now = match repoconfig::hash_repo_config(&repo_config_path) {
-            Ok(h) => h,
-            Err(e) => {
-                return crate::hints::refuse(
-                    format!(
-                        "the in-repo config {} changed during the run and can no longer be read: {e}",
-                        repo_config_path.display()
-                    ),
-                    crate::hints::REPO_CONFIG_NOT_ACCEPTED,
-                );
-            }
-        };
-        if now != accepted {
-            return crate::hints::refuse(
-                format!(
-                    "the in-repo config {} changed during the run (accepted {}, now {}) — re-run to accept it",
-                    repo_config_path.display(),
-                    accepted,
-                    now
-                ),
-                crate::hints::REPO_CONFIG_NOT_ACCEPTED,
-            );
+        if let Err(msg) = recheck_repo_config_hash(
+            &repo_config_path,
+            accepted,
+            repoconfig::hash_repo_config(&repo_config_path),
+        ) {
+            return crate::hints::refuse(msg, crate::hints::REPO_CONFIG_NOT_ACCEPTED);
         }
     }
     // Kept for the report before the configs are consumed by the merge:
@@ -11941,6 +11957,43 @@ mod tests {
         assert!(msg.contains(&config.display().to_string()), "{msg}");
         assert!(msg.contains("--accept-repo-config"), "{msg}");
         assert_eq!(repoconfig::read_accepted(&sidecar), None);
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn the_toctou_recheck_refuses_an_edit_between_the_two_reads() {
+        // The gate's hash and the loader's re-hash bracket the read
+        // window; an edit landing in it makes the two digests differ.
+        // The race itself is passed in — the FIRST digest, the file
+        // changed underneath, the SECOND digest — straight into the
+        // re-check, so the branch needs no timing.
+        let (base, config, _sidecar) = gate_scratch("toctou", b"backend = \"bubblewrap\"\n");
+        let accepted = repoconfig::hash_repo_config(&config).unwrap();
+        std::fs::write(
+            &config,
+            "backend = \"bubblewrap\"\n# edited in the window\n",
+        )
+        .unwrap();
+        let now = repoconfig::hash_repo_config(&config).unwrap();
+        assert_ne!(accepted, now, "the edit must change the digest");
+
+        let msg = recheck_repo_config_hash(&config, &accepted, Ok(now.clone())).unwrap_err();
+        assert!(msg.contains("changed during the run"), "{msg}");
+        assert!(
+            msg.contains(&accepted),
+            "the refusal names both digests: {msg}"
+        );
+        assert!(msg.contains(&now), "the refusal names both digests: {msg}");
+        assert!(msg.contains("re-run to accept it"), "{msg}");
+
+        // The unchanged file passes the re-check; an unreadable one
+        // refuses too — a file that vanished in the window is the same
+        // story as one that changed.
+        assert!(recheck_repo_config_hash(&config, &now, Ok(now.clone())).is_ok());
+        let msg =
+            recheck_repo_config_hash(&config, &now, Err("no such file".to_owned())).unwrap_err();
+        assert!(msg.contains("can no longer be read"), "{msg}");
 
         let _ = std::fs::remove_dir_all(&base);
     }
