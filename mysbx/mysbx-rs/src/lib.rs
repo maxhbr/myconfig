@@ -2931,7 +2931,7 @@ fn gate_repo_config(
     // A dry run creates nothing: the record is skipped, the print
     // stays — the next real run asks again.
     if !dry_run {
-        repoconfig::write_accepted(sidecar_dir, &hash)?;
+        repoconfig::write_accepted(sidecar_dir, hash)?;
     }
     println!("## accepted {} (sha256 {})", config_path.display(), hash);
     Ok(Some(hash.clone()))

@@ -137,8 +137,8 @@ fn compress(state: &mut [u32; 8], block: &[u8; 64]) {
 pub fn sha256(data: &[u8]) -> [u8; 32] {
     let mut state = H;
 
-    for block in data.chunks_exact(64) {
-        compress(&mut state, block.try_into().expect("chunks_exact(64)"));
+    for block in data.as_chunks::<64>().0 {
+        compress(&mut state, block);
     }
     // The padding block: the tail, the 0x80 separator, zero fill and
     // the 64-bit big-endian bit length. The separator lands at index
@@ -225,7 +225,7 @@ mod tests {
     fn exact_multiple_of_a_block() {
         // 64 bytes: one whole block, then the padding block alone.
         assert_eq!(
-            sha256_hex(&vec![0x61u8; 64]),
+            sha256_hex(&[0x61u8; 64]),
             "ffe054fe7ae0cb6dc65c3af9b61d5209f439851db43d0ba5997337df154668eb"
         );
     }
@@ -235,7 +235,7 @@ mod tests {
         // 55 bytes: the 0x80 lands at index 55 and the length field
         // fills the block exactly — no spill, no empty gap.
         assert_eq!(
-            sha256_hex(&vec![0x61u8; 55]),
+            sha256_hex(&[0x61u8; 55]),
             "9f4390f8d30c2dd92ec9f095b65e2b9ae9b0a925a5258e241c9f1e910f734318"
         );
     }
@@ -245,11 +245,11 @@ mod tests {
         // len % 64 in [56, 62]: the 0x80 + length field no longer fits
         // in the first block, exercising the two-block padding path.
         assert_eq!(
-            sha256_hex(&vec![0x61u8; 62]),
+            sha256_hex(&[0x61u8; 62]),
             "f506898cc7c2e092f9eb9fadae7ba50383f5b46a2a4fe5597dbb553a78981268"
         );
         assert_eq!(
-            sha256_hex(&vec![0x61u8; 63]),
+            sha256_hex(&[0x61u8; 63]),
             "7d3e74a05d7db15bce4ad9ec0658ea98e3f06eeecf16b4c6fff2da457ddc2f34"
         );
     }

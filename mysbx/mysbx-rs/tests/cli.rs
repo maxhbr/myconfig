@@ -24025,18 +24025,15 @@ fn status_names_the_repo_config_acceptance_state() {
         } else {
             fixture(&format!("status-{name}"), &[])
         };
-        match record {
-            // A record with the file's CURRENT hash: accepted. A
-            // record with a stale one: changed.
-            true => {
-                let hex = if name == "changed" {
-                    "0".repeat(64)
-                } else {
-                    repo_config_hash(&repo)
-                };
-                mysbx::repoconfig::write_accepted(&sidecar, &hex).unwrap();
-            }
-            false => {}
+        // A record with the file's CURRENT hash: accepted. A
+        // record with a stale one: changed.
+        if record {
+            let hex = if name == "changed" {
+                "0".repeat(64)
+            } else {
+                repo_config_hash(&repo)
+            };
+            mysbx::repoconfig::write_accepted(&sidecar, &hex).unwrap();
         }
         // The verb is read-only: whatever record the SETUP left (or
         // none at all) must survive `status` byte-identical.
