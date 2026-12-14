@@ -57,20 +57,17 @@ in
                 };
               };
             };
-          myconfigCalendarRemoteModule =
+          # Remote storage as understood by vdirsyncer. Only the storage types
+          # that authenticate with a URL and a password are reachable.
+          mkAccountRemoteModule =
+            allowedTypes:
             { ... }:
             {
               options = {
                 type = mkOption {
-                  type = types.enum [
-                    "caldav"
-                    "http"
-                  ];
-                  default = "caldav";
-                  description = ''
-                    The type of the remote storage. Only those that
-                    authenticate with a URL and a password are supported.
-                  '';
+                  type = types.enum allowedTypes;
+                  default = builtins.head allowedTypes;
+                  description = "The type of the remote storage.";
                 };
 
                 url = mkOption {
@@ -95,12 +92,28 @@ in
                   apply = p: if lib.isString p then lib.splitString " " p else p;
                   example = "pass show caldav";
                   description = ''
-                    A command, which when run writes the calendar password on
+                    A command, which when run writes the remote password on
                     standard output. Defaults to the account's email password
                     command.
                   '';
                 };
               };
+            };
+          conflictResolutionType = types.either (types.enum [
+            "remote wins"
+            "local wins"
+          ]) (types.listOf types.str);
+          collectionsType = types.listOf (types.either types.str (types.listOf types.str));
+          mkHomeManagerOverwritesOption =
+            what:
+            mkOption {
+              type = types.attrs;
+              default = { };
+              description = ''
+                Attributes merged recursively onto the derived home-manager
+                ${what} account, for everything this module does not expose
+                itself.
+              '';
             };
           myconfigCalendarAccountModule =
             { ... }:
@@ -116,7 +129,12 @@ in
                 };
 
                 remote = mkOption {
-                  type = types.nullOr (types.submodule myconfigCalendarRemoteModule);
+                  type = types.nullOr (
+                    types.submodule (mkAccountRemoteModule [
+                      "caldav"
+                      "http"
+                    ])
+                  );
                   default = null;
                   description = ''
                     CalDAV server to synchronize this calendar with. Without a
@@ -125,26 +143,61 @@ in
                 };
 
                 collections = mkOption {
-                  type = types.nullOr (types.listOf (types.either types.str (types.listOf types.str)));
+                  type = types.nullOr collectionsType;
                   default = null;
                   example = [
                     "personal"
                     [
                       "work"
+                      "work-team"
                       "Work"
                     ]
                   ];
                   description = ''
-                    Collections to synchronize. A plain string uses the same
-                    name locally and remotely; a two-element list maps a remote
-                    name to a local one.
+                    Collections to synchronize. A plain string uses the same name
+                    locally and remotely; a three-element list is
+                    `[ name remoteName localName ]`. With collections, each one
+                    lives in a subdirectory and khal reads the account in
+                    discovery mode.
+                  '';
+                };
+
+                conflictResolution = mkOption {
+                  type = types.nullOr conflictResolutionType;
+                  default = null;
+                  example = "remote wins";
+                  description = ''
+                    What to do when both sides changed an item. A list is run as
+                    a command.
+                  '';
+                };
+
+                metadata = mkOption {
+                  type = types.listOf types.str;
+                  default = [
+                    "color"
+                    "displayname"
+                  ];
+                  description = ''
+                    Metadata keys `vdirsyncer metasync` synchronizes. Empty for
+                    storages without metadata, e.g. a plain `.ics` feed.
+                  '';
+                };
+
+                primaryCollection = mkOption {
+                  type = types.nullOr types.str;
+                  default = null;
+                  example = "Work";
+                  description = ''
+                    Local name of the collection khal opens by default. Required
+                    when the account has several collections.
                   '';
                 };
 
                 readOnly = mkOption {
                   type = types.bool;
                   default = false;
-                  description = "Keep the sync and the client from modifying this calendar.";
+                  description = "Keep khal from modifying this calendar.";
                 };
 
                 color = mkOption {
@@ -163,6 +216,54 @@ in
                     account's address and aliases.
                   '';
                 };
+
+                homeManagerOverwrites = mkHomeManagerOverwritesOption "calendar";
+              };
+            };
+          myconfigContactAccountModule =
+            { ... }:
+            {
+              options = {
+                remote = mkOption {
+                  type = types.nullOr (
+                    types.submodule (mkAccountRemoteModule [
+                      "carddav"
+                      "http"
+                    ])
+                  );
+                  default = null;
+                  description = "CardDAV server to synchronize this address book with.";
+                };
+
+                collections = mkOption {
+                  type = types.nullOr collectionsType;
+                  default = null;
+                  example = [
+                    "private"
+                    [
+                      "work"
+                      "work-team"
+                      "Work"
+                    ]
+                  ];
+                  description = ''
+                    Collections to synchronize. A plain string uses the same name
+                    locally and remotely; a three-element list is
+                    `[ name remoteName localName ]`.
+                  '';
+                };
+
+                conflictResolution = mkOption {
+                  type = types.nullOr conflictResolutionType;
+                  default = null;
+                  example = "remote wins";
+                  description = ''
+                    What to do when both sides changed an item. A list is run as
+                    a command.
+                  '';
+                };
+
+                homeManagerOverwrites = mkHomeManagerOverwritesOption "contact";
               };
             };
           myconfigAccountsModule =
@@ -209,6 +310,12 @@ in
                   type = types.nullOr (types.submodule myconfigCalendarAccountModule);
                   default = null;
                   description = "Calendar of this account.";
+                };
+
+                contact = mkOption {
+                  type = types.nullOr (types.submodule myconfigContactAccountModule);
+                  default = null;
+                  description = "Address book of this account.";
                 };
               };
             };

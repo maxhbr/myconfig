@@ -6,7 +6,7 @@
   ...
 }:
 let
-  cfg = config.myconfig.calendar;
+  osCfg = config.myconfig.calendar;
 in
 {
   options.myconfig = with lib; {
@@ -16,7 +16,11 @@ in
       clients = mkOption {
         type = types.listOf (types.enum [ "khal" ]);
         default = [ "khal" ];
-        description = "CLI calendar clients to enable.";
+        description = ''
+          CLI calendar clients to enable. Client settings themselves
+          (`programs.khal.locale`, `programs.khal.settings`) stay plain
+          home-manager options and are not wrapped here.
+        '';
       };
 
       syncer = mkOption {
@@ -29,7 +33,8 @@ in
         type = types.str;
         default = "*:0/15";
         description = ''
-          How often the syncer runs, as a systemd `OnCalendar` expression.
+          How often the syncer runs, as a systemd `OnCalendar` expression. The
+          timer is shared with `myconfig.contacts`.
         '';
       };
 
@@ -44,7 +49,7 @@ in
     };
   };
 
-  config = lib.mkIf cfg.enable {
+  config = {
     home-manager.sharedModules = [
       (
         {
@@ -54,6 +59,10 @@ in
           ...
         }:
         let
+          # Mirrored so a pure home-manager module can switch the feature on;
+          # the NixOS side provides the defaults.
+          cfg = config.myconfig.calendar;
+
           khalEnabled = builtins.elem "khal" cfg.clients;
 
           calendarAccounts = lib.filterAttrs (_: a: a.calendar != null) config.myconfig.accounts;
@@ -70,30 +79,30 @@ in
                 if calendar.remote == null then
                   null
                 else
-                  {
-                    inherit (calendar.remote) type url;
+                  calendar.remote
+                  // {
                     userName = defaulted calendar.remote.userName (email.userName or null);
                     passwordCommand = defaulted calendar.remote.passwordCommand (email.passwordCommand or null);
                   };
             in
-            {
+            lib.recursiveUpdate {
               primary = calendar.primary;
-              inherit remote;
+              inherit (calendar) primaryCollection remote;
               vdirsyncer = {
+                # `localReadOnly` stays at vdirsyncer's default (writable): a
+                # read-only calendar in khal still gets server-side changes.
                 enable = cfg.syncer == "vdirsyncer" && remote != null && remote.url != null;
-                inherit (calendar) collections;
-                localReadOnly = calendar.readOnly;
-                metadata = [
-                  "color"
-                  "displayname"
-                ];
+                inherit (calendar) collections conflictResolution metadata;
               };
               khal = {
                 enable = khalEnabled;
+                # vdirsyncer stores collections in subdirectories of the account
+                # path, which khal can only find through discovery.
+                type = if calendar.collections == null then "calendar" else "discover";
                 inherit (calendar) color readOnly;
                 addresses = defaulted calendar.addresses ([ account.address ] ++ account.aliases);
               };
-            };
+            } calendar.homeManagerOverwrites;
 
           homeManagerAccounts = lib.mapAttrs toHomeManagerAccount calendarAccounts;
 
@@ -103,7 +112,35 @@ in
             cfg.syncer == "vdirsyncer" && lib.any (a: a.vdirsyncer.enable) (lib.attrValues homeManagerAccounts);
         in
         {
-          config = lib.mkIf (config.home.username == myconfig.user) {
+          options.myconfig.calendar = {
+            enable = lib.mkOption {
+              type = lib.types.bool;
+              default = osCfg.enable;
+              description = "Defaults to the NixOS-level `myconfig.calendar.enable`.";
+            };
+            clients = lib.mkOption {
+              type = lib.types.listOf (lib.types.enum [ "khal" ]);
+              default = osCfg.clients;
+              description = "Defaults to the NixOS-level `myconfig.calendar.clients`.";
+            };
+            syncer = lib.mkOption {
+              type = lib.types.enum [ "vdirsyncer" ];
+              default = osCfg.syncer;
+              description = "Defaults to the NixOS-level `myconfig.calendar.syncer`.";
+            };
+            frequency = lib.mkOption {
+              type = lib.types.str;
+              default = osCfg.frequency;
+              description = "Defaults to the NixOS-level `myconfig.calendar.frequency`.";
+            };
+            basePath = lib.mkOption {
+              type = lib.types.str;
+              default = osCfg.basePath;
+              description = "Defaults to the NixOS-level `myconfig.calendar.basePath`.";
+            };
+          };
+
+          config = lib.mkIf (cfg.enable && config.home.username == myconfig.user) {
             accounts.calendar = {
               basePath = cfg.basePath;
               accounts = homeManagerAccounts;
@@ -115,11 +152,15 @@ in
             services.vdirsyncer = lib.mkIf syncEnabled {
               enable = true;
               inherit (config.programs.vdirsyncer) package;
-              inherit (cfg) frequency;
+              # mkDefault so an explicit `myconfig.contacts.frequency` wins over
+              # this module's default for the shared timer.
+              frequency = lib.mkDefault cfg.frequency;
             };
 
             myconfig.persistence.directories =
-              lib.map (name: "${config.accounts.calendar.basePath}/${name}") (lib.attrNames homeManagerAccounts)
+              lib.map (name: config.accounts.calendar.accounts.${name}.local.path) (
+                lib.attrNames calendarAccounts
+              )
               ++ lib.optionals syncEnabled [ "${config.xdg.dataHome}/vdirsyncer" ];
           };
         }
