@@ -219,7 +219,7 @@ in
                 };
 
                 calendar = mkOption {
-                  type = types.nullOr (types.submodule ../lib/myconfig-calendar-account.nix);
+                  type = types.nullOr (types.submodule ./calendar-account.nix);
                   default = null;
                   description = ''
                     Calendar of this account. An account is not needed for a

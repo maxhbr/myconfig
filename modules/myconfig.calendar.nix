@@ -8,7 +8,7 @@
 let
   osCfg = config.myconfig.calendar;
 
-  calendarAccountModule = ../lib/myconfig-calendar-account.nix;
+  calendarAccountModule = ../myconfig.accounts/calendar-account.nix;
 in
 {
   options.myconfig = with lib; {
