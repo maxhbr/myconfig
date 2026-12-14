@@ -5,14 +5,16 @@
   config,
   lib,
   myconfig,
+  myconfigGui,
   ...
 }:
 let
   cfg = config.myconfig;
   nixosConfig = config;
-  # Central gui-terminal mapping (see lib/gui-terminal.nix and
+  # Central gui-terminal mapping (registered by
+  # modules/myconfig.desktop.guiTerminal, see
   # options.myconfig.desktop.guiTerminal).
-  guiTerminal = import ../../lib/gui-terminal.nix { inherit lib pkgs; };
+  inherit (myconfigGui) guiTerminal;
 in
 {
   options.myconfig = with lib; {

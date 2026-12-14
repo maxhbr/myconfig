@@ -59,7 +59,7 @@ returns immediately, so no manual `… &disown` is needed. Pass `--foreground` o
 set `MYCONFIG_GUI_LAUNCHER_FOREGROUND=1` to keep the old blocking behaviour;
 non-TTY callers keep it automatically. See
 [`../myconfig.ai.workmux/README.md`](../myconfig.ai.workmux/README.md#detached-gui-launchers)
-and [`../../../lib/detached-gui-launcher.nix`](../../../lib/detached-gui-launcher.nix).
+and [`../../myconfig.desktop.guiTerminal/lib/detached-gui-launcher.nix`](../../myconfig.desktop.guiTerminal/lib/detached-gui-launcher.nix).
 
 **The user model**
 

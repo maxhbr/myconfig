@@ -5,6 +5,7 @@
   pkgs,
   lib,
   myconfig,
+  myconfigGui,
   inputs,
   ...
 }:
@@ -151,8 +152,8 @@ in
           home.packages =
             let
               # Central gui-terminal choice for every gui-* wrapper on this
-              # host (see lib/gui-terminal.nix).
-              guiTerminal = import ../../lib/gui-terminal.nix { inherit lib pkgs; };
+              # host (registered by modules/myconfig.desktop.guiTerminal).
+              inherit (myconfigGui) guiTerminal;
               selectedTerminal = config.myconfig.desktop.guiTerminal;
 
               mkTmuxSession =
@@ -191,7 +192,7 @@ in
                 '';
               # Single GUI wrapper per host/variant: `gui-et-<host>[-wg0]`
               # spawns the terminal chosen centrally via
-              # myconfig.desktop.guiTerminal (lib/gui-terminal.nix).
+              # myconfig.desktop.guiTerminal).
               mkGuiTmuxSession =
                 host: useWg: ports:
                 let

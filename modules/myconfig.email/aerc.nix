@@ -5,6 +5,7 @@ let
       lib,
       pkgs,
       myconfig,
+      myconfigGui,
       super,
       ...
     }:
@@ -39,7 +40,7 @@ let
             (
               let
                 guiTerminalArgs = lib.escapeShellArgs (
-                  (import ../../lib/gui-terminal.nix { inherit lib pkgs; }) {
+                  (myconfigGui.guiTerminal) {
                     terminal = super.myconfig.desktop.guiTerminal;
                     name = "gui-aerc";
                     command = "aerc-tmux";
