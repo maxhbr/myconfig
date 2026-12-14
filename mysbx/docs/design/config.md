@@ -2798,10 +2798,14 @@ deliberate asymmetry amending D7:
   repo-set key. The sidecar is the operator's per-repo layer over
   repo content; that the repo may not override the user while the
   sidecar may override the repo is exactly the order of D1's list.
-- `network` and `nested-virt`: stricter-of-all-three — a later layer
-  may tighten an earlier one, never widen it, and widening against
-  ANY earlier layer is the `NetworkUpgrade`/`NestedVirtUpgrade`
-  refusal (D20, D27).
+- `network`: stricter-of-all-three — the merged value is the minimum
+  across the three layers, so a later layer may tighten an earlier
+  one, never widen it, and widening against ANY earlier layer is the
+  `NetworkUpgrade` refusal (D20).
+- `nested-virt`: an earlier explicit `false` is final — a later
+  layer's `true` is the `NestedVirtUpgrade` refusal — but otherwise
+  ANY layer's `true` wins: a later layer's `false` denies nothing by
+  itself, the mirror of D27's rule (D27).
 - scalars (`backend`, `multiplexer`, `display`, `store`, `profile`,
   `default-agent`, `must-use-session`, the resource limits):
   `sidecar.or(repo).or(user)` — the later layer wins, D17's rule
