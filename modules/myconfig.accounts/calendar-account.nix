@@ -23,7 +23,11 @@ in
       default = false;
       description = ''
         Whether this is the primary calendar. Only one account may be set as
-        primary.
+        primary. home-manager derives khal's `default_calendar` from it, and
+        khal refuses a read-only default even for `list`, so a primary must
+        be writable (`readOnly = false`, the default). No primary means no
+        default — listing works without one, but `khal new` needs the
+        calendar named explicitly.
       '';
     };
 
