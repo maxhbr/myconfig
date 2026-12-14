@@ -906,15 +906,11 @@ impl LoadedLayers {
     /// precedence order — the repo layer always present (empty when
     /// the caller named no repo config).
     pub fn layers(&self) -> LayerSet {
-        LayerSet {
-            user: Layer::new(LayerName::User, &self.user.1, self.user.0.clone()),
-            repo: Some(Layer::new(
-                LayerName::Repo,
-                &self.repo.1,
-                self.repo.0.clone(),
-            )),
-            sidecar: Layer::new(LayerName::Sidecar, &self.sidecar.1, self.sidecar.0.clone()),
-        }
+        LayerSet::new(
+            (&self.user.1, self.user.0.clone()),
+            Some((&self.repo.1, self.repo.0.clone())),
+            (&self.sidecar.1, self.sidecar.0.clone()),
+        )
     }
 }
 
@@ -1305,8 +1301,8 @@ impl Layer {
 /// The three layers [`merge_layers`] merges, in position: the user
 /// config, the in-repo config (optional — an absent repo layer
 /// contributes nothing), and the sidecar. A struct instead of a slice
-/// makes the layer count un-forgeable: no length to miscount, no
-/// slot to leave empty by accident.
+/// fixes the layer count: no length to miscount, no slot to leave
+/// empty by accident.
 #[derive(Debug, Clone)]
 pub struct LayerSet {
     pub user: Layer,
@@ -1316,14 +1312,33 @@ pub struct LayerSet {
 }
 
 impl LayerSet {
+    /// Build the set from (file, config) pairs, assigning each layer
+    /// its [`LayerName`] from its position — the names
+    /// [`merge_layers`] attributes messages by. A caller building the
+    /// struct directly must set `Layer.name` itself (only the
+    /// debug_asserts notice a wrong one).
+    pub fn new(
+        user: (impl AsRef<Path>, Config),
+        repo: Option<(impl AsRef<Path>, Config)>,
+        sidecar: (impl AsRef<Path>, Config),
+    ) -> LayerSet {
+        let (user_file, user_config) = user;
+        let (sidecar_file, sidecar_config) = sidecar;
+        LayerSet {
+            user: Layer::new(LayerName::User, user_file, user_config),
+            repo: repo.map(|(file, config)| Layer::new(LayerName::Repo, file, config)),
+            sidecar: Layer::new(LayerName::Sidecar, sidecar_file, sidecar_config),
+        }
+    }
+
     /// The "user layer only" set: the user config, no repo layer,
     /// and an empty sidecar (defaults) sharing the user's file path.
     pub fn user_only(file: impl AsRef<Path>, config: Config) -> LayerSet {
-        LayerSet {
-            user: Layer::new(LayerName::User, file.as_ref(), config),
-            repo: None,
-            sidecar: Layer::new(LayerName::Sidecar, file, Config::default()),
-        }
+        LayerSet::new(
+            (file.as_ref(), config),
+            None::<(&Path, Config)>,
+            (file.as_ref(), Config::default()),
+        )
     }
 }
 
@@ -1345,8 +1360,8 @@ enum KeyTable {
 }
 
 impl KeyTable {
-    /// The message spelling and the noun.
-    fn spelling(self) -> (&'static str, &'static str) {
+    /// The table's message spelling and the noun the refusal names.
+    fn table_and_noun(self) -> (&'static str, &'static str) {
         match self {
             KeyTable::Env => ("env", "variables"),
             KeyTable::Nix => ("nix", "settings"),
@@ -1379,11 +1394,12 @@ fn merge_key_table(
     later: &[&Layer],
     table: KeyTable,
 ) -> Result<BTreeMap<String, String>, Error> {
-    let mut merged = table.of(&user.config).clone();
+    let user_table = table.of(&user.config);
+    let mut merged = user_table.clone();
     for layer in later {
         for (key, value) in table.of(&layer.config) {
-            if let Some(user_value) = table.of(&user.config).get(key) {
-                let (name, noun) = table.spelling();
+            if let Some(user_value) = user_table.get(key) {
+                let (name, noun) = table.table_and_noun();
                 // The sidecar's refusals carry the D7 citation; the
                 // repo layer's refusal does not — the wording the
                 // tests assert.
@@ -1430,10 +1446,10 @@ fn layer_decision<'a, T>(
 /// first, later layers' entries added, duplicates dropped keeping the
 /// FIRST occurrence; a later layer may only ADD (narrow), never
 /// remove.
-fn fold_list<T: Clone + PartialEq>(layers: [&Layer; 3], get: impl Fn(&Config) -> Vec<T>) -> Vec<T> {
-    layers.iter().fold(Vec::new(), |acc, l| {
-        dedupe_first_wins(&acc, &get(&l.config))
-    })
+fn fold_list<T: Clone + PartialEq>(layers: [&Layer; 3], get: impl Fn(&Config) -> &[T]) -> Vec<T> {
+    layers
+        .iter()
+        .fold(Vec::new(), |acc, l| dedupe_first_wins(&acc, get(&l.config)))
 }
 
 /// Merge the layers (docs/design/config.md D6, D7).
@@ -1502,10 +1518,8 @@ pub fn merge_layers(set: LayerSet, home: &Path) -> Result<Merged, Error> {
     // against the raw value: the sources are canonical either way, so
     // only the exotic symlinked-home case narrows, never widens.
     let home_canon = std::fs::canonicalize(home).unwrap_or_else(|_| home.to_path_buf());
-    for mounts in &canon_mounts {
-        for (canon, _m) in mounts {
-            check_home_exposure(canon, &home_canon)?;
-        }
+    for (canon, _m) in canon_mounts.iter().flatten() {
+        check_home_exposure(canon, &home_canon)?;
     }
 
     // network (docs/design/config.md D20; the `public` value, bd
@@ -1610,13 +1624,13 @@ pub fn merge_layers(set: LayerSet, home: &Path) -> Result<Merged, Error> {
     // - masked / protected (config.md D37): the hygiene sets; mask
     //   wins over protect, and repo-side configuration cannot lift a
     //   host-wide mask.
-    let state_dirs = fold_list(three, |c| c.state_dirs.clone());
-    let forward_env = fold_list(three, |c| c.forward_env.clone());
-    let allow_domains = fold_list(three, |c| c.allow_domains.clone());
-    let connect_ports = fold_list(three, |c| c.connect_ports.clone());
-    let listen_ports = fold_list(three, |c| c.listen_ports.clone());
-    let masked = fold_list(three, |c| c.masked.clone());
-    let protected = fold_list(three, |c| c.protected.clone());
+    let state_dirs = fold_list(three, |c| &c.state_dirs);
+    let forward_env = fold_list(three, |c| &c.forward_env);
+    let allow_domains = fold_list(three, |c| &c.allow_domains);
+    let connect_ports = fold_list(three, |c| &c.connect_ports);
+    let listen_ports = fold_list(three, |c| &c.listen_ports);
+    let masked = fold_list(three, |c| &c.masked);
+    let protected = fold_list(three, |c| &c.protected);
 
     // host-services (docs/design/config.md D34, bd myconfig-db56):
     // the D15 rule — user layer first, later layers add, dedupe by
@@ -1679,13 +1693,14 @@ pub fn merge_layers(set: LayerSet, home: &Path) -> Result<Merged, Error> {
 
 /// Concatenate two layers' list entries with the D15 rule (bd
 /// myconfig-97ue): earlier layer first, later layer's entries
-/// added, dedup keeping the FIRST occurrence — the one idiom the
-/// fold (`state-dirs`, `forward-env`, `allow-domains`, the hygiene
-/// sets) and the layer merge (`allow-domains`, `masked`,
-/// `protected`) share, so a later layer may only ADD (narrow), never
-/// remove. The hygiene entries are workspace-relative paths the
-/// parser validated, so nothing canonicalizes against the host
-/// here (the same no-op as `state-dirs`).
+/// added, dedup keeping the FIRST occurrence, so a later layer may
+/// only ADD (narrow), never remove. One fold serves every
+/// concatenating family (`state-dirs`, `forward-env`,
+/// `allow-domains`, `connect-ports`, `listen-ports`, `masked`,
+/// `protected`), in [`merge_layers`] via [`fold_list`] and in the
+/// two-layer [`fold_two`]. The hygiene entries are workspace-relative
+/// paths the parser validated, so nothing canonicalizes against the
+/// host here (the same no-op as `state-dirs`).
 fn dedupe_first_wins<T: PartialEq + Clone>(earlier: &[T], later: &[T]) -> Vec<T> {
     let mut seen: Vec<T> = Vec::new();
     earlier
