@@ -726,6 +726,27 @@
                 '';
               };
 
+            # Eval-time regression test of the calendar module's khal gate
+            # (tests/myconfig-calendar-khal-eval-test.nix): a read-only
+            # primary calendar must fail an assertion (khal refuses a
+            # read-only default_calendar at startup), while a writable
+            # primary keeps its derived default, an explicit writable
+            # override passes, and a khal-disabled host is not gated.
+            myconfig-calendar-khal-test =
+              let
+                pkgs = inputs.nixpkgs.legacyPackages."${system}";
+                gate = import ./tests/myconfig-calendar-khal-eval-test.nix {
+                  inherit self lib;
+                };
+              in
+              pkgs.runCommand "myconfig-calendar-khal-test" { inherit gate; } ''
+                [ "$gate" = ok ] || {
+                  echo "myconfig-calendar-khal-test: $gate" >&2
+                  exit 1
+                }
+                mkdir "$out"
+              '';
+
             # beads-server unittest suites (bd myconfig-y294): the Python
             # stdlib suites run against tests/fake-bd.sh, so they need
             # neither Dolt nor network access.
