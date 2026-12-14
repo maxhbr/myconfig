@@ -595,6 +595,8 @@
                   # scripts executed by a human and by CI respectively.
                   "scripts/priv.template.setup.sh"
                   "scripts/priv.template.compute-branch.sh"
+                  # mysbx subtree publisher; plain script executed by CI.
+                  "scripts/mysbx.publish.sh"
                   # priv template age/agenix secret management scripts;
                   # plain scripts executed by a human in the priv repo.
                   "scripts/priv.template/mk_age_master_key.sh"

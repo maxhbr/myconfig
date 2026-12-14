@@ -64,6 +64,23 @@ jobs:
         fetch-depth: 0
     - run: ./scripts/priv.template.compute-branch.sh origin
 
+  publish-mysbx:
+    # Rebuild the per-commit history of ./mysbx via `git subtree split`
+    # and push it to the separate https://github.com/maxhbr/mysbx repo,
+    # so that repo mirrors the subtree for every commit landing on main.
+    # Needs a fine-grained PAT with Contents: read+write on maxhbr/mysbx
+    # (GITHUB_TOKEN only covers this repository), stored as the
+    # MYSBX_GITHUB_TOKEN secret. Pushes only when the subtree changed.
+    runs-on: ubuntu-latest
+    if: github.ref == 'refs/heads/main'
+    steps:
+    - uses: actions/checkout@v5
+      with:
+        fetch-depth: 0
+    - run: ./scripts/mysbx.publish.sh
+      env:
+        MYSBX_GITHUB_TOKEN: ${{ secrets.MYSBX_GITHUB_TOKEN }}
+
   build-os:
     runs-on: ubuntu-latest
 
