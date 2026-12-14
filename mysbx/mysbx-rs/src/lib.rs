@@ -47,6 +47,7 @@ pub mod report;
 pub mod result;
 pub mod session;
 pub mod sessionverbs;
+pub mod sha256;
 pub mod status;
 
 use std::path::Path;
