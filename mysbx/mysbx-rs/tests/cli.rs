@@ -23802,32 +23802,54 @@ extern "C" {
 /// the pair's, not the read's. Only the gate's own decision (prompt,
 /// answer, record) is under test — the run that follows goes on to
 /// fail wherever this environment fails it, so the exit code is the
-/// caller's to interpret.
-fn run_gate_on_pty(inv: &Invocation, args: &[&str], answer: Option<&str>) -> (i32, String, String) {
+/// caller's to interpret. A missing pseudo-terminal (a build sandbox
+/// without /dev/pts) is a SKIP, not a failure: `None` tells the caller
+/// to step aside.
+fn run_gate_on_pty(
+    inv: &Invocation,
+    args: &[&str],
+    answer: Option<&str>,
+) -> Option<(i32, String, String)> {
     use std::io::Write;
     use std::os::unix::io::FromRawFd;
 
     const O_RDWR: i32 = 2;
     const O_NOCTTY: i32 = 0o400;
     let master_fd = unsafe { posix_openpt(O_RDWR | O_NOCTTY) };
-    assert!(master_fd >= 0, "posix_openpt failed");
+    if master_fd < 0 {
+        eprintln!(
+            "posix_openpt failed ({}): no pty available",
+            std::io::Error::last_os_error()
+        );
+        return None;
+    }
     let mut master = unsafe { std::fs::File::from_raw_fd(master_fd) };
-    assert_eq!(unsafe { grantpt(master.as_raw_fd()) }, 0, "grantpt failed");
-    assert_eq!(
-        unsafe { unlockpt(master.as_raw_fd()) },
-        0,
-        "unlockpt failed"
-    );
+    let grant = unsafe { grantpt(master.as_raw_fd()) };
+    if grant != 0 {
+        eprintln!("grantpt failed ({})", std::io::Error::last_os_error());
+        return None;
+    }
+    let unlock = unsafe { unlockpt(master.as_raw_fd()) };
+    if unlock != 0 {
+        eprintln!("unlockpt failed ({})", std::io::Error::last_os_error());
+        return None;
+    }
     let slave_path = unsafe {
         std::ffi::CStr::from_ptr(ptsname(master.as_raw_fd()))
             .to_string_lossy()
             .into_owned()
     };
-    let slave = std::fs::OpenOptions::new()
+    let slave = match std::fs::OpenOptions::new()
         .read(true)
         .write(true)
         .open(&slave_path)
-        .unwrap_or_else(|e| panic!("cannot open the pty slave {slave_path}: {e}"));
+    {
+        Ok(slave) => slave,
+        Err(e) => {
+            eprintln!("cannot open the pty slave {slave_path}: {e}");
+            return None;
+        }
+    };
 
     let mut cmd = spawn_with_args(inv, args);
     cmd.stdin(std::process::Stdio::from(slave));
@@ -23837,7 +23859,7 @@ fn run_gate_on_pty(inv: &Invocation, args: &[&str], answer: Option<&str>) -> (i3
         // read_line gets its EOF.
         None => master.write_all(b"\x04").unwrap(),
     }
-    run_command(cmd)
+    Some(run_command(cmd))
 }
 
 #[test]
@@ -23849,7 +23871,11 @@ fn an_interactive_yes_accepts_and_records_the_repo_config() {
     // the record the gate wrote BEFORE the sandbox.
     let (inv, repo, sidecar) =
         fixture_repo_config("gate-pty-yes", "backend = \"bubblewrap\"\n", &[]);
-    let (_code, stdout, stderr) = run_gate_on_pty(&inv, &["run", "--", "true"], Some("y\n"));
+    let Some((_code, stdout, stderr)) = run_gate_on_pty(&inv, &["run", "--", "true"], Some("y\n"))
+    else {
+        eprintln!("skipping: no pseudo-terminal in this environment");
+        return;
+    };
     assert!(
         stderr.contains("accept these changes? [y/N] "),
         "the prompt fired on a terminal stdin: {stderr}"
@@ -23888,7 +23914,11 @@ fn an_interactive_answer_other_than_yes_refuses_and_records_nothing() {
             "backend = \"bubblewrap\"\n",
             &[],
         );
-        let (code, stdout, stderr) = run_gate_on_pty(&inv, &["run", "--", "true"], answer);
+        let Some((code, stdout, stderr)) = run_gate_on_pty(&inv, &["run", "--", "true"], answer)
+        else {
+            eprintln!("skipping: no pseudo-terminal in this environment");
+            return;
+        };
         assert_eq!(code, mysbx::EXIT_INFRASTRUCTURE, "{name}: stdout: {stdout}");
         assert!(
             stderr.contains("accept these changes? [y/N] "),
