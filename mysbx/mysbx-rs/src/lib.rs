@@ -2874,11 +2874,15 @@ fn sandbox(flags: Flags, payload: bwrap::Payload, mode: RunMode) -> i32 {
 /// bytes are accepted — the acceptance (the sha256 of the raw file)
 /// lives in the sidecar, so an edit re-asks. An absent file has
 /// nothing to accept. The known-hash case passes silently; a changed
-/// hash is accepted by `--accept-repo-config` (the record write
-/// skipped under `--dry-run`, which creates nothing), by an explicit
-/// `y`/`yes` at the terminal prompt, or refused. On success the
-/// accepted sha256 comes back (`Ok(None)` when there is no file to
-/// accept) so the caller can re-verify the file after loading it.
+/// hash — or no record at all — is accepted by `--accept-repo-config`
+/// (the record write skipped under `--dry-run`, which creates
+/// nothing), by an explicit `y`/`yes` at the terminal prompt, or
+/// refused. The refusal/prompt wording comes from the same
+/// [`repoconfig::record_verdict`] that feeds `status`' acceptance
+/// line, so run and `status` name the no-record vs changed-record
+/// state identically. On success the accepted sha256 comes back
+/// (`Ok(None)` when there is no file to accept) so the caller can
+/// re-verify the file after loading it.
 fn gate_repo_config(
     repo_root: &Path,
     sidecar_dir: &Path,
@@ -2887,23 +2891,30 @@ fn gate_repo_config(
     interactive: bool,
 ) -> Result<Option<String>, String> {
     let config_path = repoconfig::config_path(repo_root);
-    if !repoconfig::config_exists(repo_root) {
-        return Ok(None);
-    }
-    let hash = repoconfig::hash_repo_config(&config_path)?;
-    let accepted = repoconfig::read_accepted(sidecar_dir);
-    if accepted.as_deref() == Some(hash.as_str()) {
-        return Ok(Some(hash));
-    }
+    let verdict = match repoconfig::record_verdict(repo_root, sidecar_dir)? {
+        None => return Ok(None),
+        Some(repoconfig::RecordVerdict::Accepted { digest }) => return Ok(Some(digest)),
+        Some(v) => v,
+    };
+    // The state wording, the same one `status` prints for this state:
+    // "changed" when a record exists but differs, "not accepted" when
+    // there is no record at all.
+    let (state, accepted_display, hash) = match &verdict {
+        repoconfig::RecordVerdict::Changed { accepted, digest } => {
+            ("changed", accepted.as_str(), digest)
+        }
+        repoconfig::RecordVerdict::NotAccepted { digest } => ("is not accepted", "none", digest),
+        repoconfig::RecordVerdict::Accepted { .. } => unreachable!("handled above: {verdict:?}"),
+    };
     if !accept {
         if !interactive {
             return Err(format!(
-                "the in-repo config {} changed and cannot be accepted non-interactively — re-run from a terminal, or with --accept-repo-config",
+                "the in-repo config {} {state} and cannot be accepted non-interactively — re-run from a terminal, or with --accept-repo-config",
                 config_path.display()
             ));
         }
-        eprintln!("the in-repo config {} changed:", config_path.display());
-        eprintln!("  accepted: {}", accepted.as_deref().unwrap_or("none"));
+        eprintln!("the in-repo config {} {state}:", config_path.display());
+        eprintln!("  accepted: {accepted_display}");
         eprintln!("  new:      {hash}");
         eprint!("accept these changes? [y/N] ");
         let mut answer = String::new();
@@ -2923,7 +2934,7 @@ fn gate_repo_config(
         repoconfig::write_accepted(sidecar_dir, repoconfig::CONFIG_REL_PATH, &hash)?;
     }
     println!("## accepted {} (sha256 {})", config_path.display(), hash);
-    Ok(Some(hash))
+    Ok(Some(hash.clone()))
 }
 
 /// The pipeline every run mode shares — [`sandbox`] above owns the

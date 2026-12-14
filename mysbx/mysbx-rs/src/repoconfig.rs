@@ -88,15 +88,58 @@ pub(crate) fn acceptance_state(
     if let Err(e) = crate::merge::load_repo_layer(&config_path, home, Some(repo_root)) {
         return RepoConfigState::Broken(broken_from_load_error(&config_path, &e));
     }
-    match (hash_repo_config(&config_path), read_accepted(sidecar_dir)) {
-        (Ok(h), Some(a)) if a == h => RepoConfigState::Accepted,
-        (Ok(_), Some(_)) => RepoConfigState::Changed,
-        (Ok(_), None) => RepoConfigState::NotAccepted,
-        (Err(e), _) => RepoConfigState::Broken(BrokenRepoConfig {
+    match record_verdict(repo_root, sidecar_dir) {
+        Ok(Some(RecordVerdict::Accepted { .. })) => RepoConfigState::Accepted,
+        Ok(Some(RecordVerdict::Changed { .. })) => RepoConfigState::Changed,
+        Ok(Some(RecordVerdict::NotAccepted { .. })) => RepoConfigState::NotAccepted,
+        Ok(None) => RepoConfigState::Absent,
+        Err(e) => RepoConfigState::Broken(BrokenRepoConfig {
             path: config_path.clone(),
             reason: short_reason(&e),
         }),
     }
+}
+
+/// The record-only verdict for the in-repo config — the ONE decision
+/// point that classifies a present config against the acceptance
+/// record: one hash of the file, one read of the record, no load
+/// check. Both consumers derive their wording from this: the run gate
+/// (`gate_repo_config` in lib.rs) and [`acceptance_state`], so run and
+/// `status` can never disagree about the no-record vs changed-record
+/// distinction.
+pub(crate) fn record_verdict(
+    repo_root: &Path,
+    sidecar_dir: &Path,
+) -> Result<Option<RecordVerdict>, String> {
+    if !config_exists(repo_root) {
+        return Ok(None);
+    }
+    let hash = hash_repo_config(&config_path(repo_root))?;
+    let accepted = read_accepted(sidecar_dir);
+    Ok(Some(match accepted {
+        Some(a) if a == hash => RecordVerdict::Accepted { digest: hash },
+        Some(a) => RecordVerdict::Changed {
+            accepted: a,
+            digest: hash,
+        },
+        None => RecordVerdict::NotAccepted { digest: hash },
+    }))
+}
+
+/// The verdict of [`record_verdict`]: what the acceptance record says
+/// about the config's current digest. `Changed` carries the old record
+/// as well, so a consumer that shows both digests never needs a second
+/// read.
+#[derive(Debug)]
+pub(crate) enum RecordVerdict {
+    /// The digest matches the record.
+    Accepted { digest: String },
+    /// The record exists but differs — carries the recorded and the
+    /// current digest.
+    Changed { accepted: String, digest: String },
+    /// No usable record at all (missing or malformed); carries the
+    /// current digest.
+    NotAccepted { digest: String },
 }
 
 /// Build the broken state from the loader's error. The structured
