@@ -29,7 +29,12 @@
             profiles.assistant.extraTools = [
               pkgs.himalaya
               pkgs.dstask
-            ];
+            ]
+            # Calendar tooling, like himalaya above: the binaries land on
+            # the sandbox PATH; the khal config and the vdir itself are
+            # mounted read-only by a repo sidecar. vdirsyncer is NOT included:
+            # syncing is a host-side systemd timer, not a sandbox job.
+            ++ lib.optionals config.myconfig.calendar.enable [ pkgs.khal ];
             microvm-qemu.enable = true;
             microvm-ch.enable = true;
           };
