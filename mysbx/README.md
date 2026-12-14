@@ -86,13 +86,14 @@ host-store share, an explicit `store = "baked"` is refused.
 A configuration may also DEMAND a launcher: the `profile` config key
 ([`config.md` D30](./docs/design/config.md), bd myconfig-011r), set
 host-wide (`config.profile` in the NixOS module, rendered into the
-generated user config) or per repo in the sidecar. A run of such a
-configuration is refused (exit 70) unless it starts through
+generated user config) or per repo in the in-repo config or the
+sidecar. A run of such a configuration is refused (exit 70) unless it
+starts through
 `mysbx-<profile>` — each flavor wrapper pins its own name as
 `MYSBX_PROFILE`, the identity the start-time gate compares against.
 It is a consistency contract, not a security boundary: the tool
-closure is the launcher's own either way. Either layer may set the
-key; the sidecar wins on conflict, like `backend`.
+closure is the launcher's own either way. Any layer may set the
+key; the later layer wins on conflict, like `backend`.
 
 `mysbx --session <name>` (global flag, run forms only) switches the
 run to the CLONE session of that name
@@ -249,6 +250,7 @@ $ mysbx --verbose --dry-run
 ## repo root:      /path/to/the/repo
 ## sidecar:        /path/to/the/repo.mysbx (exists)
 ## user config:    /home/user/.config/mysbx/config.toml (loaded)
+## repo config:    /path/to/the/repo/.mysbx/config.toml (absent — empty layer)
 ## sidecar config: /path/to/the/repo.mysbx/config.toml (loaded)
 ## backend:        bubblewrap
 ## network:        shared (--share-net)
@@ -335,8 +337,9 @@ stays in charge of what you leave commented).
 
 It is deliberately placed outside of the repo and the sandbox.
 
-Either layer may also inherit from another TOML file
-([`config.md` D29](./docs/design/config.md)):
+The user config and the sidecar may also inherit from another TOML
+file ([`config.md` D29](./docs/design/config.md)); the in-repo config
+is a single file — no `parent` chain (D38):
 
 ```toml
 parent = "../shared-mysbx.toml"
@@ -345,7 +348,7 @@ parent = "../shared-mysbx.toml"
 The parent is loaded directly before the file that names it (chains
 are supported), paths are absolute, `~/…` or relative to the naming
 file's own directory, and the same overwrite rules apply between the
-pair as between the host-wide and the repo layer: the child may add
+pair as between the host-wide and the sidecar layers: the child may add
 keys and tighten the network, never override or widen. A missing
 parent is a hard error, cycles are refused, and a parent inside the
 repo is refused (the sandbox can write the repo).
@@ -495,9 +498,9 @@ additionally refused on the `nono` and `podman-gvisor` backends — its
 Electron/AppImage payload needs the device set and unmediated syscall
 stream only bubblewrap provides (bd myconfig-2m8). `mysbx run -- CMD`
 starts no session and is byte-identical to a `"none"` run
-(`docs/design/cli.md` D11). Either layer may decide, and the sidecar
-wins — the user config is the host-wide default, the sidecar is the
-repository's choice (`docs/design/config.md` D17).
+(`docs/design/cli.md` D11). Any layer may decide, and the later one
+wins — the user config is the host-wide default, the in-repo config
+and the sidecar are per-repo choices (`docs/design/config.md` D17).
 
 For one invocation the choice can be overridden without touching any
 file: `mysbx --multiplexer <mux>` (bare form only) starts that value's
@@ -523,8 +526,9 @@ registering a kind adds its package to
 PATH in there, so a command not in `extraTools` does not exist). The
 default is the flat `default-agent = "<kind>"` key the generated user
 config seeds from `myconfig.ai.dev.mysbx.defaultAgent`, overridable
-per repository by the sidecar layer and per invocation by
-`mysbx --agent <kind>`, the `--<kind>` shorthands (`mysbx --pi`) or
+per repository by the in-repo config or the sidecar layer and per
+invocation by `mysbx --agent <kind>`, the `--<kind>` shorthands
+(`mysbx --pi`) or
 `--no-agent` (`docs/design/cli.md` D32). For the one-shot form the
 myconfig module installs thin alias binaries — `mysbx-pi`,
 `mysbx-hermes`, `mysbx-opencode` — each `mysbx-once --bubblewrap

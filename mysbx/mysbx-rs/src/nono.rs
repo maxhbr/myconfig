@@ -87,7 +87,7 @@
 //!    bwrap bind of `/nix/var/nix` — both exist exactly when the
 //!    network is shared WITHOUT an allowlist (bubblewrap parity, bd
 //!    myconfig-nj9). Under an allowlist the socket is bound by
-//!    neither layer: the daemon builds fixed-output derivations,
+//!    no layer: the daemon builds fixed-output derivations,
 //!    which keep network access, and a filtered sandbox must not
 //!    expose a hole the allowlist cannot see.
 //! 7. network (the mapping of the D1 table, bd myconfig-6di.4.4):
@@ -392,7 +392,7 @@ pub fn nono_run_argv(
     // direct-child sockets only (audited live under the
     // real profile — see the module docs, section 8). The filesystem
     // side: the home grant above, the socket dir's ro bind below;
-    // neither layer widens anything — every granted path lies inside
+    // no layer widens anything — every granted path lies inside
     // the view bwrap already created.
     if let Some(waypipe_dir) = params.waypipe_socket_dir {
         argv.extend([
@@ -491,7 +491,7 @@ pub fn nono_run_argv(
     // `/nix/var/nix` ro exactly when the network is shared WITHOUT
     // an allowlist (bwrap.rs threads that same fact), and nono's
     // flag grants connect() on the socket. Under an allowlist the
-    // socket is bound by neither layer — the daemon builds
+    // socket is bound by no layer — the daemon builds
     // fixed-output derivations, which keep network access, and a
     // filtered sandbox must not expose a hole the allowlist cannot
     // see. Under a denied network nothing is bound or granted.

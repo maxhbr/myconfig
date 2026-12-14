@@ -132,8 +132,10 @@ Precedence, highest first:
 
 1. command-line flags
 2. sidecar `config.toml`
-3. user config (`$XDG_CONFIG_HOME/mysbx/config.toml`)
-4. built-in defaults
+3. in-repo config (`<repo>/.mysbx/config.toml`, behind hash
+   acceptance — [config.md](./config.md) D38)
+4. user config (`$XDG_CONFIG_HOME/mysbx/config.toml`)
+5. built-in defaults
 
 See [config.md](./config.md) for the layers themselves.
 
@@ -205,8 +207,8 @@ be repeated (a repeated flag is a typo, not an intensifier: usage error,
 D8). After `--` the token is payload, verbatim, and never a flag (D4).
 
 **What it shows.** The resolved repo root and sidecar path (and whether
-the sidecar directory exists), both configuration file paths with whether
-each was loaded or absent (an absent file is an empty layer), the merged
+the sidecar directory exists), all three configuration file paths with
+whether each was loaded or absent (an absent file is an empty layer), the merged
 backend, the network sense (`shared` / `denied`), every mount in
 declaration order — the implicit repo bind first (config.md D13), then the
 git metadata directories its `.git` file points at (config.md D13), then
@@ -371,7 +373,7 @@ purpose.
   configured differently from the real one it claimed to preview: a
   missing sidecar counted as an empty layer for the dry run and as a
   freshly created one for the real run. With explicit init both forms
-  see the same two layers, and `--dry-run` fails in exactly the cases
+  see the same layers, and `--dry-run` fails in exactly the cases
   the real run would. (This is a deliberate change of the earlier
   documented dry-run behaviour "missing sidecar = empty layer, never
   created": the user config alone no longer defines a run.)
@@ -411,10 +413,10 @@ The bare form accepts `--multiplexer <mux>` with the same position rule
 as the other global flags (D10: before the verb; here there is no verb —
 the flag belongs to the bare form alone). The value is the same closed
 enum as the config key (D17): `tmux` | `workmux` | `herdr` | `aoe` |
-`orca` | `none`. It wins over the merged `multiplexer` of both layers for THIS
-invocation only, per the precedence of D6 (flags > sidecar > user >
-defaults) — nothing is written, and the next `mysbx` runs whatever the
-configuration says again.
+`orca` | `none`. It wins over the merged `multiplexer` of the three
+layers for THIS invocation only, per the precedence of D6 (flags >
+sidecar > in-repo > user > defaults) — nothing is written, and the
+next `mysbx` runs whatever the configuration says again.
 
 Every value is also accepted as its own flag (bd myconfig-6tt):
 `--tmux`, `--workmux`, `--herdr`, `--aoe`, `--orca` and `--none` are
@@ -649,10 +651,11 @@ after it for `run` — the same one position rule every run-scoped flag
 follows (D10/D14/D16/D17). The value is the same closed set the
 pipeline enforces on the configuration: `bubblewrap` | `podman-gvisor` |
 `nono` | `podman-krun` | `krun` | `microvm-qemu`.
-It wins over the merged `backend` of both layers for THIS invocation
-only, per the precedence of D6 (flags > sidecar > user > defaults,
-with the CLI as the outermost layer of config.md D1) — nothing is
-written, and the next `mysbx` runs the configured backend again.
+It wins over the merged `backend` of the three layers for THIS
+invocation only, per the precedence of D6 (flags > sidecar > in-repo
+> user > defaults, with the CLI as the outermost layer of config.md
+D1) — nothing is written, and the next `mysbx` runs the configured
+backend again.
 
 Every value is also accepted as its own flag (bd myconfig-6tt):
 `--bubblewrap`, `--podman-gvisor`, `--nono`, `--podman-krun`,
@@ -706,9 +709,10 @@ it is a result, not a diagnostic — and it always exits `0` for a
 successfully reported state: **a not-inited repo is a state, not a
 failure** (the run refusal of D13 is the failure; status is the
 command that shows it coming). Exit `2` for a wrong command line
-and `70` only when the repo cannot be resolved or a configuration
-file cannot be parsed — the overview refuses to show a merge it
-cannot compute, rather than guessing past a broken layer.
+and `70` only when the repo cannot be resolved or a USER or SIDECAR
+configuration file cannot be parsed — a broken IN-REPO config does
+not silence the overview: it is excluded from the merge and marked
+in its acceptance line (config.md D38).
 
 **What it shows**, in order:
 
@@ -716,13 +720,18 @@ cannot compute, rather than guessing past a broken layer.
    `<repo>.mysbx`, and the init state — `inited`, or `not inited
    (run: mysbx init)` (D13: the config FILE is what a run requires;
    a sidecar directory without one is named as such).
-2. **the effective configuration** after merging both layers
-   (user + sidecar, the same `load_layers`/`merge` a run uses):
-   the backend a run would get — with the layer that contributed
-   it, `[sidecar config]` or `[user config]`, since the merge's
-   precedence (sidecar over user, D6) makes the attribution exact —
-   or an explicit `(none …)` line naming the refusal a run would
-   meet; the multiplexer (including `none`); the network sense
+2. **the effective configuration** after merging the layers
+   (user + in-repo + sidecar — the in-repo layer read-only, no gate
+   and no record write, config.md D38): the in-repo config's
+   acceptance state — absent / accepted / changed / not accepted /
+   broken, computed fail-closed, the state a run's gate would decide
+   about this exact file — its own `repo config:` line, rendered
+   ahead of the backend line; the backend a run would get — with the
+   layer that contributed it, `[sidecar config]`, `[repo config]` or
+   `[user config]`, since the merge's precedence (sidecar over repo
+   over user, D6) makes the attribution exact — or an explicit
+   `(none …)` line naming the refusal a run would meet; the
+   multiplexer (including `none`); the network sense
    (`shared` / `denied`). When the sidecar is not inited, the
    sidecar layer is empty (an absent file loads as one), so the
    same lines answer from the user layer alone, preceded by a
@@ -881,7 +890,10 @@ once pipeline owns the rest.
 **This is D13's one explicit exception, and it keeps D13's
 intent**: nothing persistent is created on the host. The sidecar
 LAYER is empty (built-in defaults + user config + flags); an
-existing host `<repo>.mysbx/config.toml` is ignored, not loaded.
+existing host `<repo>.mysbx/config.toml` is ignored, not loaded —
+and so is the in-repo `<repo>/.mysbx/config.toml`: once-mode runs
+no acceptance gate and reads no repo layer (config.md D38), and
+`--accept-repo-config` is refused (D36).
 The worktrees sibling a D13 interactive run creates is redirected
 the same way — the run binds its temp directory at the host
 sibling's PATH inside the sandbox (the clone-run dest precedent of
@@ -1431,12 +1443,58 @@ constant must be named outside `hints.rs` (a print site, a map
 twin or a pinning assertion), so a row can no longer go dead
 silently.
 
+### D36: `--accept-repo-config` answers the in-repo config gate
+
+The in-repo `<repo>/.mysbx/config.toml` layer is read only after the
+operator accepted its exact bytes — the acceptance record lives in
+the sidecar, and an edit re-asks (config.md D38). This flag is the
+non-interactive answer of the gate: `mysbx --accept-repo-config` and
+`mysbx run --accept-repo-config -- CMD` accept the file as it stands
+and record its sha256 in the sidecar; later runs read the config
+until it changes again. This is a TRUST judgment, distinct from the
+validity judgment `check` (D34) makes: `check` reports a configuration
+as valid even when its in-repo layer is unaccepted — intended, because
+check adjudicates the config's validity while the gate adjudicates
+trust, and a run still refuses at this gate.
+
+**A bare boolean, the `--config` position rule.** The flag takes no
+value and is accepted before the verb and after it for `run` — the
+same one position rule every run-scoped flag follows (D10/D31) — and
+never twice in one invocation, in either position (D5). Every other
+verb rejects it (`2`); `mysbx-once` (D22) refuses it too, but with
+the infrastructure exit `70` of every once-mode refusal
+(`once::refuse`, D8) rather than the usage `2`: its sidecar is the
+temp root — an acceptance there would die with it — and once-mode
+reads no repo layer at all.
+
+**The gate decides when it fires, not the flag.** With the flag set
+and the file's hash unknown or changed, the gate records the new
+hash and prints `## accepted <path> (sha256 …)`; a known hash passes
+silently and writes nothing. Without the flag, a terminal on stdin
+prompts `accept these changes? [y/N] ` on stderr and accepts only an
+explicit `y`/`Y`/`yes` — EOF or any other answer refuses. A changed
+config without an acceptance is a refused run (exit `70`, hint
+`repo-config-not-accepted`, D35); the refusal is the fail-closed
+answer of a tool that must stay scriptable (Non-goals below).
+
+**Dry runs create nothing.** With `--dry-run` the acceptance print
+happens but the record is NOT written — the next real run asks
+again, like every other dry-run property (D13).
+
+**Detached runs accept in the foreground.** `--detach`/`--detachable`
+run the pipeline as a foreground pre-flight (detach.md B4), so the
+gate prompts there, on the operator's terminal, and the record is
+written before the inner mysbx spawns — the inner run passes the
+gate silently.
+
 ## Non-goals
 
 - No mysbx daemon — the dtach master is per run and ends with it —
   and no background state beyond the sidecar and the runtime root
   (detach.md B9).
 - No interactive prompts; `mysbx` must be usable from scripts and from
-  agents. The one exception is the opt-in `tui` verb
-  ([tui.md](./tui.md) T1) — a session picker the operator asks for,
-  never a prompt a script meets.
+  agents. The exceptions are both opt-in and both unreachable from a
+  script: the `tui` verb ([tui.md](./tui.md) T1) — a session picker
+  the operator asks for — and the in-repo config acceptance prompt
+  (D36), which fires only with a terminal on stdin; a non-interactive
+  run refuses instead of prompting.

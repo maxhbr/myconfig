@@ -112,19 +112,17 @@ pub fn run(args: &[String], dry_run: bool) -> i32 {
     };
     let home = std::env::var_os("HOME").unwrap_or_default();
     let xdg = std::env::var("XDG_CONFIG_HOME").ok();
-    let layers = match merge::load_layers(Path::new(&home), xdg.as_deref(), &repo.sidecar) {
+    let layers = match merge::load_layers_read_only(Path::new(&home), xdg.as_deref(), &repo) {
         Ok(l) => l,
         Err(e) => {
+            // Deliberate refusal on any broken layer — the full
+            // why-unlike-`status` explanation lives in status.rs
+            // (the "A broken IN-REPO config does NOT silence status"
+            // comment): validation IS check's job.
             return crate::hints::refuse(e, crate::hints::CONFIG_BROKEN);
         }
     };
-    let merged = match merge::merge(
-        layers.user.0,
-        layers.sidecar.0,
-        &layers.user.1,
-        &layers.sidecar.1,
-        Path::new(&home),
-    ) {
+    let merged = match merge::merge_layers(layers.layers(), Path::new(&home)) {
         Ok(m) => m,
         Err(e) => {
             let hint = crate::hint_for_merge_error(&e);
@@ -195,7 +193,7 @@ fn analyze(repo: &repo::Repo, merged: &Merged, user_file: &Path, sidecar_file: &
         "backend: {}",
         match &merged.backend {
             Some(b) => b.clone(),
-            None => "(none — a run would be refused: neither layer names one)".to_string(),
+            None => "(none — a run would be refused: no layer names one)".to_string(),
         }
     ));
     p(format!(

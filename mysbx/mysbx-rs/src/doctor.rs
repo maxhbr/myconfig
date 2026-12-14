@@ -29,7 +29,6 @@
 //! arguments; the podman runtime settings mirror the ones `sandbox`
 //! in lib.rs computes for a run.
 
-use crate::config::Config;
 use crate::merge;
 use crate::repo;
 use std::collections::BTreeMap;
@@ -2208,7 +2207,7 @@ fn effective_config() -> Result<(merge::Merged, Check), String> {
                 let user = merge::load_layer_chain(&user_path, "user", home, None)
                     .map_err(|e| e.to_string())?;
                 let merged =
-                    merge::merge(user.config, Config::default(), &user.top, &user.top, home)
+                    merge::merge_layers(merge::LayerSet::user_only(&user.top, user.config), home)
                         .map_err(|e| e.to_string())?;
                 (
                     merged,
@@ -2218,16 +2217,13 @@ fn effective_config() -> Result<(merge::Merged, Check), String> {
                     ),
                 )
             } else {
-                let layers = merge::load_layers(home, xdg.as_deref(), &repo.sidecar)
+                // Deliberate refusal on any broken layer — see the
+                // "A broken IN-REPO config does NOT silence status"
+                // comment in status.rs: validation IS doctor's job.
+                let layers = merge::load_layers_read_only(home, xdg.as_deref(), &repo)
                     .map_err(|e| e.to_string())?;
-                let merged = merge::merge(
-                    layers.user.0,
-                    layers.sidecar.0,
-                    &layers.user.1,
-                    &layers.sidecar.1,
-                    home,
-                )
-                .map_err(|e| e.to_string())?;
+                let merged =
+                    merge::merge_layers(layers.layers(), home).map_err(|e| e.to_string())?;
                 let state = if repo.sidecar.join("config.toml").is_file() {
                     "sidecar inited"
                 } else {
@@ -2265,8 +2261,9 @@ fn effective_config() -> Result<(merge::Merged, Check), String> {
             let user_path = merge::user_config_path(home, xdg.as_deref());
             let user = merge::load_layer_chain(&user_path, "user", home, None)
                 .map_err(|e| e.to_string())?;
-            let merged = merge::merge(user.config, Config::default(), &user.top, &user.top, home)
-                .map_err(|e| e.to_string())?;
+            let merged =
+                merge::merge_layers(merge::LayerSet::user_only(&user.top, user.config), home)
+                    .map_err(|e| e.to_string())?;
             let check = match err {
                 repo::Error::HomeDir(_) | repo::Error::RootDir => Check::ok(
                     "configuration",

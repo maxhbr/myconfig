@@ -521,7 +521,7 @@ pub struct Mount {
 // repo, always mounted rw at its real host path, not expressible in
 // configuration (docs/design/config.md D13).
 
-/// A parsed `config.toml`, from either configuration layer.
+/// A parsed `config.toml`, from any configuration layer.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Config {
     /// Sandbox technology; `None` means "not decided by this layer"
@@ -533,7 +533,7 @@ pub struct Config {
     /// not count as an explicit `shared` (which would make an omitted
     /// sidecar value re-enable what the user config denied,
     /// docs/design/config.md D7). The shared default is applied AFTER
-    /// the merge (see `crate::merge::merge`), never inside a layer.
+    /// the merge (see `crate::merge::merge_layers`), never inside a layer.
     pub network: Option<Network>,
     /// Which multiplexer the *interactive* payload is, instead of a
     /// plain shell (docs/design/config.md D17, cli.md D11). `None`
@@ -544,8 +544,8 @@ pub struct Config {
     /// It is not an access grant: it selects a payload from mysbx's
     /// own closure (the pinned `MYSBX_MUX_ENTRY_*`) and adds one
     /// in-sandbox environment variable, so — unlike `network` and
-    /// `[env]` — either layer may decide it and the sidecar simply
-    /// wins when both do (both layers are trusted, D7).
+    /// `[env]` — any layer may decide it and the later one wins
+    /// (`sidecar.or(repo).or(user)`, D38).
     pub multiplexer: Option<Multiplexer>,
     /// How a Wayland display reaches the sandbox
     /// (docs/design/config.md D18). `None` means "not decided by this
@@ -558,8 +558,8 @@ pub struct Config {
     /// one waypipe socket (the guards refuse any configuration that
     /// could put anything else at or below `/mysbx-home/wayland-0`),
     /// and both ends of the channel are binaries from mysbx's own
-    /// closure, so either layer may decide it and the sidecar wins
-    /// when both do.
+    /// closure, so any layer may decide it and the later one wins
+    /// (`sidecar.or(repo).or(user)`).
     pub display: Option<Display>,
     pub mounts: Vec<Mount>,
     /// Environment forwarded into the sandbox.
@@ -569,9 +569,10 @@ pub struct Config {
     /// bwrap backends as `NIX_CONFIG` (read IN ADDITION to the
     /// wrapper-pinned `/etc/nix/nix.conf`), on the direct-krun guest
     /// as the only nix configuration it has (bd myconfig-j23). The
-    /// same layer rules as `[env]`: both layers declare, the sidecar
-    /// may introduce keys the user config does not set but must not
-    /// override user-set ones (D7).
+    /// same layer rules as `[env]`: a user-set key is unoverridable
+    /// by both later layers, the repo layer may introduce keys the
+    /// user config does not set, and the sidecar may override a
+    /// repo-set key (D7, D38).
     pub nix: BTreeMap<String, String>,
     /// Host directories whose git metadata a repo's `.git` FILE may
     /// point at — the approval list for the external git-dir binds
@@ -591,8 +592,9 @@ pub struct Config {
     /// host, creates it before the backend starts and binds it `rw`
     /// at `/mysbx-home/<entry>` — a sandboxed agent keeps its sessions
     /// and caches per repository, without any host-home path entering
-    /// the sandbox. Both layers declare; the lists concatenate like
-    /// mounts. Unlike `[[mounts]]` paths these are NEVER resolved
+    /// the sandbox. All three layers declare; the lists concatenate
+    /// user → repo → sidecar like mounts. Unlike `[[mounts]]` paths
+    /// these are NEVER resolved
     /// against the host (D8 does not apply): the host path is
     /// synthesized from the sidecar, and the only thing a layer may
     /// say is the shape of the path below the sandbox home.
@@ -607,9 +609,9 @@ pub struct Config {
     /// default (`FORWARDED_ENV_VARS`, lib.rs): a layer ADDS names
     /// without restating the technical terminal/locale block. Secrets
     /// are never in that default — naming one here is the ONLY way it
-    /// reaches a sandbox. Both layers
-    /// declare; the lists concatenate like `state-dirs` (order-stable,
-    /// first occurrence wins on duplicates).
+    /// reaches a sandbox. All three layers declare; the lists
+    /// concatenate user → repo → sidecar like `state-dirs`
+    /// (order-stable, first occurrence wins on duplicates).
     pub forward_env: Vec<String>,
     /// Domains the sandbox may connect to (`allow-domains`,
     /// bd myconfig-mo3.1): a backend-agnostic schema key — every
@@ -636,13 +638,13 @@ pub struct Config {
     pub host_services: Vec<HostServiceRow>,
     /// Memory limit of the sandbox (`memory`, podman `--memory`
     /// grammar: bytes or a `b`/`k`/`m`/`g` suffix, e.g. `"8g"`).
-    /// `None` means "not decided by this layer"; the sidecar wins
-    /// when both layers decide (D23). Only the podman backends
-    /// enforce it; the others warn.
+    /// `None` means "not decided by this layer"; the later layer
+    /// wins when several decide (`sidecar.or(repo).or(user)`, D23).
+    /// Only the podman backends enforce it; the others warn.
     pub memory: Option<String>,
     /// The per-run nix scratch disk cap (`scratch-size`, podman
     /// `--memory` grammar). Same layering as `memory`; the wrapper's
-    /// `MYSBX_KRUN_SCRATCH_SIZE` pin overrides both layers.
+    /// `MYSBX_KRUN_SCRATCH_SIZE` pin overrides every layer.
     pub scratch_size: Option<String>,
     /// CPU limit (`cpus`, a positive number; podman `--cpus`, or
     /// the whole vCPUs of a krun VM). Same layering as `memory`.
@@ -656,9 +658,9 @@ pub struct Config {
     /// for `/dev/kvm` in the guest (`-cpu host`, `accel=kvm`), so VMs can
     /// be developed and tested inside the sandbox; the default is
     /// `false` because nested VMX widens the host KVM attack surface
-    /// and `-cpu host` exposes the host CPU model. A user-config
-    /// `false` is a host-wide deny the sidecar cannot lift (the same
-    /// narrowing rule as `network`); either layer may otherwise
+    /// and `-cpu host` exposes the host CPU model. An earlier layer's
+    /// `false` is a deny the later layers cannot lift (the same
+    /// narrowing rule as `network`); any layer may otherwise
     /// enable it. The two direct VM backends (`microvm-qemu`,
     /// `microvm-ch`) honor the key — every other backend warns and
     /// drops it, never blocking the run over a missing feature
@@ -669,10 +671,11 @@ pub struct Config {
     /// guest-store.md): `None` means "not decided by this layer", like
     /// `backend` — the [`Store::Host`] default is applied after the
     /// merge, so a silent layer never counts as an explicit `host`.
-    /// Either layer may decide it and the sidecar wins when both do
-    /// (the key selects a store mysbx itself builds — it grants no
-    /// host access beyond what the mode already carries, so it needs
-    /// no `network`-style narrowing rule); `baked` warns and falls
+    /// Any layer may decide it and the later one wins
+    /// (`sidecar.or(repo).or(user)`) — the key selects a store mysbx
+    /// itself builds; it grants no host access beyond what the mode
+    /// already carries, so it needs no `network`-style narrowing
+    /// rule); `baked` warns and falls
     /// back to `host` on backends that cannot attach a store disk.
     pub store: Option<Store>,
     /// The parent configuration this file inherits from (`parent`,
@@ -690,9 +693,10 @@ pub struct Config {
     /// `[a-z][a-z0-9-]*` grammar (the module layer's
     /// `validProfileName` spelling — profile names are host-defined,
     /// not a crate enum). `None` means "not decided by this layer";
-    /// either layer may set it and the sidecar wins when both do
-    /// (like `backend`/`multiplexer`: the key grants no host access,
-    /// it names which launcher binary must have started the run).
+    /// any layer may set it and the later one wins
+    /// (`sidecar.or(repo).or(user)`) — like `backend`/`multiplexer`:
+    /// the key grants no host access, it names which launcher binary
+    /// must have started the run).
     /// ENFORCED at start: the run is refused (exit 70) unless the
     /// invocation actually is that profile's launcher
     /// (`mysbx-<profile>`, detected via the `MYSBX_PROFILE` env pin
@@ -709,9 +713,9 @@ pub struct Config {
     /// belongs to the entry scripts that resolve the kind (D4:
     /// configuration that can execute is configuration that can
     /// escape). `None` means "not decided by this layer", like
-    /// `multiplexer`: either layer may decide it and the sidecar
-    /// wins when both do — the key grants no host access, it selects
-    /// a payload from mysbx's own closure and resolves to the
+    /// `multiplexer`: any layer may decide it and the later one wins
+    /// (`sidecar.or(repo).or(user)`) — the key grants no host access,
+    /// it selects a payload from mysbx's own closure and resolves to the
     /// `MYSBX_AGENT_*` environment the entry scripts read.
     pub default_agent: Option<String>,
     /// Whether the live repo must not be mounted at all
@@ -721,9 +725,10 @@ pub struct Config {
     /// untracked secrets (`.env`, git-crypt files) out of the
     /// sandbox, so the key refuses every run that would mount the
     /// live repo. `None` means "not decided by this layer", like
-    /// `nested-virt`: either layer may set it and the sidecar wins
-    /// when both do (the user layer may demand it host-wide, a
-    /// repo's sidecar per repo). The enforcement is start-time,
+    /// `nested-virt`: any layer may set it and the later one wins
+    /// (`sidecar.or(repo).or(user)`) — the user layer may demand it
+    /// host-wide, a repo's in-repo config or sidecar per repo. The
+    /// enforcement is start-time,
     /// step 4-bis of the pipeline (lib.rs), like the profile gate
     /// of D30.
     pub must_use_session: Option<bool>,
@@ -731,10 +736,11 @@ pub struct Config {
     /// empty read-only directory (directories) whether or not they
     /// exist at launch (docs/design/config.md D37, bd
     /// myconfig-f852): the clampdown TOCTOU fix — a file cannot
-    /// appear mid-session where the mask sits. Both layers declare;
-    /// the lists concatenate like `state-dirs` (the D15 merge
-    /// precedent) with dedup keeping the first occurrence, so a
-    /// sidecar may only ADD (narrow), never remove.
+    /// appear mid-session where the mask sits. All three layers
+    /// declare; the lists concatenate user → repo → sidecar like
+    /// `state-dirs` (the D15 merge precedent) with dedup keeping the
+    /// first occurrence, so a later layer may only ADD (narrow),
+    /// never remove.
     pub masked: Vec<String>,
     /// Workspace-relative paths bound READ-ONLY when present and
     /// empty-materialized when absent (docs/design/config.md D37):

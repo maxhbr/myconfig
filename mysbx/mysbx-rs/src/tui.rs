@@ -587,7 +587,7 @@ struct NestedVirtSeed {
 }
 
 impl NestedVirtSeed {
-    /// The tri-state the merge would resolve — `merge::merge`'s own
+    /// The tri-state the merge would resolve — `merge::merge_layers`'s own
     /// table, case for case: ANY-enable-wins (a user `true` stays
     /// `on` under a silent sidecar, a sidecar `true` wins over a
     /// silent user — the key is not a grant, either layer may
@@ -1052,7 +1052,7 @@ fn confirm_not_inited(msg: &str) -> Result<(), i32> {
 }
 
 /// The merged layers of `repo` (T3): the same load a run performs —
-/// `load_layers` + `merge`, the `status` precedent. In once-mode
+/// `load_layers_read_only` + `merge`, the `status` precedent. In once-mode
 /// the sidecar layer is empty by construction (T8/D22: the temp
 /// root's own `config.toml`, created only by `sandbox()`'s Once arm
 /// after Enter) — so the HOST sidecar is IGNORED here, never
@@ -1072,7 +1072,7 @@ fn load_merged(repo: &repo::Repo, once: bool) -> Result<(Merged, NestedVirtSeed)
         .unwrap_or_default();
     let xdg = std::env::var("XDG_CONFIG_HOME").ok();
     if !once {
-        let layers = merge::load_layers(&home, xdg.as_deref(), &repo.sidecar)?;
+        let layers = merge::load_layers_read_only(&home, xdg.as_deref(), repo)?;
         // T11: the tri-state seed from the folded chains — the
         // user chain's fold first, the sidecar layer's own value
         // over it, exactly the two inputs the merge resolves from
@@ -1082,14 +1082,7 @@ fn load_merged(repo: &repo::Repo, once: bool) -> Result<(Merged, NestedVirtSeed)
             user: layers.user.0.nested_virt,
             sidecar: layers.sidecar.0.nested_virt,
         };
-        return merge::merge(
-            layers.user.0,
-            layers.sidecar.0,
-            &layers.user.1,
-            &layers.sidecar.1,
-            &home,
-        )
-        .map(|m| (m, nv));
+        return merge::merge_layers(layers.layers(), &home).map(|m| (m, nv));
     }
     let user_path = merge::user_config_path(&home, xdg.as_deref());
     let user = merge::load_layer_chain(&user_path, "user", &home, None)?;
@@ -1100,14 +1093,7 @@ fn load_merged(repo: &repo::Repo, once: bool) -> Result<(Merged, NestedVirtSeed)
         user: user.config.nested_virt,
         sidecar: None,
     };
-    merge::merge(
-        user.config,
-        crate::config::Config::default(),
-        &user.top,
-        &user.top,
-        &home,
-    )
-    .map(|m| (m, nv))
+    merge::merge_layers(merge::LayerSet::user_only(&user.top, user.config), &home).map(|m| (m, nv))
 }
 
 /// One decoded key of the loop — the subset the picker binds,
@@ -2289,17 +2275,23 @@ mod tests {
     use super::*;
     use std::path::Path;
 
+    /// The merge's own defaults: two empty layers (user + sidecar),
+    /// the base the picker tests override fields of.
+    fn empty_layers_base() -> Merged {
+        crate::merge::merge_layers(
+            crate::merge::LayerSet::user_only(
+                Path::new("/tmp/fake-user.toml"),
+                crate::config::Config::default(),
+            ),
+            Path::new("/nonexistent-home"),
+        )
+        .unwrap()
+    }
+
     /// A minimal merged config with the three keys the picker reads
     /// overridden — the merge's own defaults elsewhere.
     fn merged(backend: Option<&str>, mux: Multiplexer, agent: Option<&str>) -> Merged {
-        let base = crate::merge::merge(
-            crate::config::Config::default(),
-            crate::config::Config::default(),
-            Path::new("/tmp/fake-user.toml"),
-            Path::new("/tmp/fake-sidecar.toml"),
-            Path::new("/nonexistent-home"),
-        )
-        .unwrap();
+        let base = empty_layers_base();
         Merged {
             backend: backend.map(str::to_owned),
             multiplexer: mux,
@@ -2803,14 +2795,7 @@ mod tests {
         // The merged value shows as the row's context (`seed`), but
         // an untouched row composes no flag — the seed must never
         // reach `Flags`.
-        let base = crate::merge::merge(
-            crate::config::Config::default(),
-            crate::config::Config::default(),
-            Path::new("/tmp/fake-user.toml"),
-            Path::new("/tmp/fake-sidecar.toml"),
-            Path::new("/nonexistent-home"),
-        )
-        .unwrap();
+        let base = empty_layers_base();
         let m = Merged {
             cpus: Some("2.5".to_owned()),
             memory: Some("8g".to_owned()),
@@ -2862,7 +2847,7 @@ mod tests {
         );
         assert_eq!(set_of(&seeded[7]).current(), "off");
         // The merge's own rule is ANY-ENABLE-WINS (merge.rs, D27):
-        // either layer's `true` enables, either layer's explicit
+        // any layer's `true` enables, any layer's explicit
         // `false` denies only when nothing enabled.
         let seeded = seed(
             rows(&[], &pins(&[])),
@@ -2952,14 +2937,7 @@ mod tests {
         // A layer said `baked`, the operator cycled away and back:
         // the row shows the layer's value again but `inherit` (the
         // wrapped position) is still no field — the layers decide.
-        let base = crate::merge::merge(
-            crate::config::Config::default(),
-            crate::config::Config::default(),
-            Path::new("/tmp/fake-user.toml"),
-            Path::new("/tmp/fake-sidecar.toml"),
-            Path::new("/nonexistent-home"),
-        )
-        .unwrap();
+        let base = empty_layers_base();
         let m = Merged {
             store: Some(Store::Baked),
             ..base

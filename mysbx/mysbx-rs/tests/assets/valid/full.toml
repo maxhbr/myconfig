@@ -30,8 +30,8 @@ must-use-session = true
 # narrowed inside the sandbox by launch-time binds. `masked` = bound
 # to /dev/null or an empty ro dir, materialized WHETHER OR NOT the
 # path exists; `protected` = ro-bound when present, empty-materialized
-# when absent. Both layers declare; the lists concatenate (a sidecar
-# may only ADD, never remove). Bind-mount backends enforce them; the
+# when absent. Every layer declares; the lists concatenate (a later
+# layer may only ADD, never remove). Bind-mount backends enforce them; the
 # virtiofs VM backends refuse the run.
 masked = [".env", ".cargo/credentials.toml"]
 protected = [".git/config", ".git/hooks", ".mcp.json"]
@@ -71,7 +71,8 @@ state-dirs = [".local/share/opencode", ".local/state/opencode"]
 
 # Git metadata outside the work tree (config.md D13): the approval list
 # for the targets a repo's `.git` FILE may point at. A path here in
-# either layer approves it; the pointer inside the repo approves nothing.
+# the user config or the sidecar approves it; the in-repo layer's
+# entries do not (D38), and the pointer inside the repo approves nothing.
 git-dirs = ["/home/user/src"]
 
 # Host variables forwarded at launch (config.md D6): NAMES only, never

@@ -26,7 +26,7 @@ use std::path::{Component, Path, PathBuf};
 
 /// Which tree a run works in — the two modes of the workspace model
 /// (docs/design/workspace.md D1). A CLI-layer fact, never a config
-/// one: there is no `workspace` key in either layer (D1 — an unknown
+/// one: there is no `workspace` key in any layer (D1 — an unknown
 /// key is a schema error, config.md D11), and a session name is a
 /// per-run fact, not repository policy.
 ///
@@ -279,7 +279,7 @@ pub struct Params<'a> {
     /// run relies on the resolver binds alone.)
     pub ca_bundle: Option<&'a str>,
     /// The **trusted policy files** this run was configured from — the
-    /// user config and the sidecar config, exactly as `load_layers`
+    /// user config and the sidecar config, exactly as `load_layers_ext`
     /// read them, each with the host paths that must stay unwritable
     /// for it to STAY trusted (see [`PolicyPath`]). Empty when a layer
     /// was absent (an absent file grants nothing and needs no
@@ -579,7 +579,7 @@ impl PolicyPath {
 /// 6. environment via `--setenv`, in this precedence: host-forwarded
 ///    variables first, then `cfg.env` (which wins by being set later),
 ///    then the infrastructure variables `HOME` and `PATH` last — set
-///    after `cfg.env` on purpose, so neither layer can point them
+///    after `cfg.env` on purpose, so no layer can point them
 ///    somewhere else (config.md D14) — plus the CA-bundle variables
 ///    `SSL_CERT_FILE`/`GIT_SSL_CAINFO`/`NIX_SSL_CERT_FILE` when the
 ///    wrapper pinned a bundle (infrastructure for the same reason,
@@ -863,7 +863,7 @@ pub fn bwrap_argv(
         // just built, so a missing one is a packaging bug that must
         // fail loudly rather than silently drop the configuration.
         // On the LAYERED path the bind is paired with the daemon bind
-        // above (bd myconfig-nj9): under an allowlist neither layer
+        // above (bd myconfig-nj9): under an allowlist no layer
         // exposes the daemon, and the client config that would point
         // at it is dead weight. On the bubblewrap backend the pin is
         // bound unconditionally — unchanged behavior (the allowlist
@@ -1239,10 +1239,10 @@ pub fn bwrap_argv(
     // one: a later bind whose dest is a strict ancestor of an earlier
     // mount's dest replaces that subtree wholesale, so the earlier
     // entry would be dead configuration (see [`check_hidden_mounts`]).
-    // The merge (D7/D8) resolves the paths of both layers; these
+    // The merge (D7/D8) resolves the paths of every layer; these
     // validate the argv layout, because the base list and the order
-    // semantics live here. They run for EVERY mount, from either
-    // layer: neither file may bind onto a protected sandbox path.
+    // semantics live here. They run for EVERY mount, from any
+    // layer: no file may bind onto a protected sandbox path.
     // The protected-dest check runs FIRST: a dest that overwrites a base
     // bind is the sharper diagnosis, and the repo-covering check would
     // otherwise mask it with a generic `would hide` for dests like `/`.

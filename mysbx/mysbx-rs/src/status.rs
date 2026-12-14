@@ -8,8 +8,9 @@
 //! started, the repo is the one the cwd resolves to (D1). Every line
 //! it prints is a fact another verb already owns — the init state is
 //! `require_initialized_sidecar`'s question, the effective
-//! configuration is the merge of `merge::load_layers`, and the
-//! session/worktree rows are the SAME lines `session list` /
+//! configuration is the merge of the layers the run's own loaders
+//! produce, and the session/worktree rows are the SAME lines
+//! `session list` /
 //! `worktree list` print ([`crate::sessionverbs::list_lines`],
 //! [`crate::worktreeverbs::list_lines`]) — so the overview cannot
 //! drift from the verbs it summarizes.
@@ -34,6 +35,19 @@ use std::path::Path;
 /// The verb's own usage line, printed by its usage errors (the same
 /// pairing rule usage.txt follows, cli.md D5).
 const USAGE_STATUS: &str = "usage: mysbx status";
+
+/// Which layer contributed the backend: the merge takes the sidecar's
+/// value over the repo's over the user's (config.md D6), so the
+/// attribution is exactly the layers' own answers.
+fn attribution(layers: &merge::LoadedLayers) -> &'static str {
+    if layers.sidecar.0.backend.is_some() {
+        "sidecar config"
+    } else if layers.repo.0.backend.is_some() {
+        "repo config"
+    } else {
+        "user config"
+    }
+}
 
 /// One `detached:` line of the listing (detach.md B9): the workspace
 /// (`live` or the session name), the state, the backend, the
@@ -83,8 +97,13 @@ fn detached_line(l: &crate::detach::Listed) -> String {
 ///
 /// Exit codes (cli.md D8): `2` for a wrong command line, `70` when
 /// the repo the cwd resolves to could not be resolved (the inside-
-/// clone refusal fires there). A broken configuration file is `70`
-/// too — the overview refuses to show a merge it cannot compute.
+/// clone refusal fires there) or when a USER or SIDECAR configuration
+/// file is broken — the overview refuses to show a merge it cannot
+/// compute. A broken IN-REPO config is the deliberate exception: its
+/// acceptance line carries a broken marker and the merge simply
+/// excludes the layer, because status's posture is to answer without
+/// a refused run (validation is check/doctor's job — they keep
+/// refusing on any broken layer).
 pub fn run(args: &[String], dry_run: bool) -> i32 {
     // `--dry-run` is accepted and ignored: the verb has no side
     // effects, so there is nothing to preview — the same precedent
@@ -140,24 +159,49 @@ pub fn run(args: &[String], dry_run: bool) -> i32 {
     // absent file loads as the empty layer), so the merge still
     // answers from the user layer — what IS known — while the
     // heading says the sidecar is not inited and a run would be
-    // refused (D13). A broken file is `70`: the overview refuses to
-    // show a merge it cannot compute.
+    // refused (D13).
+    //
+    // A broken IN-REPO config does NOT silence status: the verb's
+    // posture is to answer without a refused run. Its acceptance line
+    // (below) carries a broken marker and the merge computes WITHOUT
+    // the in-repo layer — a run would refuse the file, so no run merge
+    // exists to show; status shows what is knowable and says so. A
+    // broken USER or SIDECAR config still refuses with `70`: those
+    // layers have no acceptance gate to blame, and there is no merge
+    // without them. (check/doctor keep refusing on ANY broken layer —
+    // validation is their job.)
     let home = std::env::var_os("HOME").unwrap_or_default();
     let xdg = std::env::var("XDG_CONFIG_HOME").ok();
-    let layers = match merge::load_layers(Path::new(&home), xdg.as_deref(), &repo.sidecar) {
-        Ok(l) => l,
-        Err(e) => {
-            let hint = crate::hint_for_merge_error(&e);
-            return crate::hints::refuse(e, hint);
-        }
-    };
-    let merged = match merge::merge(
-        layers.user.0.clone(),
-        layers.sidecar.0.clone(),
-        &layers.user.1,
-        &layers.sidecar.1,
+    let repo_config_path = crate::repoconfig::config_path(&repo.root);
+    // The in-repo config is loaded ONCE: its bytes decide the Broken
+    // state, feed the acceptance verdict's hash, AND are the layer
+    // folded into the merge below — the printed state and the printed
+    // merge can never come from different bytes of a file an editor
+    // could change in between. Read-only throughout — no prompt, no
+    // record write.
+    let repo_layer = merge::load_repo_layer(
+        &repo_config_path,
         Path::new(&home),
-    ) {
+        Some(repo.root.as_path()),
+    );
+    let (repo_config_state, repo_chain) =
+        crate::repoconfig::acceptance_state(&repo.root, &repo.sidecar, repo_layer);
+    let layers =
+        match merge::load_layers_ext(Path::new(&home), xdg.as_deref(), &repo.sidecar, None, None) {
+            Ok(l) => l,
+            Err(e) => {
+                let hint = crate::hint_for_merge_error(&e);
+                return crate::hints::refuse(e, hint);
+            }
+        };
+    // Fold in the already-loaded in-repo layer. A Broken state carries
+    // no chain: the broken file is reported in its acceptance line
+    // instead of a merge it cannot parse, and the empty layer stays.
+    let layers = match repo_chain {
+        Some(chain) => layers.with_repo_chain(chain),
+        None => layers,
+    };
+    let merged = match merge::merge_layers(layers.layers(), Path::new(&home)) {
         Ok(m) => m,
         Err(e) => {
             let hint = crate::hint_for_merge_error(&e);
@@ -167,21 +211,42 @@ pub fn run(args: &[String], dry_run: bool) -> i32 {
     if !inited {
         p("configuration:  effective from the user layer only — the sidecar is not inited, a run would be refused".to_string());
     }
-    // Which layer contributed the backend: the merge takes the
-    // sidecar's value over the user layer's (config.md D6), so the
-    // attribution is exactly the layers' own answers.
-    let backend_line = match (&merged.backend, layers.sidecar.0.backend.is_some()) {
-        (Some(_), true) => format!(
-            "backend:         {} [sidecar config]",
-            merged.backend.as_deref().unwrap_or_default()
-        ),
-        (Some(_), false) => format!(
-            "backend:         {} [user config]",
-            merged.backend.as_deref().unwrap_or_default()
-        ),
-        (None, _) => {
-            "backend:         (none — a run would be refused: neither layer names one)".to_string()
+    // The acceptance state line: what a run's gate would decide about
+    // this exact file. `Changed` is deliberately phrased "re-ask or
+    // refuse": a NON-interactive run refuses, `--accept-repo-config`
+    // accepts silently — "would prompt" would be true only of the
+    // interactive case.
+    let state_text = match &repo_config_state {
+        crate::repoconfig::RepoConfigState::Absent => "absent".to_owned(),
+        crate::repoconfig::RepoConfigState::Accepted => "accepted".to_owned(),
+        crate::repoconfig::RepoConfigState::Changed => {
+            "changed — a run would re-ask or refuse".to_owned()
         }
+        crate::repoconfig::RepoConfigState::NotAccepted => "not accepted".to_owned(),
+        // The reason never repeats the path: the `repo config:` line
+        // prints it itself.
+        crate::repoconfig::RepoConfigState::Broken(b) => {
+            format!(
+                "broken: {} — excluded from the merge; a run would refuse",
+                b.reason
+            )
+        }
+    };
+    p(format!(
+        "repo config:     {} ({state_text})",
+        repo_config_path.display()
+    ));
+
+    // Which layer contributed the backend: the merge takes the
+    // sidecar's value over the repo's over the user's (config.md D6),
+    // so the attribution is exactly the layers' own answers.
+    let backend_line = match merged.backend {
+        Some(_) => format!(
+            "backend:         {} [{}]",
+            merged.backend.as_deref().unwrap_or_default(),
+            attribution(&layers)
+        ),
+        None => "backend:         (none — a run would be refused: no layer names one)".to_string(),
     };
     p(backend_line);
     p(format!("multiplexer:     {}", merged.multiplexer.name()));

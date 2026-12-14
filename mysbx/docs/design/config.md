@@ -19,27 +19,29 @@ for implemented support, known gaps and validation limits.
 
 ## Decisions
 
-### D1: Two configuration layers plus flags
+### D1: Three configuration layers plus flags
 
 1. built-in defaults
 2. user config — `$XDG_CONFIG_HOME/mysbx/config.toml`, with its
    own `parent` chain loaded first (D29)
-3. sidecar config — `<repo>.mysbx/config.toml`, with its own
+3. in-repo config — `<repo>/.mysbx/config.toml`, read only after the
+   operator accepted its hash (D38); no `parent` chain
+4. sidecar config — `<repo>.mysbx/config.toml`, with its own
    `parent` chain loaded first (D29)
-4. command-line flags
+5. command-line flags
 
-Later layers override earlier ones. No project-local config *inside* the
-repo is read (see D3).
+Later layers override earlier ones, under the per-key merge rules
+(D7, D38).
 
 Some flags are per-invocation overrides of one config key rather than
 inputs of their own (`--multiplexer`, cli.md D14; `--backend`, cli.md
 D18); the CLI is then the outermost, strongest layer for exactly that
 key, for THIS run only — nothing is written, and the next run reads
 the layers alone. One flag redirects a whole layer's FILE instead of a
-key (`--config`, cli.md D31): it replaces where layer 3 is read from
-— the file it names becomes the sidecar layer, with the sidecar
-layer's full trust — while the sidecar directory and every other
-layer stay as derived.
+key (`--config`, cli.md D31): it replaces where the sidecar layer is
+read from — the file it names becomes the sidecar layer, with the
+sidecar layer's full trust — while the sidecar directory and every
+other layer stay as derived.
 
 ### D2: The sidecar lives outside the repo
 
@@ -59,10 +61,12 @@ configuration and disposable state.
 
 ### D3: Configuration inside the repo is untrusted
 
-Anything under the repo is content the sandbox can write. `mysbx` therefore
-never reads sandbox configuration from inside the repo. If repo-provided
-defaults are ever supported, they must be opt-in from the sidecar and
-clearly marked untrusted.
+Anything under the repo is content the sandbox can write, and the
+untrusted content does not decide the configuration by itself. The
+one file that does, `<repo>/.mysbx/config.toml`, is read only after
+the operator accepted its exact bytes (D38): the acceptance record
+is the marking that turns untrusted repo content into a configuration
+layer, and any edit invalidates it.
 
 ### D4: TOML, declarative, no code
 
@@ -179,7 +183,7 @@ sanctioned way for a tool integration to mount its config
 (pi-coding-agent, opencode and rtk use it); a subtrees list is all a
 caller states.
 
-### D7: The sidecar config is trusted; mounts come from both layers
+### D7: The sidecar config is trusted; mounts come from every layer
 
 The sidecar `config.toml` is **trusted**, at the same level as the user
 config. Rationale: it is not repo content. It lives *outside* the repo
@@ -190,14 +194,14 @@ chose to clone this repo and work on it — the same person the user
 config belongs to. A plain file in the operator's own filesystem does
 not need a second file in the same filesystem to bless it.
 
-So **`[[mounts]]` is a direct declaration in either layer**: a sidecar
+So **`[[mounts]]` is a direct declaration in any layer**: a sidecar
 entry may name any host path, in either mode (`ro` and `rw` alike), and
 needs no covering entry in the user config — which may be absent
-entirely. The two lists simply concatenate: the user config's entries
-first, in declaration order, then the sidecar's, in its declaration
-order. Nothing is sorted and nothing is deduplicated. When both layers
-name the same path with different modes, **both binds are emitted and
-the later one wins inside the sandbox** — bubblewrap applies binds in
+entirely. The lists simply concatenate: the user config's entries
+first, then the in-repo config's (D38), then the sidecar's — each in
+its declaration order. Nothing is sorted and nothing is deduplicated.
+When layers name the same path with different modes, **every bind is
+emitted and the later one wins inside the sandbox** — bubblewrap applies binds in
 argv order (see `cli.md`/`bwrap.rs`), and mysbx does not second-guess
 that: `--verbose` shows every entry with the layer that declared it, so
 the effective result stays readable.
@@ -229,7 +233,10 @@ What the sidecar still may **not** do:
   mentions (an invented variable is a value the repo already
   controls), but it may not override a variable the user config sets —
   overriding is how a repo would redirect a tool at something the user
-  did not choose, and the user config is the more global statement.
+  did not choose, and the user config is the more global statement. A
+  variable set by the IN-REPO config is a different matter: the
+  sidecar may override it (D38 — the sidecar is the operator's
+  per-repo layer over repo content).
 - **`network`**: the sidecar may pick a STRICTER value than the user
   layer — `"shared"` → `"proxy-only"` → `"none"` — never a wider one;
   a value wider than the user layer's is a `NetworkUpgrade` error.
@@ -246,8 +253,11 @@ for one invocation — the CLI as the third, strongest layer of D1 for
 this key — and accepts exactly the same set, so an unknown name is a
 refused run (`70`) whichever layer — or flag — said it.
 
-`git-dirs` (D13) works the same way as mounts: an entry in either layer
-approves external git metadata. What that does NOT do is let the
+`git-dirs` (D13) works the same way as mounts in the two trusted
+layers: an entry in the user config or the sidecar approves external
+git metadata — while the in-repo layer's entries are validated but do
+NOT approve (D38: repo-writable content must not grant its own
+binds). What that does NOT do is let the
 repository approve itself: the `.git` pointer inside the repo grants
 nothing, a run records nothing (it creates nothing at all — cli.md
 D13), and turning a discovered directory into an approval is an
@@ -373,16 +383,19 @@ VMs select host or baked store (D26). The enclosing VM launcher still
 sees the whole host store for runtime dependencies. These are not
 per-path grants in `[[mounts]]`.
 
-Additional host paths must come from trusted configuration or the
-workspace rules: the repo itself (D13), approved external Git metadata,
+Additional host paths must come from trusted configuration, the
+hash-accepted in-repo config (D38), or the workspace rules: the repo
+itself (D13), approved external Git metadata,
 the `<repo>__worktrees` sibling and explicit mounts. An interactive run
 can create the worktrees sibling under the narrow rule in D13; a
 one-shot or dry run does not. New backends must preserve these rules.
 
-"Declared" means: written in one of the two **trusted** configuration
-files (D7): the user config and the repo's sidecar, both outside the
-repo work tree and guarded against writable exposure. An explicit
-read-only view can be declared. The claim
+"Declared" means: written in one of the configuration files — the
+two **trusted** ones (D7), the user config and the repo's sidecar,
+both outside the repo work tree and guarded against writable
+exposure — or the in-repo `<repo>/.mysbx/config.toml`, which is repo
+content and participates only after the operator accepted its hash
+(D38). An explicit read-only view can be declared. The claim
 is *not* that a per-repo file can only reach what a host-wide file
 pre-approved; it is that the sandbox contains nothing the operator did
 not write down, and that the base table itself (tmpfs `/tmp`, no
@@ -575,7 +588,9 @@ before it replaces anything, and the replacement is a temp-file +
 ## Non-goals
 
 - No global registry of sandboxes; the filesystem layout *is* the registry.
-- No config-file includes or inheritance chains beyond the two layers in D1.
+- No config-file includes or inheritance chains beyond the layers'
+  own `parent` chains (D29) — and none at all in the in-repo layer
+  (D38).
 
 ### D14: The sandbox has its own `$HOME`, and it is infrastructure
 
@@ -613,7 +628,7 @@ environment with no tmpfs home) is GONE with that first cut.
 "The host home is not mounted" is enforced, not merely claimed
 (review-3 item 4): a mount source that IS the home (`path = "~/"`, or
 a symlink resolving to it) or CONTAINS it (`path = "/home"`, or a
-checkout root the home lives below) is refused in either layer, before
+checkout root the home lives below) is refused in any layer, before
 grant semantics apply — the merge compares canonicalized paths, so no
 spelling slips past. Subdirectories (`~/.config/git`) stay the
 supported shape. The NixOS assertion on the generated layer checks the
@@ -629,9 +644,10 @@ Rationale, in the order the constraints bite:
 - **Not the host home.** Mounting it would hand the payload `~/.ssh`,
   `~/.aws` and every agent credential in one bind — the exact thing the
   base table refuses. Exposing *parts* of the host home stays what it
-  was: an explicit `[[mounts]]` entry of one of the two trusted layers
-  (D6/D7). Such a mount may point its `dest` into
-  `/mysbx-home` to seed dotfiles (`~/.gitconfig`); the tmpfs is created
+  was: an explicit `[[mounts]]` entry of any layer (D6/D7 — the
+  in-repo layer speaks only after hash acceptance, D38). Such a mount
+  may point its `dest` into `/mysbx-home` to seed dotfiles
+  (`~/.gitconfig`); the tmpfs is created
   before the configured mounts, so they land on top of it. Only
   *below* it, though: a `dest` equal to `/mysbx-home` — or an ancestor
   of it, which on component boundaries is `/` alone — is refused
@@ -774,10 +790,11 @@ Why a separate key instead of `[[mounts]]`:
 
 Layer semantics:
 
-- Both trusted layers declare (`state-dirs` in the user config is the
+- Every layer declares (`state-dirs` in the user config is the
   host-wide set — the agent state dirs of every sandbox of this user —
-  and a sidecar adds per-repo ones). The lists concatenate, user layer
-  first; duplicates are dropped (first occurrence wins), unlike mounts,
+  and a sidecar or the in-repo config, D38, adds repo ones). The lists
+  concatenate, user layer first; duplicates are dropped (first
+  occurrence wins), unlike mounts,
   because two binds of the same entry would target the same backing
   directory and the later could only "win" by pointing somewhere the
   schema forbids anyway.
@@ -913,7 +930,8 @@ That isolation is **enforced, not assumed** (`bwrap.rs::check_workmux_socket`):
   [`Multiplexer::unix_socket_dirs`], or the sidebar daemon's bind is
   denied and the session boots without its sidebar.
 
-Layer semantics: see D17 — either layer may decide and the sidecar wins.
+Layer semantics: see D17 — any layer may decide and the later one
+wins (sidecar over repo over user; D38).
 
 What the session can and cannot do is partly a consequence of the base,
 not of this key: `workmux add` creates a git worktree in the
@@ -966,7 +984,7 @@ error naming the file, the key and the accepted values (like `mode`,
 D9/D11).
 
 **Default: `none`.** An omitted key decides nothing (tri-state in a
-layer, like `backend` and `network`), and with neither layer deciding
+layer, like `backend` and `network`), and with no layer deciding
 the payload is the plain shell. So a host that never mentions the key
 keeps a byte-identical argv — the multiplexer is opt-in, and it is the
 generated user layer that opts in: on myconfig hosts
@@ -974,15 +992,17 @@ generated user layer that opts in: on myconfig hosts
 (`"none"` when `herdr.package = null`). herdr rather than a tmux-based
 payload, because mysbx is often started from inside a host tmux.
 
-**Layering: either layer may decide, and the sidecar wins when both
-do** — like `backend`, not like `network`. Inherited verbatim from D16,
-and it is the trust model that allows it: both layers are trusted (D7,
-the sidecar lives outside the repo, D2), and the key grants no host
-access at all — it selects one of the payloads mysbx itself carries and
-adds one environment variable. Neither the narrow-only rule of
-`network` nor the `[env]` override refusal applies. The user config is
-therefore the *default* ("what my sandboxes usually start") and the
-sidecar the *decision* ("this repo wants herdr"), including
+**Layering: any layer may decide, and the later layer wins** (D38
+generalizes the rule to three layers: `sidecar.or(repo).or(user)`) —
+like `backend`, not like `network`. The trust model that allows it
+carries over from D16: the trusted layers are trusted (D7, the
+sidecar lives outside the repo, D2), the in-repo layer speaks only
+after hash acceptance (D38), and the key grants no host access at all
+— it selects one of the payloads mysbx itself carries and adds one
+environment variable. Neither the narrow-only rule of `network` nor
+the `[env]` override refusal applies. The user config is therefore
+the *default* ("what my sandboxes usually start") and the later
+layers the *decision* ("this repo wants herdr"), including
 `multiplexer = "none"` for a repo that wants a bare shell.
 
 **Availability is checked, never fallen back on.** Each choice needs an
@@ -1215,16 +1235,18 @@ Validated strictly; anything outside the two names is a schema error
 naming the file, the key and the accepted values.
 
 **Default: `off`.** An omitted key decides nothing (tri-state in a
-layer, like `backend`), and with neither layer deciding the run is
+layer, like `backend`), and with no layer deciding the run is
 headless — and the argv is byte-identical to the pre-D18 one, the
 byte-compat contract every D holds.
 
-**Layering: either layer may decide, and the sidecar wins when both
-do** — like `backend`, not like `network`, and for the same trust
-reasons as D17 (both layers are trusted, D7, and the key selects
-among payloads mysbx itself carries). The user config is the default
-and the sidecar the decision, including `display = "off"` for a repo
-that wants a headless run on a graphical host.
+**Layering: any layer may decide, and the later layer wins** (D38:
+`sidecar.or(repo).or(user)`) — like `backend`, not like `network`,
+and for the same trust reasons as D17 (the trusted layers are trusted,
+D7, the in-repo layer speaks only after hash acceptance, D38, and the
+key selects among payloads mysbx itself carries). The user config is
+the default and the later layers the decision, including
+`display = "off"` for a repo that wants a headless run on a graphical
+host.
 
 **Availability checks have a direct-krun gap.** `podman-krun` and
 `microvm-qemu` refuse waypipe. Direct `krun` currently accepts it but
@@ -1408,11 +1430,12 @@ ports are errors naming the file and the key, never warnings.
 **Merge: concatenate, dedupe first occurrence, order-stable** — the
 same rule as `state-dirs` and `forward-env` (D15), not the mounts rule
 (D7): the user layer's entries first, in declaration order, then the
-sidecar's, then duplicates dropped keeping the FIRST occurrence. The
-order survives to the argv, so the merged allowlist flag sequence
+in-repo config's, then the sidecar's, then duplicates dropped keeping
+the FIRST occurrence. The order survives to the argv, so the merged
+allowlist flag sequence
 stays readable in the `--dry-run` argv and in the `--verbose` step-7a
-`## arg` dump of the executed command. Either layer may declare; the
-sidecar adds domains, it does not override the user layer's.
+`## arg` dump of the executed command. Any layer may declare; a later
+layer adds domains, it does not override an earlier layer's.
 
 **Enforcement is per backend, and a backend that cannot enforce the
 keys refuses the run (exit `70`) rather than accepting and ignoring
@@ -1570,7 +1593,8 @@ scratch-size = "32g" # the nix scratch disk cap, memory grammar, 64 MiB floor
 ```
 
 **Merge**: per key, the sidecar wins when it sets the key, else the
-user layer — like `multiplexer` (D17). A limit grants no host access,
+in-repo layer, else the user layer — like `multiplexer` (D17/D38). A
+limit grants no host access,
 so there is no narrowing rule. The `MYSBX_PODMAN_MEMORY`/`_CPUS`/
 `_PIDS_LIMIT` environment pins override the merged value for one
 invocation; `MYSBX_KRUN_SCRATCH_SIZE` does the same for
@@ -1622,8 +1646,10 @@ build-users-group = ""      # single-user nix: no build users in the box
 
 Merged and rendered like `[env]` (bd myconfig-j23):
 
-- both layers declare; the sidecar may introduce keys the user config
-  does not set, and must not override user-set ones (the D7 asymmetry)
+- all three layers declare: the repo may introduce keys the user
+  config does not set but must not override user-set ones, and the
+  sidecar may override repo-set ones (the D7 asymmetry as amended by
+  D38 — user-set keys are unoverridable by both later layers)
 - the backends render the merged table as `NIX_CONFIG` — `key = value`
   lines, newline-separated — set after the `[env]` layer and before
   the infrastructure variables, so no layer can repoint it
@@ -1826,17 +1852,19 @@ bed for cloud-hypervisor and qemu work (bd myconfig-9wkp). It is a
 config key, not a host option, because the host's part is only the
 enabling of nesting (below); the per-run decision is policy.
 
-**Layering: the `network` rule verbatim.** A user-config
-`nested-virt = false` is a host-wide deny the sidecar cannot lift —
-re-enabling is a hard merge error (`NestedVirtUpgrade`). Otherwise
-either layer may enable it; the default when every layer is silent is
-`false`. Note the asymmetry: only the USER layer's `false` denies —
-a sidecar `nested-virt = false` is a no-op that a user `true`
-overturns (the boolean mirror of `network`'s value merge: each
-layer's "on" side wins; the hard error sits at the same condition,
-a sidecar trying to lift the user's deny. A sidecar author cannot
-pin a repo-wide nested-virt guarantee — unlike `network`, whose
-sidecar `false` DOES deny repo-wide). The `false` default is a
+**Layering: the `network` rule verbatim, across all three layers.**
+An EARLIER layer's `nested-virt = false` is a deny no later layer
+can lift — re-enabling against it is a hard merge error
+(`NestedVirtUpgrade`), for every earlier/later pair. Otherwise any
+layer may enable it; the default when every layer is silent is
+`false`. Note the asymmetry that remains: a LATER layer's `false`
+denies nothing by itself — a sidecar `nested-virt = false` is a
+no-op that a user `true` overturns (the boolean mirror of `network`'s
+value merge: each layer's "on" side wins; the hard error sits at the
+same condition, a later layer trying to lift an earlier one's deny.
+A sidecar author cannot pin a repo-wide nested-virt guarantee —
+unlike `network`, whose sidecar `false` DOES deny repo-wide). The
+`false` default is a
 security decision, not a
 convenience: nested VMX widens the host KVM attack surface (the
 guest can now run its own KVM, and a bug in the host's nested-
@@ -2065,7 +2093,8 @@ stays documented instead of closed.
 
 ### D29: `parent` — configuration inheritance
 
-Either layer may name another TOML file it inherits from:
+The user and sidecar layers may name another TOML file they inherit
+from (the in-repo config is a single file — D38):
 
 ```toml
 parent = "../shared-mysbx.toml"
@@ -2111,7 +2140,7 @@ the check is skipped rather than guessed.
 
 ### D30: `profile` — the launcher a configuration requires, enforced at start
 
-Either layer may name the profile launcher every run of it must
+Any layer may name the profile launcher every run of it must
 start through (bd myconfig-011r):
 
 ```toml
@@ -2159,15 +2188,17 @@ is the launcher wrapper's embedded `MYSBX_TOOLS_PATH` either way
 configured for the assistant launcher does not silently run with
 the base closure because the operator typed the wrong binary.
 
-**Layering: either layer, sidecar wins, no hard error.** Like
+**Layering: any layer decides, the later one wins, no hard error**
+(the three-layer rule of D38: `sidecar.or(repo).or(user)`). Like
 `backend` and `multiplexer` the key is not an access grant, so
 there is no `network`-style narrowing rule and no `[env]`-style
 override refusal: whichever layer is later in the merge order wins
-when both decide (the sidecar; in a parent chain, the child — D29),
-and the fold carries the resolved value into the merge. A
-disagreement is resolved, not refused, deliberately: a user layer
-may demand a profile host-wide and a single repo's sidecar may
-narrow the demand per repo, exactly as it overrides `backend`.
+when several decide (the sidecar over the repo over the user; in a
+parent chain, the child — D29), and the fold carries the resolved
+value into the merge. A disagreement is resolved, not refused,
+deliberately: a user layer may demand a profile host-wide and a
+single repo's sidecar or in-repo config may narrow the demand per
+repo, exactly as they override `backend`.
 
 **The NixOS module wires both ends.** Each flavor wrapper pins its
 own name (`profile = <name>` in ./nix/mysbx.nix, exposed as
@@ -2182,7 +2213,7 @@ only when set), and the base wrapper's behaviour is unchanged.
 
 ### D32: `default-agent` — the agent an interactive session starts
 
-Either layer may name the agent kind the interactive session of
+Any layer may name the agent kind the interactive session of
 THIS host or repo starts (bd myconfig-fv4h):
 
 ```toml
@@ -2208,12 +2239,13 @@ set, the `backend` refusal's shape. Resolution happens at step 3ab
 of the interactive pipeline, after the merge and before the argv
 build, so `--dry-run` reports the agent a real run would start.
 
-**Precedence: one run beats the layers, the sidecar beats the
-user layer.** `--agent <kind>` (and its `--<kind>` shorthands)
-override both layers for one invocation, `--no-agent` starts the
+**Precedence: one run beats the layers, the later layer wins.**
+`--agent <kind>` (and its `--<kind>` shorthands)
+override every layer for one invocation, `--no-agent` starts the
 session without one, and any two selections in one invocation are a
-usage error naming both (cli.md D32). Between the layers the later
-one wins (the sidecar; in a parent chain, the child — D29), exactly
+usage error naming both (cli.md D32). Between the layers the rule is
+`sidecar.or(repo).or(user)` — the sidecar over the in-repo config
+over the user config (in a parent chain, the child — D29), exactly
 as `backend` and `multiplexer` resolve.
 
 **Scope: interactive payloads only.** A `run -- CMD` starts no
@@ -2307,16 +2339,17 @@ shared, absent or `public` network, or on a backend without the broker
 channel (`nono`, `podman-krun`), the run is REFUSED
 (EXIT_INFRASTRUCTURE) — never a silently dropped row.
 
-Merge (D15's rule): the user layer's rows first, the sidecar's added,
-deduplicated by name keeping the first occurrence; a name spelled with
-DIFFERENT ports in two trusted layers is a merge refusal, not a
+Merge (D15's rule): the user layer's rows first, the later layers'
+added (in-repo, then sidecar), deduplicated by name keeping the
+first occurrence; a name spelled with DIFFERENT ports in two layers
+is a merge refusal, not a
 first-win — either silent resolution would drop a row an operator
 wrote, and one selector cannot select two forwards. A name repeated
 within ONE file is a schema error.
 
 ### D35: `must-use-session` — refuse every run that would mount the repo itself
 
-Either layer may demand clone mode (workspace.md D1): a `true`
+Any layer may demand clone mode (workspace.md D1): a `true`
 refuses every run of this configuration that does not carry
 `--session NAME`, because a live run's one implicit bind is the
 repo itself (D13) — tracked AND untracked files alike:
@@ -2358,14 +2391,16 @@ only one that starts. Like `profile` (D30) the key DEMANDS, it
 never GRANTS: nothing about the sandbox's confinement changes,
 only which workspace it may write.
 
-**Layering: either layer, sidecar wins, no hard error.** Like
+**Layering: any layer decides, the later one wins, no hard error**
+(the three-layer rule of D38: `sidecar.or(repo).or(user)`). Like
 `backend` and `profile` the key is not a host-access grant, so
 there is no `network`-style narrowing rule: whichever layer is
-later in the merge order wins when both decide (the sidecar; in
-a parent chain, the child — D29). A user layer may demand clone
-mode host-wide and a single repo's sidecar may lift it (or the
-reverse) — both layers are trusted (D7), and the key is an
-accident barrier either way.
+later in the merge order wins when several decide (the sidecar over
+the repo over the user; in a parent chain, the child — D29). A user
+layer may demand clone mode host-wide and a single repo's sidecar
+or in-repo config may lift it (or the reverse) — the trusted layers
+are trusted (D7), the in-repo layer speaks only after hash
+acceptance (D38), and the key is an accident barrier either way.
 
 **Scope: `--session` only.** The gate checks `flags.session`
 alone: `--ro <path>` additions remain legal next to a session
@@ -2715,3 +2750,97 @@ starts, so it works on every backend.
 - **Not the repo mount's replacement.** `must-use-session` (D35) stays
   the stronger tool for repos whose *code itself* must stay out; the
   mask set is for the secrets parked next to trusted code.
+
+### D38: the in-repo config — a third layer behind hash acceptance
+
+`<repo>/.mysbx/config.toml` is read by a run: it is the third
+configuration layer, between the user config and the sidecar (D1).
+It is repo content (D3), so it enters the merge only after the
+operator accepted its exact bytes — the acceptance is the marking
+that makes untrusted content readable, and it is an operator action,
+like every other trust decision of this file (D13's git-dir
+approvals, D36's template review).
+
+**The record.** The acceptance lives in the sidecar:
+`<sidecar>/accepted-repo-config.txt`, one line in sha256sum style —
+the 64-hex sha256, two spaces, `.mysbx/config.toml`. The hash is of
+the file's RAW BYTES (the zero-dependency sha256 of `sha256.rs`), not
+of the parsed config, so any edit — a comment, a newline — changes
+the digest and re-asks. A missing, malformed or unreadable record
+reads as "not accepted": the gate fails closed to a re-ask, never to
+acceptance. The record itself joins the policy-file guard set (D7):
+an `rw` bind that would expose it — including under `--config`, where
+the sidecar's own `config.toml` is no longer the guarded file — is
+refused, because a policy file the sandbox can write steers the NEXT
+run of itself.
+
+**A single file.** A `parent` chain in the in-repo config is refused
+at load, naming the declaring file: the record covers exactly one
+file, so a chain could slip unaccepted content in behind the
+accepted bytes. The D29 chain rules apply to the user and sidecar
+layers only.
+
+**The gate.** An absent file has nothing to accept. A file whose hash
+matches the record passes silently and writes nothing. A changed (or
+first) hash is accepted by `--accept-repo-config` or an explicit
+`y`/`Y`/`yes` at a terminal prompt on stderr; without the flag and
+without a terminal on stdin the run is refused (`70`, hint
+`repo-config-not-accepted`) — the gate never prompts a script. A dry
+run prints the acceptance but writes no record: a dry run creates
+nothing. The gate sits in the pipeline AFTER the D13 init check and
+before the merge — an un-inited repo refuses with the `mysbx init`
+hint, never the gate's — so a detached run's foreground pre-flight
+runs it too: the acceptance is recorded there, after the operator's
+consent, and the inner run passes silently.
+
+**The TOCTOU re-check.** The gate hashes the file, and the loader
+re-reads it from disk. After the load the pipeline re-hashes and
+compares against the accepted hash: an edit landing in that window
+is a refused run, not a silently applied one.
+
+**The merge.** The repo layer follows the layer rules, with one
+deliberate asymmetry amending D7:
+
+- `[env]` and `[nix]`: a USER-set key is unoverridable by both later
+  layers — D7's rule, unchanged — but the SIDECAR may override a
+  repo-set key. The sidecar is the operator's per-repo layer over
+  repo content; that the repo may not override the user while the
+  sidecar may override the repo is exactly the order of D1's list.
+- `network`: stricter-of-all-three — the merged value is the minimum
+  across the three layers, so a later layer may tighten an earlier
+  one, never widen it, and widening against ANY earlier layer is the
+  `NetworkUpgrade` refusal (D20).
+- `nested-virt`: an earlier explicit `false` is final — a later
+  layer's `true` is the `NestedVirtUpgrade` refusal — but otherwise
+  ANY layer's `true` wins: a later layer's `false` denies nothing by
+  itself, the mirror of D27's rule (D27).
+- scalars (`backend`, `multiplexer`, `display`, `store`, `profile`,
+  `default-agent`, `must-use-session`, the resource limits):
+  `sidecar.or(repo).or(user)` — the later layer wins, D17's rule
+generalized to three layers.
+- lists (`[[mounts]]`, `state-dirs`, `forward-env`, `allow-domains`,
+  `connect-ports`, `listen-ports`, `[[host-services]]`,
+  `masked`/`protected`): concatenated user → repo → sidecar, each
+  under its own deduplication rule (mounts keep duplicates and the
+  later bind wins; the rest drop duplicates keeping the first
+  occurrence).
+- `git-dirs`: the repo layer's entries parse and canonicalize like
+  any other (a dangling entry is a hard error, D8) but do NOT join
+  the approval set — repo-writable content must not be able to grant
+  its own `.git` binds (D13: the approvals come from the trusted
+  layers only). D28's credential-name scan covers the in-repo file
+  like every other layer's.
+
+**mysbx-once reads none of it.** The once run is ephemeral (cli.md
+D22): no gate, no in-repo layer, and `--accept-repo-config` is
+refused — its temp sidecar has no next run to carry an acceptance.
+
+**The read-only consumers.** `status`, `check`, `doctor`, the `tui`
+picker and `ssh-pubkey` load the in-repo layer through one
+read-only door — no gate, no prompt, no record write. `status`
+renders the acceptance state (absent / accepted / changed / not
+accepted / broken) computed fail-closed, and a BROKEN in-repo config
+is excluded from the merge and marked rather than silencing the
+report: a run would refuse the file, and status shows what is
+knowable and says so. `check` and `doctor` keep refusing on ANY
+broken layer — validation is their job.

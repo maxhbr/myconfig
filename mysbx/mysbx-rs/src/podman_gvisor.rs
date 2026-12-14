@@ -337,7 +337,7 @@ pub struct Params<'a> {
     /// closure.
     pub tools_path: &'a str,
     /// The **trusted policy files** this run was configured from — the
-    /// user config and the sidecar config, exactly as `load_layers`
+    /// user config and the sidecar config, exactly as `load_layers_ext`
     /// read them, each with the host paths that must stay unwritable
     /// for it to STAY trusted (see [`PolicyPath`]). Empty when a layer
     /// was absent (an absent file grants nothing and needs no

@@ -1,50 +1,57 @@
 // Copyright 2026 Maximilian Huber <oss@maximilian-huber.de>
 // SPDX-License-Identifier: MIT
-//! The two-layer configuration merge (docs/design/config.md D6, D7).
+//! The three-layer configuration merge (docs/design/config.md D6, D7).
 //!
 //! Precedence, lowest first: built-in defaults → user config
-//! (`$XDG_CONFIG_HOME/mysbx/config.toml`) → sidecar `config.toml`
+//! (`$XDG_CONFIG_HOME/mysbx/config.toml`) → in-repo config
+//! (`<repo>/.mysbx/config.toml`) → sidecar `config.toml`
 //! (`<repo>.mysbx/config.toml`). Command-line flags are applied on top of
 //! the `Merged` value by a later item. The built-in defaults are already
 //! folded into every `Config` by the parser (`Config::default`), so this
-//! module merges exactly the two files.
+//! module merges exactly the three files.
 //!
-//! Both configuration files are **trusted** (docs/design/config.md D7):
+//! The user config and the sidecar are **trusted** (docs/design/config.md
+//! D7); the in-repo config is repo content and therefore less trusted —
+//! the sidecar may OVERRIDE keys the repo config set, but neither may
+//! override a USER-set key:
 //!
-//! - **Mounts**: BOTH layers declare mounts directly. The sidecar needs
+//! - **Mounts**: every layer declares mounts directly. The sidecar needs
 //!   no covering user-config entry, may name any path and either mode
 //!   (`ro` and `rw` alike). The sidecar is not repo content: it lives
 //!   outside the repo (D2), is never mounted into the sandbox, and the
 //!   operator who cloned the repo is the one who wrote it — the same
 //!   person the user config belongs to. What still holds is
 //!   docs/design/config.md D9: nothing from the host filesystem is in
-//!   the sandbox unless one of the two files declared it. Both layers'
-//!   mounts simply concatenate — user layer first, sidecar layer second
-//!   — and duplicates are kept: bubblewrap applies binds in argv order,
-//!   so when both layers mount the same path with different modes the
-//!   later (sidecar) bind wins inside the sandbox.
-//! - **Env**: the sidecar *may* introduce variables the user config never
-//!   mentions, but *may not override* a variable the user config sets. The
-//!   asymmetry is deliberate: an invented variable is a value the repo
-//!   already controls, while overriding a user-set one is how a repo would
-//!   redirect a tool at something the user did not choose.
-//! - **Backend**: the sidecar may name a backend
+//!   the sandbox unless one of the files declared it. All layers'
+//!   mounts simply concatenate — user layer first, repo layer second,
+//!   sidecar layer last — and duplicates are kept: bubblewrap applies
+//!   binds in argv order, so when layers mount the same path with
+//!   different modes the later bind wins inside the sandbox.
+//! - **Env**: a later layer *may* introduce variables the earlier layers
+//!   never mention; the repo config *may not override* a variable the
+//!   user config sets, and the sidecar *may not override* one either —
+//!   but the sidecar MAY override a repo-set variable (the feature's
+//!   core asymmetry: "sidecar config can overwrite in-repo config").
+//!   The user-side rule is deliberate: an invented variable is a value
+//!   the repo already controls, while overriding a user-set one is how a
+//!   repo would redirect a tool at something the user did not choose.
+//! - **Backend**: any layer may name a backend
 //!   (docs/design/cli.md D7: never auto-detected); presence or absence of
-//!   a backend is not a widening concern. Whatever either layer set is
-//!   carried through unchanged. The "backend cannot be silently absent"
-//!   hard error (neither layer named one) is NOT enforced here — it is
-//!   deferred to the CLI/item that consumes `Merged` and must start a
-//!   real backend.
-//! - **Network**: the sidecar may set `false`; it may NOT set `true` when
-//!   the user config has already set `false`. A layer that does not
-//!   mention `network` decided nothing — an omitted value never counts
-//!   as an explicit `true` (the tri-state `Option<bool>` mirrors
-//!   `backend`), so an empty/generated sidecar cannot re-enable what
-//!   the user config denied; the shared-by-default `true` of
-//!   docs/plan.md is applied only after the layers merged.
+//!   a backend is not a widening concern. `sidecar.or(repo).or(user)`.
+//!   The "backend cannot be silently absent" hard error (no layer named
+//!   one) is NOT enforced here — it is deferred to the CLI/item that
+//!   consumes `Merged` and must start a real backend.
+//! - **Network**: a later layer may tighten; it may NOT widen an
+//!   earlier layer's decision. A layer that does not mention `network`
+//!   decided nothing — an omitted value never counts as an explicit
+//!   `true` (the tri-state `Option<bool>` mirrors `backend`), so an
+//!   empty/generated layer cannot re-enable what an earlier layer
+//!   denied; the shared-by-default `true` of docs/plan.md is applied
+//!   only after the layers merged.
 //!
 //! A violation of the remaining rules (`[env]`, `network`) is a hard
-//! error naming the offending key and both files — never a warning.
+//! error naming the offending key and the two files of the disagreeing
+//! layer pair — never a warning.
 //!
 //! Every path is *resolved* and canonicalized eagerly, before the merge,
 //! and fails on a missing path (docs/design/config.md D8) — so the error
@@ -53,12 +60,12 @@
 //! which file each mount came from:
 //!
 //! - `~/…` → expanded against `$HOME` (the `home` argument), the same
-//!   home for both layers: there is one invoking user.
+//!   home for all layers: there is one invoking user.
 //! - a relative path → resolved against the **directory of the config
 //!   file that declared it**, so a user-config `foo` is
-//!   `~/.config/mysbx/foo` while a sidecar `foo` is
-//!   `<repo>.mysbx/foo`. A sidecar path never resolves against the user
-//!   config's directory.
+//!   `~/.config/mysbx/foo` while a sidecar `foo` is `<repo>.mysbx/foo`
+//!   and an in-repo `foo` is `<repo>/.mysbx/foo`. A path never resolves
+//!   against another layer's directory.
 //! - an absolute path → taken as is.
 //!
 //! `..` is allowed in every form: canonicalization resolves it, so what
@@ -72,7 +79,7 @@
 //! what gets mounted is what the path resolves to
 //! (docs/design/config.md D8).
 //!
-//! `merge` returns a distinct `Merged` type so no later code can
+//! `merge_layers` returns a distinct `Merged` type so no later code can
 //! accidentally consume an unmerged layer: `Merged` is the only input
 //! item 4 (the argv builder) accepts. `Config` values are layer *inputs*
 //! and never leave this module's boundary as effective configuration.
@@ -82,18 +89,18 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::path::{Path, PathBuf};
 
-/// The effective configuration after both configuration layers merged.
+/// The effective configuration after the configuration layers merged.
 /// The only input item 4 (the argv builder) accepts.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Merged {
     /// The backend from whichever layer decided it; `None` only when
-    /// neither layer named one (docs/design/cli.md D7: never
+    /// no layer named one (docs/design/cli.md D7: never
     /// auto-detected).
     pub backend: Option<String>,
     /// The launcher profile the merged configuration requires
     /// (docs/design/config.md D30): resolved once from the layers'
-    /// tri-state values, like `backend` — the sidecar wins when both
-    /// layers name one, and `None` means neither did (the gate
+    /// tri-state values, like `backend` — the sidecar wins whenever
+    /// it names one, and `None` means no layer did (the gate
     /// admits every launcher). Unlike `network` there is no
     /// narrowing rule: the key is not an access grant, it names
     /// which launcher binary must have started the run — a
@@ -111,17 +118,17 @@ pub struct Merged {
     /// tri-state values — a plain `bool` on purpose, like `network`:
     /// the default (off) is already applied, and nothing downstream
     /// of the merge may re-decide it. The same narrowing SHAPE as
-    /// `network`'s (a sidecar may not widen), but the rule is a
-    /// boolean one: a user-config `false` is a host-wide deny the
-    /// sidecar cannot lift (`NestedVirtUpgrade` is the hard error),
-    /// otherwise either layer may enable it.
+    /// `network`'s (a later layer may not widen an earlier one), but
+    /// the rule is a boolean one: an earlier layer's `false` is a deny
+    /// no later layer may lift (`NestedVirtUpgrade` is the hard
+    /// error), otherwise any layer may enable it.
     pub nested_virt: bool,
     /// Which multiplexer the interactive payload is
     /// (docs/design/config.md D17): resolved once from the layers'
     /// tri-state values, like `backend`, so nothing downstream may
     /// re-decide it. Unlike `network` there is no narrowing rule —
-    /// the key grants no host access, so the sidecar simply wins when
-    /// both layers decide (D17).
+    /// the key grants no host access, so the sidecar simply wins
+    /// whenever it decides (D17).
     pub multiplexer: Multiplexer,
     /// How a Wayland display reaches the sandbox
     /// (docs/design/config.md D18): resolved once from the layers'
@@ -129,31 +136,37 @@ pub struct Merged {
     /// narrowing rule, because the channel it selects is waypipe-
     /// controlled on both ends (the socket directory it binds holds
     /// exactly one waypipe socket) and exposes nothing else of the
-    /// host. The sidecar wins when both layers decide; `off` when
-    /// neither said anything.
+    /// host. The sidecar wins whenever it decides; `off` when no
+    /// layer said anything.
     pub display: Display,
-    /// User-config mounts first (in declaration order), then the sidecar
-    /// mounts (in their declaration order within the sidecar file).
-    /// Never sorted, never deduplicated — a repeated path is a repeated
-    /// bind, and the last bind wins inside the sandbox.
+    /// User-config mounts first (in declaration order), then the
+    /// in-repo config's mounts, then the sidecar mounts (in their
+    /// declaration order within their file). Never sorted, never
+    /// deduplicated — a repeated path is a repeated bind, and the last
+    /// bind wins inside the sandbox.
     pub mounts: Vec<Mount>,
-    /// Effective environment: user-config variables plus the accepted
-    /// sidecar-only variables (overrides were rejected before this value
-    /// existed).
+    /// Effective environment: user-config variables, plus repo-config
+    /// and sidecar variables — a key set by the USER is unoverridable
+    /// by either later layer, while the sidecar MAY override a
+    /// repo-set key (the sidecar-over-repo asymmetry).
     pub env: BTreeMap<String, String>,
-    /// Effective nix settings (the `[nix]` table): user-config
-    /// entries plus accepted sidecar entries — the same asymmetry as
-    /// `env` (overrides rejected before this value existed).
+    /// Effective nix settings (the `[nix]` table): the same asymmetry as
+    /// `env` — the sidecar may override a repo-set key, neither may
+    /// override a user-set one.
     pub nix: BTreeMap<String, String>,
     /// Host directories approved as git metadata targets (review-2
     /// item 1): a repo-writable `.git` FILE may only cause a bind
-    /// when its resolved target is at or below one of these. Both
-    /// layers contribute; the union is the approval set (a sidecar
-    /// entry is trusted user policy — D5 — and a user entry is the
-    /// host-wide pre-approval). All canonicalized eagerly (D8), so a
-    /// dangling approval is a hard error at load time.
+    /// when its resolved target is at or below one of these. The USER
+    /// and SIDECAR layers contribute; the union is the approval set (a
+    /// sidecar entry is trusted user policy — D5 — and a user entry is
+    /// the host-wide pre-approval). The IN-REPO layer's `git-dirs` key
+    /// parses and canonicalizes like any other (a dangling entry is a
+    /// hard error, D8) but does NOT enter the approval set: repo
+    /// content must not be able to grant its own `.git` binds (the D5
+    /// rationale the sidecar's trusted status exempts it from). All
+    /// canonicalized eagerly (D8).
     pub git_dirs: Vec<PathBuf>,
-    /// State directories (docs/design/config.md D15): both layers'
+    /// State directories (docs/design/config.md D15): every layer's
     /// `state-dirs` entries, user layer first, deduplicated while
     /// keeping the first occurrence (order-stable). Each entry is a
     /// path below the sandbox home (`/mysbx-home/<entry>`); the host
@@ -164,7 +177,7 @@ pub struct Merged {
     /// here: there is nothing on the host to resolve yet.
     pub state_dirs: Vec<String>,
     /// Host environment variables to forward into the sandbox when set
-    /// at launch (the `forward-env` key): both layers' entries, user
+    /// at launch (the `forward-env` key): every layer's entries, user
     /// layer first, deduplicated keeping the first occurrence — the
     /// same concatenation rule as `state-dirs`. The CLI concatenates
     /// the result onto its built-in default list
@@ -172,7 +185,7 @@ pub struct Merged {
     /// default, never a replacement.
     pub forward_env: Vec<String>,
     /// Domains the sandbox may connect to (`allow-domains`,
-    /// bd myconfig-mo3.1): both layers declare, the lists concatenate
+    /// bd myconfig-mo3.1): every layer declares, the lists concatenate
     /// user layer first, deduplicated by exact string keeping the
     /// first occurrence (order-stable) — the same rule as
     /// `state-dirs`/`forward-env`. Backend-agnostic policy: a backend
@@ -180,7 +193,7 @@ pub struct Merged {
     /// (lib.rs), not here.
     pub allow_domains: Vec<String>,
     /// TCP ports the sandbox may connect out to (`connect-ports`,
-    /// bd myconfig-mo3.1): both layers' entries, user layer first,
+    /// bd myconfig-mo3.1): every layer's entries, user layer first,
     /// deduplicated numerically keeping the first occurrence — the
     /// same rule as `allow_domains`.
     pub connect_ports: Vec<u16>,
@@ -191,7 +204,7 @@ pub struct Merged {
     /// The `[[host-services]]` rows (docs/design/config.md D34, bd
     /// myconfig-db56): named host loopback forwards, concatenated
     /// user layer first, deduplicated BY NAME keeping the FIRST
-    /// occurrence — the D15 rule. A name appearing in both layers
+    /// occurrence — the D15 rule. A name appearing in two layers
     /// with DIFFERENT ports is a merge REFUSAL (the run is refused,
     /// exit 70): two forwards for one selector is a policy the argv
     /// cannot express, and a silent first-win would hide a
@@ -199,20 +212,21 @@ pub struct Merged {
     pub host_services: Vec<HostServiceRow>,
     /// Resource limits (`memory`, `cpus`, `pids-limit`,
     /// docs/design/config.md D23): each from the sidecar when it
-    /// decided, else from the user layer — like `multiplexer`, no
-    /// narrowing rule, a limit grants no host access. `None` when
-    /// neither layer set it. The `MYSBX_PODMAN_*` env pins override
-    /// them per invocation (lib.rs).
+    /// decided, else the repo config, else the user layer — like
+    /// `multiplexer`, no narrowing rule, a limit grants no host
+    /// access. `None` when no layer set it. The `MYSBX_PODMAN_*` env
+    /// pins override them per invocation (lib.rs).
     pub memory: Option<String>,
     /// The per-run nix scratch disk cap (`scratch-size`): same
-    /// layering as `memory`; `None` when neither layer set it. The
-    /// `MYSBX_KRUN_SCRATCH_SIZE` env pin overrides both layers.
+    /// layering as `memory`; `None` when no layer set it. The
+    /// `MYSBX_KRUN_SCRATCH_SIZE` env pin overrides every layer.
     pub scratch_size: Option<String>,
     pub cpus: Option<String>,
     pub pids_limit: Option<u32>,
     /// Which nix store the sandbox sees (`store`, docs/design/
     /// guest-store.md): the layer decision — the sidecar wins when
-    /// both decide — `None` when neither layer did. The built-in
+    /// it decided, else the repo config, else the user layer —
+    /// `None` when no layer decided. The built-in
     /// default is applied by [`Merged::resolved_store`], never here:
     /// it depends on the effective backend (only the two VM backends
     /// can attach a store disk) and the wrapper's
@@ -220,9 +234,9 @@ pub struct Merged {
     pub store: Option<Store>,
     /// Which agent the interactive session starts (`default-agent`,
     /// docs/design/config.md D32): the layer decision — the sidecar
-    /// wins when both decide, like `multiplexer`, because the key
+    /// wins when it decided, like `multiplexer`, because the key
     /// selects an agent of the pinned registry and grants no host
-    /// access. `None` when neither layer decided: no agent starts.
+    /// access. `None` when no layer decided: no agent starts.
     /// The CLI resolves the kind against the wrapper's
     /// `MYSBX_AGENT_NAMES`/`MYSBX_AGENTS_FILE` pins and applies the
     /// `--agent`/`--no-agent` overrides; the resolved kind reaches
@@ -232,15 +246,15 @@ pub struct Merged {
     /// The merged [`Config::must_use_session`] demand (config.md
     /// D35): resolved once from the layers' tri-state values — the
     /// later layer wins where it decided, like `backend` — and
-    /// `false` when neither layer demanded it, so nothing downstream
+    /// `false` when no layer demanded it, so nothing downstream
     /// of the merge may re-decide it. Enforced at start (step 4-bis
     /// in lib.rs): a `true` refuses every run without `--session`.
     pub must_use_session: bool,
     /// Workspace-relative paths bound to `/dev/null` (files) or an
     /// empty read-only directory (directories), materialized at
-    /// launch whether or not present (config.md D37): both layers'
+    /// launch whether or not present (config.md D37): every layer's
     /// entries, user layer first, deduplicated keeping the first
-    /// occurrence — the D15 concatenation rule, so a sidecar may
+    /// occurrence — the D15 concatenation rule, so a later layer may
     /// only ADD (narrow), never remove. Mask wins over protect: a
     /// path in both lists is masked (the argv builders consult the
     /// masked set first). Enforced per backend (the refusal matrix
@@ -300,7 +314,7 @@ impl Merged {
     /// value` lines, NEWLINE-separated (nix reads the variable IN
     /// ADDITION to its conf files, so on the bwrap backends this
     /// composes with the wrapper-pinned `/etc/nix/nix.conf`). Empty
-    /// when neither layer declared anything — no `NIX_CONFIG` is
+    /// when no layer declared anything — no `NIX_CONFIG` is
     /// set at all then, so nix runs on its defaults (plus the pin).
     /// The key grammar was validated at the schema edge
     /// (config.rs `nix_settings`), the values are taken verbatim —
@@ -397,7 +411,7 @@ pub enum HomeRelation {
     Contains,
 }
 
-/// Why the two configuration layers could not be merged or loaded.
+/// Why the configuration layers could not be merged or loaded.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Error {
     /// A path in one of the layers could not be canonicalized. Which file
@@ -424,22 +438,29 @@ pub enum Error {
         /// How the source relates to the home directory.
         relation: HomeRelation,
     },
-    /// A sidecar `[env]` entry overrides a user-set variable.
+    /// A later layer's `[env]`/`[nix]` entry overrides a variable an
+    /// earlier layer set (the user layer blocks both later layers;
+    /// the repo layer blocks only the repo config, which the sidecar
+    /// may override).
     EnvOverride { key: String, message: String },
-    /// The sidecar re-enables the network the user config set to `false`.
+    /// A later layer re-enables the network an earlier layer set to
+    /// `false`.
     NetworkUpgrade { message: String },
-    /// The sidecar re-enables nested virtualization the user config set
-    /// to `false` (docs/design/config.md D27) — the same narrowing
+    /// A later layer re-enables nested virtualization an earlier layer
+    /// set to `false` (docs/design/config.md D27) — the same narrowing
     /// violation as [`Error::NetworkUpgrade`].
     NestedVirtUpgrade { message: String },
-    /// Two trusted layers disagree over one `[[host-services]]` name
+    /// Two layers disagree over one `[[host-services]]` name
     /// (docs/design/config.md D34, bd myconfig-db56): the same selector
     /// with two different ports. A merge refusal — either silent
-    /// resolution would drop a row the operator wrote.
+    /// resolution would drop a row the operator wrote. The two files
+    /// are named so the operator sees WHICH layers disagree.
     HostServiceConflict {
         name: String,
         earlier_port: u16,
         later_port: u16,
+        earlier_file: PathBuf,
+        later_file: PathBuf,
     },
     /// A `deny-paths` entry (docs/design/config.md D37) resolves
     /// outside its own `[[mounts]]` row's canonicalized source: a
@@ -498,12 +519,16 @@ impl fmt::Display for Error {
                 name,
                 earlier_port,
                 later_port,
+                earlier_file,
+                later_file,
             } => write!(
                 f,
-                "two configuration layers name the host service `{name}` with \
-                 different ports ({earlier_port} vs {later_port}); a row's name selects \
-                 exactly one forward — align the rows or drop one \
-                 (docs/design/config.md D34)"
+                "{} names the host service `{name}` port {later_port}, but {} \
+                 names it port {earlier_port} — different ports for one name, and \
+                 a row's name selects exactly one forward — align the rows or drop \
+                 one (docs/design/config.md D34)",
+                later_file.display(),
+                earlier_file.display()
             ),
             Error::DenyPathOutsideMount {
                 file,
@@ -635,7 +660,22 @@ fn fold_two(
         allow_domains: dedupe_first_wins(&earlier.allow_domains, &later.allow_domains),
         connect_ports: dedupe_first_wins(&earlier.connect_ports, &later.connect_ports),
         listen_ports: dedupe_first_wins(&earlier.listen_ports, &later.listen_ports),
-        host_services: merge_host_services(&earlier.host_services, &later.host_services)?,
+        host_services: {
+            let earlier_rows: Vec<(HostServiceRow, PathBuf)> = earlier
+                .host_services
+                .iter()
+                .map(|r| (r.clone(), earlier_file.to_path_buf()))
+                .collect();
+            let later_rows: Vec<(HostServiceRow, PathBuf)> = later
+                .host_services
+                .iter()
+                .map(|r| (r.clone(), later_file.to_path_buf()))
+                .collect();
+            merge_host_services(&earlier_rows, &later_rows)?
+                .into_iter()
+                .map(|(row, _file)| row)
+                .collect()
+        },
         memory: later.memory.or(earlier.memory),
         scratch_size: later.scratch_size.or(earlier.scratch_size),
         cpus: later.cpus.or(earlier.cpus),
@@ -650,12 +690,12 @@ fn fold_two(
         // the pinned registry, never a command, so a disagreement is
         // resolved, never refused.
         default_agent: later.default_agent.or(earlier.default_agent),
-        // must-use-session (config.md D35): the later layer wins
+        // must-use-session (config.md D35): the later file wins
         // where it decided, like `backend` — the key refuses a
         // session-less run, an accident barrier over which mount the
-        // run writes, so a disagreement between two trusted layers
-        // is resolved, never refused (the child repo may demand what
-        // the parent host config does not, and the reverse).
+        // run writes, so a disagreement within the pair is resolved,
+        // never refused (the child may demand what the ancestor does
+        // not, and the reverse — D29).
         must_use_session: later.must_use_session.or(earlier.must_use_session),
         // masked/protected (config.md D37): the D15 concatenation
         // rule — the child (sidecar/child in a chain) may only ADD,
@@ -687,24 +727,28 @@ fn fold_two(
 /// silent resolution would drop a row the operator wrote, and two
 /// forwards for one selector is a policy the broker argv cannot
 /// express. Identical rows in both layers are the same row — the
-/// first occurrence wins and nothing is lost.
+/// first occurrence wins and nothing is lost. Rows travel attributed
+/// to the file that wrote them, so the refusal names BOTH files.
 fn merge_host_services(
-    earlier: &[HostServiceRow],
-    later: &[HostServiceRow],
-) -> Result<Vec<HostServiceRow>, Error> {
-    let mut rows: Vec<HostServiceRow> = Vec::new();
-    let push = |row: &HostServiceRow, rows: &mut Vec<HostServiceRow>| {
-        if let Some(existing) = rows.iter().find(|r| r.name == row.name) {
+    earlier: &[(HostServiceRow, PathBuf)],
+    later: &[(HostServiceRow, PathBuf)],
+) -> Result<Vec<(HostServiceRow, PathBuf)>, Error> {
+    let mut rows: Vec<(HostServiceRow, PathBuf)> = Vec::new();
+    let push = |(row, file): &(HostServiceRow, PathBuf),
+                rows: &mut Vec<(HostServiceRow, PathBuf)>| {
+        if let Some((existing, existing_file)) = rows.iter().find(|(r, _)| r.name == row.name) {
             if existing.port != row.port {
                 return Err(Error::HostServiceConflict {
                     name: row.name.clone(),
                     earlier_port: existing.port,
                     later_port: row.port,
+                    earlier_file: existing_file.clone(),
+                    later_file: file.clone(),
                 });
             }
             return Ok(());
         }
-        rows.push(row.clone());
+        rows.push((row.clone(), file.clone()));
         Ok(())
     };
     for row in earlier.iter().chain(later.iter()) {
@@ -713,22 +757,14 @@ fn merge_host_services(
     Ok(rows)
 }
 
-/// Load the user config and the sidecar config for `repo`'s sidecar
-/// directory. The user config lives at
+/// The load every production path uses: the user config lives at
 /// `$XDG_CONFIG_HOME/mysbx/config.toml`, falling back to
-/// `~/.config/mysbx/config.toml` when `XDG_CONFIG_HOME` is unset.
-/// A file that does not exist is an *empty layer*; a file that exists but
-/// cannot be read or parsed is a hard error.
-pub fn load_layers(
-    home: &Path,
-    xdg_config_home: Option<&str>,
-    sidecar_dir: &Path,
-) -> Result<LoadedLayers, Error> {
-    load_layers_ext(home, xdg_config_home, sidecar_dir, None)
-}
-
-/// [`load_layers`] with the `--config <path>` override (cli.md D31):
-/// `config_override` names the file whose parsed layer REPLACES the
+/// `~/.config/mysbx/config.toml` when `XDG_CONFIG_HOME` is unset; a
+/// file that does not exist is an *empty layer*, a file that exists
+/// but cannot be read or parsed is a hard error. Plus the `--config
+/// <path>` override (cli.md D31) and the in-repo config layer.
+/// `config_override` names the file whose
+/// parsed layer REPLACES the
 /// sidecar layer — the sidecar directory itself (state, clones,
 /// `result.json`) is not redirected, only where the second
 /// configuration layer is read from. `None` is the derived
@@ -739,11 +775,24 @@ pub fn load_layers(
 /// containment check of `parent` still comes from `sidecar_dir`: the
 /// REPO is what must not decide the configuration, and the repo does
 /// not move with the config file.
+///
+/// `repo_config` names the in-repo `<repo>/.mysbx/config.toml` layer.
+/// `None` loads an EMPTY repo layer. `Some` is only allowed after the
+/// acceptance gate (the gate in `sandbox_pipeline`, lib.rs) has
+/// authorized reading this exact file: passing `Some` ungated would
+/// apply unaccepted config — the read-only reports are the deliberate
+/// exception (they report the layer without applying it; see
+/// `load_layers_read_only`). An absent file named by `Some` is the empty layer with the
+/// nominal path (the existing absent-file rule). v1: the in-repo config
+/// must be a SINGLE file — a `parent` (any chain file beyond the top)
+/// is a hard load error, because the acceptance record covers exactly
+/// the one file a chain must not slip through.
 pub fn load_layers_ext(
     home: &Path,
     xdg_config_home: Option<&str>,
     sidecar_dir: &Path,
     config_override: Option<&Path>,
+    repo_config: Option<&Path>,
 ) -> Result<LoadedLayers, Error> {
     let user_path = user_config_path(home, xdg_config_home);
     let sidecar_path = config_override
@@ -760,45 +809,137 @@ pub fn load_layers_ext(
         .and_then(|n| n.strip_suffix(".mysbx"))
         .map(|n| sidecar_dir.with_file_name(n));
     let user = load_layer_chain(&user_path, "user", home, repo_root.as_deref())?;
+    let repo = match repo_config {
+        Some(p) => load_repo_layer(p, home, repo_root.as_deref())?,
+        None => ChainLoaded {
+            config: Config::default(),
+            top: PathBuf::new(),
+            top_text: String::new(),
+            parents: Vec::new(),
+            files: Vec::new(),
+        },
+    };
     let sidecar = load_layer_chain(&sidecar_path, "sidecar", home, repo_root.as_deref())?;
     Ok(LoadedLayers {
         user: (user.config, user.top),
+        repo: (repo.config, repo.top),
         sidecar: (sidecar.config, sidecar.top),
         user_parents: user.parents,
+        repo_parents: repo.parents,
         sidecar_parents: sidecar.parents,
         user_files: user.files,
+        repo_files: repo.files,
         sidecar_files: sidecar.files,
     })
 }
 
-/// The two loaded layers with the exact paths they were loaded from, so
-/// callers pass truthful file paths to [`merge`] (whose violation messages
+/// The read-only consumers' load (check, doctor, the tui picker,
+/// ssh-pubkey): the same three layers a run computes, with the
+/// in-repo config ALWAYS participating. Read-only means no acceptance
+/// gate and no record write — a report must answer even before the
+/// config is accepted. A refused repo layer (v1: a `parent` chain)
+/// surfaces as the load error any broken file gives, the same
+/// refusal every run path prints — deliberately, so a report never
+/// claims a merge the run would refuse.
+pub(crate) fn load_layers_read_only(
+    home: &Path,
+    xdg_config_home: Option<&str>,
+    repo: &crate::repo::Repo,
+) -> Result<LoadedLayers, Error> {
+    load_layers_ext(
+        home,
+        xdg_config_home,
+        &repo.sidecar,
+        None,
+        Some(&crate::repoconfig::config_path(&repo.root)),
+    )
+}
+
+/// Load the in-repo `<repo>/.mysbx/config.toml` layer (`repo_config`
+/// of [`load_layers_ext`]) — the ONE door into the repo layer. After
+/// the generic chain load, a `parent` chain is refused HERE, and the
+/// refusal is DELIBERATE: the acceptance record covers exactly this
+/// one file, so a parent chain must not slip through (v1).
+pub(crate) fn load_repo_layer(
+    path: &Path,
+    home: &Path,
+    repo_root: Option<&Path>,
+) -> Result<ChainLoaded, Error> {
+    let loaded = load_layer_chain(path, "repo", home, repo_root)?;
+    // v1: the acceptance record covers exactly one file, so a
+    // chain in the in-repo config is refused HERE, after the
+    // generic chain load — naming the file that declared it.
+    if !loaded.parents.is_empty() {
+        return Err(Error::Load(format!(
+            "{} (repo config): names a parent — the in-repo config is a single accepted file, and the acceptance record covers exactly this one file, so a parent chain must not slip through",
+            loaded.top.display()
+        )));
+    }
+    Ok(loaded)
+}
+
+/// The loaded layers with the exact paths they were loaded from, so
+/// callers pass truthful file paths to [`merge_layers`] (whose violation messages
 /// name them) without re-implementing the `$XDG_CONFIG_HOME` fallback —
 /// plus each layer's parent-chain ancestors (docs/design/config.md D29),
 /// in load order (deepest ancestor first), for the consumers that must
 /// attribute a key to the file that wrote it.
 pub struct LoadedLayers {
     pub user: (Config, PathBuf),
+    /// The in-repo `<repo>/.mysbx/config.toml` layer; the empty layer
+    /// with an empty path when the caller passed no repo config.
+    pub repo: (Config, PathBuf),
     pub sidecar: (Config, PathBuf),
     pub user_parents: Vec<PathBuf>,
+    /// Always empty in v1: the repo layer refuses a parent chain.
+    pub repo_parents: Vec<PathBuf>,
     pub sidecar_parents: Vec<PathBuf>,
     /// Every file of each chain with its own parsed config, in load
     /// order (ancestors first, the top file LAST) — for the
     /// attribution consumers that must name the file that wrote a
     /// key. The top file is included; an absent layer has no files.
     pub user_files: Vec<(PathBuf, Config)>,
+    /// The repo layer's files: zero (no repo config, or an absent one)
+    /// or one (the accepted file). A chain never appears — v1 refuses it
+    /// at load time.
+    pub repo_files: Vec<(PathBuf, Config)>,
     pub sidecar_files: Vec<(PathBuf, Config)>,
 }
 
-// `Debug` is required by tests that `unwrap_err()` a `load_layers` result.
+// `Debug` is required by tests that `unwrap_err()` a `load_layers_ext` result.
 impl std::fmt::Debug for LoadedLayers {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("LoadedLayers")
             .field("user", &self.user.1)
             .field("user_parents", &self.user_parents)
+            .field("repo", &self.repo.1)
+            .field("repo_parents", &self.repo_parents)
             .field("sidecar", &self.sidecar.1)
             .field("sidecar_parents", &self.sidecar_parents)
             .finish()
+    }
+}
+
+impl LoadedLayers {
+    /// Fold an in-repo chain the caller loaded itself into the set — the
+    /// `status` path loads the repo layer on its own so its acceptance
+    /// verdict and the merge it prints come from the same bytes.
+    pub(crate) fn with_repo_chain(mut self, chain: ChainLoaded) -> LoadedLayers {
+        self.repo = (chain.config, chain.top);
+        self.repo_parents = chain.parents;
+        self.repo_files = chain.files;
+        self
+    }
+
+    /// The loaded layers as [`merge_layers`] consumes them, in
+    /// precedence order — the repo layer always present (empty when
+    /// the caller named no repo config).
+    pub fn layers(&self) -> LayerSet {
+        LayerSet::new(
+            (&self.user.1, self.user.0.clone()),
+            Some((&self.repo.1, self.repo.0.clone())),
+            (&self.sidecar.1, self.sidecar.0.clone()),
+        )
     }
 }
 
@@ -812,6 +953,11 @@ pub struct ChainLoaded {
     /// The chain's own file, the path the caller named (not canonicalized
     /// — `LoadedLayers` passes it on to `merge` verbatim).
     pub top: PathBuf,
+    /// The text of [`Self::top`] exactly as THIS load read it — empty
+    /// when the file was absent. Consumers that must derive facts from
+    /// the same bytes the load parsed (the acceptance verdict's digest)
+    /// reuse this instead of reading the file a second time.
+    pub top_text: String,
     /// The chain's ancestors in load order: the deepest ancestor first,
     /// the top's own parent last — the sequence the files were read in.
     /// Empty when the top file names no parent.
@@ -862,6 +1008,7 @@ pub fn load_layer_chain(
         return Ok(ChainLoaded {
             config: Config::default(),
             top: start.to_path_buf(),
+            top_text: String::new(),
             parents: Vec::new(),
             files: Vec::new(),
         });
@@ -878,6 +1025,7 @@ pub fn load_layer_chain(
     let mut seen: Vec<PathBuf> = Vec::new();
     let repo_canon = repo_root.and_then(|r| std::fs::canonicalize(r).ok());
     let mut current = start.to_path_buf();
+    let mut top_text = String::new();
     loop {
         let canon = std::fs::canonicalize(&current).map_err(|e| {
             Error::Load(format!(
@@ -897,7 +1045,10 @@ pub fn load_layer_chain(
             )));
         }
         seen.push(canon);
-        let mut cfg = load_optional(&current, layer)?;
+        let (mut cfg, text) = load_optional(&current, layer)?;
+        if current.as_path() == start {
+            top_text = text;
+        }
         // Per-file facts are preserved during the fold: a parent's
         // RELATIVE paths resolve against the parent's own directory,
         // not the top file's — so each file's mounts and git-dirs are
@@ -969,6 +1120,7 @@ pub fn load_layer_chain(
     Ok(ChainLoaded {
         config: folded,
         top,
+        top_text,
         parents,
         files,
     })
@@ -978,7 +1130,7 @@ pub fn load_layer_chain(
 /// set (a non-absolute value is treated as unset, per the XDG base-dir
 /// spec), otherwise `~/.config`.
 ///
-/// Public because [`load_layers`] is not the only reader: `mysbx init`
+/// Public because [`load_layers_ext`] is not the only reader: `mysbx init`
 /// copies the user layer's `multiplexer` into the sidecar template
 /// (config.md D17) and must resolve the very same path — a second,
 /// hand-written `$XDG_CONFIG_HOME` fallback would be a bug waiting to
@@ -995,11 +1147,14 @@ pub fn user_config_path(home: &Path, xdg_config_home: Option<&str>) -> PathBuf {
 /// Load one layer; an absent file yields the all-defaults config. Any
 /// other I/O error, and any schema or TOML error, is a hard error that
 /// names the file.
-fn load_optional(path: &Path, layer: &str) -> Result<Config, Error> {
+fn load_optional(path: &Path, layer: &str) -> Result<(Config, String), Error> {
     match std::fs::read_to_string(path) {
         Ok(text) => Config::parse(&text)
+            .map(|config| (config, text))
             .map_err(|e| Error::Load(format!("{} ({} config): {e}", path.display(), layer))),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Config::default()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            Ok((Config::default(), String::new()))
+        }
         Err(e) => Err(Error::Load(format!(
             "{} ({} config): cannot read: {e}",
             path.display(),
@@ -1011,7 +1166,7 @@ fn load_optional(path: &Path, layer: &str) -> Result<Config, Error> {
 /// Resolve one `[[mounts]]` path as written into an absolute host path
 /// (docs/design/config.md D8):
 ///
-/// - `~/…` → against `home` (the invoking user's home; both layers see
+/// - `~/…` → against `home` (the invoking user's home; every layer sees
 ///   the same one),
 /// - relative → against `config_dir`, the directory of the config file
 ///   that declared the path,
@@ -1131,44 +1286,271 @@ fn canonicalize_git_dirs(cfg: &Config, file: &Path, home: &Path) -> Result<Vec<P
         .collect()
 }
 
-/// Merge the two loaded layers (docs/design/config.md D6, D7).
+/// Which configuration layer a [`Layer`] plays (docs/design/config.md
+/// D6: user, then the in-repo config, then the sidecar).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LayerName {
+    /// `$XDG_CONFIG_HOME/mysbx/config.toml` (or `~/.config/mysbx/…`).
+    User,
+    /// The in-repo `<repo>/.mysbx/config.toml` layer.
+    Repo,
+    /// The sidecar `<repo>.mysbx/config.toml` — or the `--config`
+    /// override, which keeps its role and name (cli.md D31).
+    Sidecar,
+}
+
+impl LayerName {
+    /// The role's phrase as the EARLIER layer of a violation — what
+    /// the refusal messages splice in after "the".
+    fn earlier_phrase(self) -> &'static str {
+        match self {
+            LayerName::User => "user config",
+            LayerName::Repo => "repo config",
+            LayerName::Sidecar => "sidecar",
+        }
+    }
+
+    /// The role's phrase as the LATER (violating) layer, the subject
+    /// of the rule sentence. The user layer is never a violator: it
+    /// is the first layer, and nothing precedes it to override.
+    fn later_phrase(self) -> &'static str {
+        match self {
+            LayerName::User => "the user config",
+            LayerName::Repo => "the in-repo config",
+            LayerName::Sidecar => "the sidecar",
+        }
+    }
+}
+
+/// One configuration layer: the role it plays, the file it was
+/// loaded from (named in every violation message, D8), its config.
+#[derive(Debug, Clone)]
+pub struct Layer {
+    pub name: LayerName,
+    pub file: PathBuf,
+    pub config: Config,
+}
+
+impl Layer {
+    pub fn new(name: LayerName, file: impl AsRef<Path>, config: Config) -> Layer {
+        Layer {
+            name,
+            file: file.as_ref().to_path_buf(),
+            config,
+        }
+    }
+}
+
+/// The three layers [`merge_layers`] merges, in position: the user
+/// config, the in-repo config (optional — an absent repo layer
+/// contributes nothing), and the sidecar. A struct instead of a slice
+/// fixes the layer count: no length to miscount, no slot to leave
+/// empty by accident.
+#[derive(Debug, Clone)]
+pub struct LayerSet {
+    pub user: Layer,
+    /// The in-repo layer; `None` when the caller named no repo config.
+    pub repo: Option<Layer>,
+    pub sidecar: Layer,
+}
+
+impl LayerSet {
+    /// Build the set from (file, config) pairs, assigning each layer
+    /// its [`LayerName`] from its position — the names
+    /// [`merge_layers`] attributes messages by. A caller building the
+    /// struct directly must set `Layer.name` itself (only the
+    /// debug_asserts notice a wrong one).
+    pub fn new(
+        user: (impl AsRef<Path>, Config),
+        repo: Option<(impl AsRef<Path>, Config)>,
+        sidecar: (impl AsRef<Path>, Config),
+    ) -> LayerSet {
+        let (user_file, user_config) = user;
+        let (sidecar_file, sidecar_config) = sidecar;
+        LayerSet {
+            user: Layer::new(LayerName::User, user_file, user_config),
+            repo: repo.map(|(file, config)| Layer::new(LayerName::Repo, file, config)),
+            sidecar: Layer::new(LayerName::Sidecar, sidecar_file, sidecar_config),
+        }
+    }
+
+    /// The "user layer only" set: the user config, no repo layer,
+    /// and an empty sidecar (defaults) sharing the user's file path.
+    pub fn user_only(file: impl AsRef<Path>, config: Config) -> LayerSet {
+        LayerSet::new(
+            (file.as_ref(), config),
+            None::<(&Path, Config)>,
+            (file.as_ref(), Config::default()),
+        )
+    }
+}
+
+/// The layer pairs the narrowing rules (`network`/`nested-virt`)
+/// compare, in the order the refusals were written: (user, repo),
+/// (repo, sidecar), (user, sidecar). The order is BEHAVIOR: the
+/// first pair in this order that widens is the one that errors, and
+/// its message names that pair's two files — a fold over adjacent
+/// pairs alone would answer some inputs with a different message.
+const NARROWING_PAIRS: [(usize, usize); 3] = [(0, 1), (1, 2), (0, 2)];
+
+/// One `[table]` key-family of the override rule — `[env]` or
+/// `[nix]`: they share the rule, differing only in the message
+/// spelling and the noun the refusal names.
+#[derive(Clone, Copy)]
+enum KeyTable {
+    Env,
+    Nix,
+}
+
+impl KeyTable {
+    /// The table's message spelling and the noun the refusal names.
+    fn table_and_noun(self) -> (&'static str, &'static str) {
+        match self {
+            KeyTable::Env => ("env", "variables"),
+            KeyTable::Nix => ("nix", "settings"),
+        }
+    }
+
+    fn of(self, config: &Config) -> &BTreeMap<String, String> {
+        match self {
+            KeyTable::Env => &config.env,
+            KeyTable::Nix => &config.nix,
+        }
+    }
+
+    /// The [`Error::EnvOverride`] key spelling: the bare key for
+    /// `[env]`, the `nix.`-qualified key for `[nix]`.
+    fn error_key(self, key: &str) -> String {
+        match self {
+            KeyTable::Env => key.to_owned(),
+            KeyTable::Nix => format!("nix.{key}"),
+        }
+    }
+}
+
+/// The `[env]`/`[nix]` override rule (module docs: the sidecar-over-
+/// repo asymmetry), written once for every later layer: a USER-set
+/// key is unoverridable; a repo-set key is overridable by the
+/// sidecar. Returns the merged map, user keys first.
+fn merge_key_table(
+    user: &Layer,
+    later: &[&Layer],
+    table: KeyTable,
+) -> Result<BTreeMap<String, String>, Error> {
+    let user_table = table.of(&user.config);
+    let mut merged = user_table.clone();
+    for layer in later {
+        for (key, value) in table.of(&layer.config) {
+            if let Some(user_value) = user_table.get(key) {
+                let (name, noun) = table.table_and_noun();
+                // The sidecar's refusals carry the D7 citation; the
+                // repo layer's refusal does not — the wording the
+                // tests assert.
+                let note = match layer.name {
+                    LayerName::Sidecar => " (docs/design/config.md D7)",
+                    _ => "",
+                };
+                return Err(Error::EnvOverride {
+                    key: table.error_key(key),
+                    message: format!(
+                        "{}: [{name}] {key} = {value:?} overrides the user config {}, which sets it to {user_value:?} — {} may introduce new {noun} but must not override user-set ones{note}",
+                        layer.file.display(),
+                        user.file.display(),
+                        layer.name.later_phrase(),
+                    ),
+                });
+            }
+        }
+        merged.extend(
+            table
+                .of(&layer.config)
+                .iter()
+                .map(|(k, v)| (k.clone(), v.clone())),
+        );
+    }
+    Ok(merged)
+}
+
+/// The scalar-layer rule (backend, profile, multiplexer, display,
+/// memory, scratch_size, cpus, pids-limit, store, default-agent,
+/// must-use-session): the LATER layer wins where it decided —
+/// `sidecar.or(repo).or(user)`. No narrowing rule: these keys grant
+/// no host access (cli.md D7, config.md D17, D18, D23, D30, D32,
+/// D35), so a disagreement is resolved, never refused. `None` when
+/// no layer decided — the per-key default is applied at the field.
+fn layer_decision<'a, T>(
+    layers: [&'a Layer; 3],
+    get: impl Fn(&'a Config) -> Option<&'a T>,
+) -> Option<&'a T> {
+    layers.iter().rev().filter_map(|l| get(&l.config)).next()
+}
+
+/// The D15 concatenating-list fold (bd myconfig-97ue): user layer
+/// first, later layers' entries added, duplicates dropped keeping the
+/// FIRST occurrence; a later layer may only ADD (narrow), never
+/// remove.
+fn fold_list<T: Clone + PartialEq>(layers: [&Layer; 3], get: impl Fn(&Config) -> &[T]) -> Vec<T> {
+    layers
+        .iter()
+        .fold(Vec::new(), |acc, l| dedupe_first_wins(&acc, get(&l.config)))
+}
+
+/// Merge the layers (docs/design/config.md D6, D7).
 ///
-/// `user_file` and `sidecar_file` are the paths the configs were loaded
-/// from; they appear in every violation message so the user can see which
-/// file to fix.
+/// `set` is the layers in precedence order: user, repo (optional —
+/// an absent repo layer contributes nothing, so every key resolves
+/// exactly as the two-layer merge did), sidecar. Each layer carries
+/// the path it was loaded from; the paths appear in every violation
+/// message so the user can see which file to fix.
 ///
-/// Either file may be absent (then that layer contributes nothing) —
+/// Any file may be absent (then that layer contributes nothing) —
 /// absence was already turned into the empty default layer by
-/// `load_layers`. An absent user config is NOT a restriction on the
-/// sidecar: the sidecar declares its mounts by itself (D7).
+/// `load_layers_ext`. An absent user config is NOT a restriction on the
+/// sidecar: it declares its mounts by itself (D7).
 ///
 /// `home` is the invoking user's home, used to expand `~/…` paths in
-/// *both* layers; relative paths resolve against each layer's own config
+/// *all* layers; relative paths resolve against each layer's own config
 /// file directory (see the module docs).
-pub fn merge(
-    user: Config,
-    sidecar: Config,
-    user_file: &Path,
-    sidecar_file: &Path,
-    home: &Path,
-) -> Result<Merged, Error> {
-    // D8: resolve and canonicalize every path eagerly, before the merge,
-    // so error messages point at the layer that wrote the path, and so
-    // what is stored is the real target of a `~/`, `../` or symlinked
-    // spelling.
-    let user_canon = canonicalize_layer(&user, user_file, home)?;
-    let sidecar_canon = canonicalize_layer(&sidecar, sidecar_file, home)?;
-    let approved_git_dirs = canonicalize_git_dirs(&user, user_file, home)?
-        .into_iter()
-        .chain(canonicalize_git_dirs(&sidecar, sidecar_file, home)?)
-        .collect::<Vec<PathBuf>>();
+pub fn merge_layers(set: LayerSet, home: &Path) -> Result<Merged, Error> {
+    // The empty repo layer an absent repo config stands in for: the
+    // default config with the nominal empty path.
+    let empty_repo = Layer::new(LayerName::Repo, PathBuf::new(), Config::default());
+    let repo = set.repo.as_ref().unwrap_or(&empty_repo);
+    let three: [&Layer; 3] = [&set.user, repo, &set.sidecar];
+    // Pair ordering, git-dirs approval exclusion and the empty-layer
+    // slot are positional while the message phrasing comes from
+    // `Layer.name`: a mis-ordered caller must fail loudly in debug
+    // builds instead of silently mis-attributing messages.
+    debug_assert_eq!(set.user.name, LayerName::User);
+    debug_assert_eq!(repo.name, LayerName::Repo);
+    debug_assert_eq!(set.sidecar.name, LayerName::Sidecar);
 
-    // Review-3 item 4: the host home is not mounted — not whole, not
+    // D8: resolve and canonicalize every path eagerly, before the
+    // merge, so error messages point at the layer that wrote the
+    // path — one pass over the layers, in layer order.
+    let mut canon_mounts = Vec::with_capacity(three.len());
+    for layer in three {
+        canon_mounts.push(canonicalize_layer(&layer.config, &layer.file, home)?);
+    }
+
+    // git-dirs (review-2 item 1): the USER and SIDECAR layers join
+    // the approval set, in layer order. The repo layer's entries get
+    // the same D8 validation (a dangling entry is a hard error
+    // naming the file) but are validated LAST and do NOT join the
+    // approval set: repo-writable content must not be able to grant
+    // its own `.git` binds (see `Merged::git_dirs`).
+    let mut approved_git_dirs = Vec::new();
+    for layer in [three[0], three[2]] {
+        approved_git_dirs.extend(canonicalize_git_dirs(&layer.config, &layer.file, home)?);
+    }
+    canonicalize_git_dirs(&three[1].config, &three[1].file, home)?;
+
+    // review-3 item 4: the host home is not mounted — not whole, not
     // through an ancestor. `HOME` inside the sandbox is a fresh tmpfs
     // and the report literally says the host home is not mounted
     // (config.md D14); a `path = "~/"` (or a source containing the
-    // home, like `/home`) would make that claim false in either
-    // layer — this runs on BOTH layers, because a user-config entry
+    // home, like `/home`) would make that claim false in any
+    // layer — this runs on ALL layers, because a user-config entry
     // is just as capable of breaking the report's truth as a sidecar
     // one. The comparison must be canonicalized on BOTH sides: the
     // caller passes the raw `$HOME` value, which may be a symlink
@@ -1179,140 +1561,84 @@ pub fn merge(
     // against the raw value: the sources are canonical either way, so
     // only the exotic symlinked-home case narrows, never widens.
     let home_canon = std::fs::canonicalize(home).unwrap_or_else(|_| home.to_path_buf());
-    for (canon, _m) in user_canon.iter().chain(sidecar_canon.iter()) {
+    for (canon, _m) in canon_mounts.iter().flatten() {
         check_home_exposure(canon, &home_canon)?;
     }
 
     // network (docs/design/config.md D20; the `public` value, bd
     // myconfig-fvi, sits in the order's middle): ONE key with four
-    // values ordered `none < proxy-only < public < shared`. The merge takes the
-    // STRICTER explicit value — a layer may tighten, never widen. A
-    // sidecar wider than the user layer is the `NetworkUpgrade` hard
-    // error (the same shape the old bool's re-enable was). A layer
-    // that does not mention `network` decided nothing (`None`), so the
-    // shared default is applied AFTER the layers, never inside one.
-    if let (Some(user_net), Some(sidecar_net)) = (user.network, sidecar.network) {
-        if sidecar_net > user_net {
-            return Err(Error::NetworkUpgrade {
-                message: format!(
-                    "{}: network = \"{}\" widens the network the user config {} set to \"{}\" — the sidecar may tighten the network, never widen it (docs/design/config.md D20)",
-                    sidecar_file.display(),
-                    sidecar_net,
-                    user_file.display(),
-                    user_net,
-                ),
-            });
+    // values ordered `none < proxy-only < public < shared`. ONE rule
+    // over the layer pairs ([`NARROWING_PAIRS`]): a later layer may
+    // tighten, never widen an EARLIER layer's decision — a widening
+    // is the `NetworkUpgrade` hard error, the message naming the
+    // actual file pair. A layer that does not mention `network`
+    // decided nothing (`None`), so the shared default is applied
+    // AFTER the layers, never inside one.
+    for (i, j) in NARROWING_PAIRS {
+        let (earlier, later) = (three[i], three[j]);
+        if let (Some(earlier_net), Some(later_net)) = (earlier.config.network, later.config.network)
+        {
+            if later_net > earlier_net {
+                return Err(Error::NetworkUpgrade {
+                    message: format!(
+                        "{}: network = \"{}\" widens the network the {} {} set to \"{}\" — {} may tighten the network, never widen it (docs/design/config.md D20)",
+                        later.file.display(),
+                        later_net,
+                        earlier.name.earlier_phrase(),
+                        earlier.file.display(),
+                        earlier_net,
+                        later.name.later_phrase(),
+                    ),
+                });
+            }
         }
     }
-    let network = match (user.network, sidecar.network) {
-        (None, None) => Network::Shared,
-        (Some(a), None) => a,
-        (None, Some(b)) => b,
-        // The stricter (lower-ordered) value wins; equal values agree.
-        (Some(a), Some(b)) => a.min(b),
-    };
-
-    // nested-virt (docs/design/config.md D27): the SAME layer rule as
-    // `network` — a user-config `false` is a host-wide deny the
-    // sidecar cannot lift (re-enabling is the NestedVirtUpgrade hard
-    // error), an omitted layer decided nothing, and otherwise either
-    // layer may enable it. The off-by-default of D27 applies AFTER the
-    // layers, never inside one — exactly like `network`'s shared.
-    if user.nested_virt == Some(false) && sidecar.nested_virt == Some(true) {
-        return Err(Error::NestedVirtUpgrade {
-            message: format!(
-                "{}: nested-virt = true re-enables the nested virtualization the user \
-                 config {} denied with `nested-virt = false` — the sidecar may deny it, \
-                 never re-enable it (docs/design/config.md D27)",
-                sidecar_file.display(),
-                user_file.display(),
-            ),
-        });
-    }
-    let nested_virt = match (user.nested_virt, sidecar.nested_virt) {
-        (Some(true), _) | (_, Some(true)) => true,
-        _ => false,
-    };
-
-    // env: sidecar-only keys pass through, user-set keys must not be
-    // overridden — the asymmetry is deliberate (see module docs).
-    let mut env = BTreeMap::new();
-    for (key, value) in &user.env {
-        env.insert(key.clone(), value.clone());
-    }
-
-    // nix: the same asymmetry as env (D7) — the sidecar may
-    // introduce settings, it must not override user-set ones.
-    let mut nix = BTreeMap::new();
-    for (key, value) in &user.nix {
-        nix.insert(key.clone(), value.clone());
-    }
-    for (key, value) in &sidecar.nix {
-        if let Some(user_value) = user.nix.get(key) {
-            return Err(Error::EnvOverride {
-                key: format!("nix.{key}"),
-                message: format!(
-                    "{}: [nix] {} = {:?} overrides the user config {}, which sets it to {:?} — the sidecar may introduce new settings but must not override user-set ones (docs/design/config.md D7)",
-                    sidecar_file.display(),
-                    key,
-                    value,
-                    user_file.display(),
-                    user_value,
-                ),
-            });
-        }
-        nix.insert(key.clone(), value.clone());
-    }
-    for (key, value) in &sidecar.env {
-        if let Some(user_value) = user.env.get(key) {
-            return Err(Error::EnvOverride {
-                key: key.clone(),
-                message: format!(
-                    "{}: [env] {} = {:?} overrides the user config {}, which sets it to {:?} — the sidecar may introduce new variables but must not override user-set ones (docs/design/config.md D7)",
-                    sidecar_file.display(),
-                    key,
-                    value,
-                    user_file.display(),
-                    user_value,
-                ),
-            });
-        }
-        env.insert(key.clone(), value.clone());
-    }
-
-    // nix: the same asymmetry as env (D7) — the sidecar may
-    // introduce settings, it must not override user-set ones.
-    let mut nix = BTreeMap::new();
-    for (key, value) in &user.nix {
-        nix.insert(key.clone(), value.clone());
-    }
-    for (key, value) in &sidecar.nix {
-        if let Some(user_value) = user.nix.get(key) {
-            return Err(Error::EnvOverride {
-                key: format!("nix.{key}"),
-                message: format!(
-                    "{}: [nix] {} = {:?} overrides the user config {}, which sets it to {:?} — the sidecar may introduce new settings but must not override user-set ones (docs/design/config.md D7)",
-                    sidecar_file.display(),
-                    key,
-                    value,
-                    user_file.display(),
-                    user_value,
-                ),
-            });
-        }
-        nix.insert(key.clone(), value.clone());
-    }
-
-    // mounts: both layers declare directly (D7 — the sidecar is
-    // trusted), so they simply concatenate. Mount order is argv order;
-    // user mounts keep their order and the sidecar mounts follow in the
-    // sidecar's order — no sorting, no deduplication, so when both
-    // layers name the same path the later (sidecar) bind wins inside
-    // the sandbox. All stored paths are the canonicalized ones (D8):
-    // what gets mounted is what the path resolves to.
-    let mounts: Vec<Mount> = user_canon
+    let network = three
         .iter()
-        .chain(sidecar_canon.iter())
+        .filter_map(|l| l.config.network)
+        .min()
+        .unwrap_or(Network::Shared);
+
+    // nested-virt (docs/design/config.md D27): the SAME layer rule
+    // as `network` over the SAME pairs — an earlier layer's `false`
+    // is a deny no later layer may lift (re-enabling is the
+    // NestedVirtUpgrade hard error), an omitted layer decided
+    // nothing, and otherwise any layer may enable it. The
+    // off-by-default of D27 applies AFTER the layers, never inside
+    // one — exactly like `network`'s shared.
+    for (i, j) in NARROWING_PAIRS {
+        let (earlier, later) = (three[i], three[j]);
+        if earlier.config.nested_virt == Some(false) && later.config.nested_virt == Some(true) {
+            return Err(Error::NestedVirtUpgrade {
+                message: format!(
+                    "{}: nested-virt = true re-enables the nested virtualization the {} {} denied with `nested-virt = false` — {} may deny it, never re-enable it (docs/design/config.md D27)",
+                    later.file.display(),
+                    earlier.name.earlier_phrase(),
+                    earlier.file.display(),
+                    later.name.later_phrase(),
+                ),
+            });
+        }
+    }
+    let nested_virt = three.iter().any(|l| l.config.nested_virt == Some(true));
+
+    // env + nix: the override rule, once per key-family
+    // ([`merge_key_table`]) — user layer first, the repo and sidecar
+    // layers checked against the USER map and extending it in order.
+    let env = merge_key_table(three[0], &three[1..], KeyTable::Env)?;
+    let nix = merge_key_table(three[0], &three[1..], KeyTable::Nix)?;
+
+    // mounts: every layer declares directly (D7 — the sidecar is
+    // trusted), so they simply concatenate. Mount order is argv
+    // order; user mounts keep their order, the repo mounts follow,
+    // then the sidecar mounts in their order — no sorting, no
+    // deduplication, so when layers name the same path the later
+    // bind wins inside the sandbox. All stored paths are the
+    // canonicalized ones (D8): what gets mounted is what the path
+    // resolves to.
+    let mounts: Vec<Mount> = canon_mounts
+        .iter()
+        .flatten()
         .map(|(canon, m)| Mount {
             path: canon.to_string_lossy().into_owned(),
             dest: m.dest.clone(),
@@ -1322,64 +1648,71 @@ pub fn merge(
         })
         .collect();
 
-    // state-dirs (D15): both layers declare, the lists concatenate —
-    // but unlike mounts a repeated entry is NOT two binds: the two
-    // binds would target the same sidecar directory twice, and a
-    // later one could only win with a different (host) source that
-    // the schema makes impossible. Duplicates are therefore dropped,
-    // keeping the FIRST occurrence so the declaration order stays
-    // visible; the entries carry no host paths, so nothing needs
-    // canonicalization (the parser rejected every ambiguous spelling).
-    let state_dirs = dedupe_first_wins(&user.state_dirs, &sidecar.state_dirs);
+    // The concatenating list families — the D15 fold ([`fold_list`],
+    // bd myconfig-97ue): user layer first, duplicates dropped
+    // keeping the FIRST occurrence; a later layer may only ADD
+    // (narrow), never remove.
+    //
+    // - state-dirs (D15): unlike mounts a repeated entry is NOT two
+    //   binds — the two would target the same sidecar directory
+    //   twice. The entries carry no host paths (the parser rejected
+    //   every ambiguous spelling), so nothing canonicalizes here.
+    // - forward-env: environment variable NAMES, additive onto the
+    //   built-in default (`FORWARDED_ENV_VARS`, lib.rs) at launch,
+    //   never a replacement.
+    // - allow-domains / connect-ports / listen-ports (bd
+    //   myconfig-mo3.1): backend-agnostic — enforcement (or the
+    //   refusal of a backend that cannot enforce the policy) happens
+    //   in the pipeline, not in the merge.
+    // - masked / protected (config.md D37): the hygiene sets; mask
+    //   wins over protect, and repo-side configuration cannot lift a
+    //   host-wide mask.
+    let state_dirs = fold_list(three, |c| &c.state_dirs);
+    let forward_env = fold_list(three, |c| &c.forward_env);
+    let allow_domains = fold_list(three, |c| &c.allow_domains);
+    let connect_ports = fold_list(three, |c| &c.connect_ports);
+    let listen_ports = fold_list(three, |c| &c.listen_ports);
+    let masked = fold_list(three, |c| &c.masked);
+    let protected = fold_list(three, |c| &c.protected);
 
-    // forward-env: both layers declare, the lists concatenate like
-    // state-dirs — user layer first, duplicates dropped keeping the
-    // first occurrence. The entries are environment variable NAMES,
-    // not paths and not values: nothing resolves against the host
-    // here, and the values are read from the host environment only
-    // at launch time (`collect_host_env`, lib.rs). The merged list
-    // CONCATENATES onto the built-in default (`FORWARDED_ENV_VARS`,
-    // lib.rs) — additive like `state-dirs`, never a replacement.
-    let forward_env = dedupe_first_wins(&user.forward_env, &sidecar.forward_env);
-
-    // allow-domains / connect-ports / listen-ports (bd
-    // myconfig-mo3.1): both layers declare, the lists concatenate
-    // user layer first and deduplicate keeping the FIRST occurrence —
-    // the same seen-filter as `state-dirs`/`forward-env`. Domains
-    // dedupe by exact string, ports numerically. Backend-agnostic:
-    // enforcement (or the refusal of a backend that cannot enforce
-    // the policy) happens in the pipeline, not in the merge.
-    let allow_domains = dedupe_first_wins(&user.allow_domains, &sidecar.allow_domains);
-    let connect_ports = dedupe_first_wins(&user.connect_ports, &sidecar.connect_ports);
-    let listen_ports = dedupe_first_wins(&user.listen_ports, &sidecar.listen_ports);
-
-    // host-services (docs/design/config.md D34, bd myconfig-db56): the
-    // D15 rule — user layer first, sidecar adds, dedupe by NAME
-    // keeping the first occurrence. A name in BOTH layers with
+    // host-services (docs/design/config.md D34, bd myconfig-db56):
+    // the D15 rule — user layer first, later layers add, dedupe by
+    // NAME keeping the first occurrence. A name in TWO layers with
     // different ports is a REFUSAL, not a first-win: the disagreement
-    // is between two trusted layers over one selector, and either
-    // resolution would silently drop a row the operator wrote.
-    let host_services = merge_host_services(&user.host_services, &sidecar.host_services)?;
+    // is over one selector, and either resolution would silently drop
+    // a row the operator wrote. The layers feed the same
+    // conflict-checking accumulation in order (rows attributed to the
+    // file that wrote them, so the refusal names both files), so every
+    // accumulated row is conflict-checked exactly as before.
+    let host_services: Vec<HostServiceRow> = three
+        .iter()
+        .try_fold(Vec::new(), |acc, l| {
+            let later_rows: Vec<(HostServiceRow, PathBuf)> = l
+                .config
+                .host_services
+                .iter()
+                .map(|r| (r.clone(), l.file.clone()))
+                .collect();
+            merge_host_services(&acc, &later_rows)
+        })?
+        .into_iter()
+        .map(|(row, _file)| row)
+        .collect();
 
     Ok(Merged {
-        backend: sidecar.backend.or(user.backend),
+        // backend (cli.md D7: never auto-detected) and every other
+        // scalar: the later layer wins where it decided
+        // ([`layer_decision`]); `Merged`'s field docs carry each key's
+        // rationale.
+        backend: layer_decision(three, |c| c.backend.as_ref()).cloned(),
         network,
         nested_virt,
-        // multiplexer (D17): the later layer wins where it decided,
-        // exactly like `backend` — the key selects the interactive
-        // payload from mysbx's own closure and exposes nothing of the
-        // host, so it needs neither the network's narrow-only rule nor
-        // the `[env]` override refusal. The plain shell when neither
-        // layer said anything.
-        multiplexer: sidecar
-            .multiplexer
-            .or(user.multiplexer)
+        multiplexer: layer_decision(three, |c| c.multiplexer.as_ref())
+            .copied()
             .unwrap_or(Multiplexer::None),
-        // display (D18): the later layer wins where it decided, like
-        // `backend` and `multiplexer` — the channel is waypipe-
-        // controlled on both ends, so the key needs no narrowing rule.
-        // Headless (`off`) when neither layer said anything.
-        display: sidecar.display.or(user.display).unwrap_or(Display::Off),
+        display: layer_decision(three, |c| c.display.as_ref())
+            .copied()
+            .unwrap_or(Display::Off),
         mounts,
         env,
         nix,
@@ -1390,67 +1723,39 @@ pub fn merge(
         connect_ports,
         listen_ports,
         host_services,
-        // Resource limits (D23): the later layer wins, like
-        // `multiplexer`.
-        memory: sidecar.memory.or(user.memory),
-        scratch_size: sidecar.scratch_size.or(user.scratch_size),
-        cpus: sidecar.cpus.or(user.cpus),
-        pids_limit: sidecar.pids_limit.or(user.pids_limit),
-        // store (docs/design/guest-store.md): the later layer wins,
-        // like `multiplexer` — the key selects a store mysbx itself
-        // builds (or the shared host store) and adds no host access,
-        // so it needs no narrowing rule. `None` when neither layer
-        // decided: the built-in default is resolved per run
-        // (`Merged::resolved_store`), backend- and pin-shaped.
-        store: sidecar.store.or(user.store),
-        // profile (config.md D30): the later layer wins where it
-        // decided, like `backend` — the key names a launcher, not
-        // an access grant, so a disagreement is resolved (sidecar
-        // wins), never refused.
-        profile: sidecar.profile.or(user.profile),
-        // default-agent (config.md D32): the later layer wins where it
-        // decided, like `multiplexer` — the key names an agent of the
-        // pinned registry (`MYSBX_AGENT_NAMES`/`MYSBX_AGENTS_FILE`),
-        // never a command, so the sidecar wins when both layers
-        // decide and `None` (no agent) when neither does. The CLI
-        // resolves the kind against the pin at run time.
-        default_agent: sidecar.default_agent.or(user.default_agent),
-        // must-use-session (config.md D35): the later layer wins
-        // where it decided, like `backend` — the key demands clone
-        // mode (an accident barrier, never a host-access grant),
-        // so the sidecar wins when both layers decide and `false`
-        // when neither does.
-        must_use_session: sidecar
-            .must_use_session
-            .or(user.must_use_session)
+        memory: layer_decision(three, |c| c.memory.as_ref()).cloned(),
+        scratch_size: layer_decision(three, |c| c.scratch_size.as_ref()).cloned(),
+        cpus: layer_decision(three, |c| c.cpus.as_ref()).cloned(),
+        pids_limit: layer_decision(three, |c| c.pids_limit.as_ref()).copied(),
+        store: layer_decision(three, |c| c.store.as_ref()).copied(),
+        profile: layer_decision(three, |c| c.profile.as_ref()).cloned(),
+        default_agent: layer_decision(three, |c| c.default_agent.as_ref()).cloned(),
+        must_use_session: layer_decision(three, |c| c.must_use_session.as_ref())
+            .copied()
             .unwrap_or(false),
-        // masked/protected (config.md D37): the D15 concatenation
-        // rule — user layer first, sidecar entries added, dedup
-        // keeping the first occurrence. A sidecar may only ADD
-        // (narrow): the entries form a set the later layer can
-        // never shrink, so repo-side configuration cannot lift a
-        // host-wide mask.
-        masked: dedupe_first_wins(&user.masked, &sidecar.masked),
-        protected: dedupe_first_wins(&user.protected, &sidecar.protected),
+        masked,
+        protected,
         // The provenance of the merged hygiene sets (PR-119 round-2
-        // D): the user layer's marker, invalidated the moment the
-        // sidecar declared a hygiene entry of its own — the seed
+        // D): the user layer's marker, invalidated the moment a
+        // later layer declared a hygiene entry of its own — the seed
         // cannot absorb a repo's explicit narrowing.
-        hygiene_default: user.hygiene_default
-            && sidecar.masked.is_empty()
-            && sidecar.protected.is_empty(),
+        hygiene_default: three[0].config.hygiene_default
+            && three[1..]
+                .iter()
+                .all(|l| l.config.masked.is_empty() && l.config.protected.is_empty()),
     })
 }
 
 /// Concatenate two layers' list entries with the D15 rule (bd
 /// myconfig-97ue): earlier layer first, later layer's entries
-/// added, dedup keeping the FIRST occurrence — the one idiom the
-/// fold (`state-dirs`, `forward-env`, `allow-domains`, the hygiene
-/// sets) and the two-layer merge (`allow-domains`, `masked`,
-/// `protected`) share, so a sidecar may only ADD (narrow), never
-/// remove. The hygiene entries are workspace-relative paths the
-/// parser validated, so nothing canonicalizes against the host
-/// here (the same no-op as `state-dirs`).
+/// added, dedup keeping the FIRST occurrence, so a later layer may
+/// only ADD (narrow), never remove. One fold serves every
+/// concatenating family (`state-dirs`, `forward-env`,
+/// `allow-domains`, `connect-ports`, `listen-ports`, `masked`,
+/// `protected`), in [`merge_layers`] via [`fold_list`] and in the
+/// two-layer [`fold_two`]. The hygiene entries are workspace-relative
+/// paths the parser validated, so nothing canonicalizes against the
+/// host here (the same no-op as `state-dirs`).
 fn dedupe_first_wins<T: PartialEq + Clone>(earlier: &[T], later: &[T]) -> Vec<T> {
     let mut seen: Vec<T> = Vec::new();
     earlier
@@ -1549,6 +1854,13 @@ mod tests {
         PathBuf::from("/tmp/fake-repo.mysbx/config.toml")
     }
 
+    /// The in-repo config layer's file name: distinct from
+    /// the sidecar's so the error-message assertions can tell the two
+    /// apart.
+    fn repo_file() -> PathBuf {
+        PathBuf::from("/tmp/fake-in-repo/.mysbx/config.toml")
+    }
+
     /// The home for tests whose paths are all absolute: `~/` expansion
     /// must not be reachable there, so a path that does not exist makes
     /// an accidental expansion fail loudly.
@@ -1574,6 +1886,26 @@ mod tests {
         )
     }
 
+    /// The tests' historical argument shape, delegating to
+    /// [`merge_layers`]; an absent repo layer is the empty default.
+    fn merge(
+        user: Config,
+        repo: Option<(Config, &Path)>,
+        sidecar: Config,
+        user_file: &Path,
+        sidecar_file: &Path,
+        home: &Path,
+    ) -> Result<Merged, Error> {
+        merge_layers(
+            LayerSet {
+                user: Layer::new(LayerName::User, user_file, user),
+                repo: repo.map(|(config, file)| Layer::new(LayerName::Repo, file, config)),
+                sidecar: Layer::new(LayerName::Sidecar, sidecar_file, sidecar),
+            },
+            home,
+        )
+    }
+
     #[test]
     fn user_layer_path_failure_names_the_user_config() {
         // Eager canonicalization (D8) runs for the user layer itself: a
@@ -1583,6 +1915,7 @@ mod tests {
         let ghost = base.join("does-not-exist");
         let e = merge(
             cfg(&mount_toml(&ghost, "ro")),
+            None,
             Config::default(),
             &user_file(),
             &sidecar_file(),
@@ -1610,7 +1943,7 @@ mod tests {
         let ghost = base.join("missing");
         let u = cfg(&mount_toml(&good, "rw"));
         let s = cfg(&mount_toml(&ghost, "ro"));
-        let e = merge(u, s, &user_file(), &sidecar_file(), &no_home()).unwrap_err();
+        let e = merge(u, None, s, &user_file(), &sidecar_file(), &no_home()).unwrap_err();
         match e {
             Error::Canonicalize {
                 ref file, ref path, ..
@@ -1632,7 +1965,7 @@ mod tests {
         let granted = dir(&base, &["some", "path"]);
         let u = cfg(&mount_toml(&granted, "rw"));
         let s = cfg(&mount_toml(&granted, "rw"));
-        let merged = merge(u, s, &user_file(), &sidecar_file(), &no_home()).unwrap();
+        let merged = merge(u, None, s, &user_file(), &sidecar_file(), &no_home()).unwrap();
         assert_eq!(merged.mounts.len(), 2);
         assert!(merged
             .mounts
@@ -1652,7 +1985,15 @@ mod tests {
 
         let u = cfg(&mount_toml(&user_mount, "rw"));
         let stoml = mount_toml(&sibling, "ro") + &mount_toml(&elsewhere, "rw");
-        let merged = merge(u, cfg(&stoml), &user_file(), &sidecar_file(), &no_home()).unwrap();
+        let merged = merge(
+            u,
+            None,
+            cfg(&stoml),
+            &user_file(),
+            &sidecar_file(),
+            &no_home(),
+        )
+        .unwrap();
         assert_eq!(merged.mounts.len(), 3);
         assert_eq!(merged.mounts[1].path, sibling.to_string_lossy());
         assert_eq!(merged.mounts[1].mode, Mode::Ro);
@@ -1667,7 +2008,7 @@ mod tests {
         let deep = dir(&outer, &["data", "sub"]);
         let u = cfg(&mount_toml(&outer, "rw"));
         let s = cfg(&mount_toml(&deep, "ro"));
-        let merged = merge(u, s, &user_file(), &sidecar_file(), &no_home()).unwrap();
+        let merged = merge(u, None, s, &user_file(), &sidecar_file(), &no_home()).unwrap();
         assert_eq!(merged.mounts.len(), 2);
         assert_eq!(merged.mounts[1].path, deep.to_string_lossy());
         assert_eq!(merged.mounts[1].mode, Mode::Ro);
@@ -1684,7 +2025,7 @@ mod tests {
 
         let u = cfg(&mount_toml(&readonly, "ro"));
         let s = cfg(&mount_toml(&below, "rw"));
-        let merged = merge(u, s, &user_file(), &sidecar_file(), &no_home()).unwrap();
+        let merged = merge(u, None, s, &user_file(), &sidecar_file(), &no_home()).unwrap();
         assert_eq!(merged.mounts.len(), 2);
         assert_eq!(merged.mounts[0].mode, Mode::Ro);
         assert_eq!(merged.mounts[1].mode, Mode::Rw);
@@ -1699,7 +2040,7 @@ mod tests {
 
         let u = cfg(&mount_toml(&outer, "rw"));
         let s = cfg(&mount_toml(&below, "ro"));
-        let merged = merge(u, s, &user_file(), &sidecar_file(), &no_home()).unwrap();
+        let merged = merge(u, None, s, &user_file(), &sidecar_file(), &no_home()).unwrap();
         assert_eq!(merged.mounts.len(), 2);
         assert_eq!(merged.mounts[0].mode, Mode::Rw);
         assert_eq!(merged.mounts[1].mode, Mode::Ro);
@@ -1714,7 +2055,7 @@ mod tests {
         u.env.insert("USER_ONLY".to_owned(), "u".to_owned());
         let s = cfg("[env]\nSIDECAR_NEW = \"invented\"\n");
 
-        let merged = merge(u, s, &user_file(), &sidecar_file(), &no_home()).unwrap();
+        let merged = merge(u, None, s, &user_file(), &sidecar_file(), &no_home()).unwrap();
         assert_eq!(merged.env.len(), 2);
         assert_eq!(merged.env.get("SIDECAR_NEW").unwrap(), "invented");
         assert_eq!(merged.env.get("USER_ONLY").unwrap(), "u");
@@ -1730,7 +2071,7 @@ mod tests {
             "nix-command flakes".to_owned(),
         );
         let s = cfg("[nix]\nsandbox = \"false\"\n");
-        let m = merge(u, s, &user_file(), &sidecar_file(), &no_home()).unwrap();
+        let m = merge(u, None, s, &user_file(), &sidecar_file(), &no_home()).unwrap();
         assert_eq!(m.nix.len(), 2);
         assert_eq!(m.nix["sandbox"], "false");
 
@@ -1738,7 +2079,7 @@ mod tests {
         let mut u = Config::default();
         u.nix.insert("sandbox".to_owned(), "true".to_owned());
         let s = cfg("[nix]\nsandbox = \"false\"\n");
-        let e = merge(u, s, &user_file(), &sidecar_file(), &no_home()).unwrap_err();
+        let e = merge(u, None, s, &user_file(), &sidecar_file(), &no_home()).unwrap_err();
         match e {
             Error::EnvOverride { ref key, .. } => assert_eq!(key, "nix.sandbox"),
             other => panic!("wrong error: {other}"),
@@ -1755,6 +2096,7 @@ mod tests {
         u.nix.insert("build-users-group".to_owned(), String::new());
         let m = merge(
             u,
+            None,
             Config::default(),
             &user_file(),
             &sidecar_file(),
@@ -1768,6 +2110,7 @@ mod tests {
         // no [nix] entries at all: no NIX_CONFIG, nix runs on defaults
         let m = merge(
             Config::default(),
+            None,
             Config::default(),
             &user_file(),
             &sidecar_file(),
@@ -1783,7 +2126,7 @@ mod tests {
         u.env.insert("EDITOR".to_owned(), "system-nvim".to_owned());
         let s = cfg("[env]\nEDITOR = \"repo-nvim\"\n");
 
-        let e = merge(u, s, &user_file(), &sidecar_file(), &no_home()).unwrap_err();
+        let e = merge(u, None, s, &user_file(), &sidecar_file(), &no_home()).unwrap_err();
         match e {
             Error::EnvOverride { ref key, .. } => assert_eq!(key, "EDITOR"),
             other => panic!("wrong error: {other}"),
@@ -1802,7 +2145,7 @@ mod tests {
         let mut s = Config::default();
         s.network = Some(Network::Shared); // the sidecar widens: hard error
 
-        let e = merge(u, s, &user_file(), &sidecar_file(), &no_home()).unwrap_err();
+        let e = merge(u, None, s, &user_file(), &sidecar_file(), &no_home()).unwrap_err();
         assert!(matches!(e, Error::NetworkUpgrade { .. }), "{e}");
         let msg = e.to_string();
         assert!(msg.contains("network"), "{msg}");
@@ -1818,7 +2161,7 @@ mod tests {
         u.nested_virt = Some(false);
         let mut s = Config::default();
         s.nested_virt = Some(true);
-        let e = merge(u, s, &user_file(), &sidecar_file(), &no_home()).unwrap_err();
+        let e = merge(u, None, s, &user_file(), &sidecar_file(), &no_home()).unwrap_err();
         assert!(matches!(e, Error::NestedVirtUpgrade { .. }), "{e}");
         let msg = e.to_string();
         assert!(msg.contains("nested-virt"), "{msg}");
@@ -1828,9 +2171,10 @@ mod tests {
     #[test]
     fn nested_virt_merge_table_and_default_off() {
         // The explicit table: any true enables, only explicit falses
-        // keep it off, and both layers silent default to false (D27).
+        // keep it off, and all layers silent default to false (D27).
         let merged = merge(
             Config::default(),
+            None,
             Config::default(),
             &user_file(),
             &sidecar_file(),
@@ -1843,6 +2187,7 @@ mod tests {
         u.nested_virt = Some(true);
         let merged = merge(
             u,
+            None,
             Config::default(),
             &user_file(),
             &sidecar_file(),
@@ -1855,6 +2200,7 @@ mod tests {
         s.nested_virt = Some(true);
         let merged = merge(
             Config::default(),
+            None,
             s,
             &user_file(),
             &sidecar_file(),
@@ -1867,6 +2213,7 @@ mod tests {
         u.nested_virt = Some(false);
         let merged = merge(
             u,
+            None,
             Config::default(),
             &user_file(),
             &sidecar_file(),
@@ -1881,6 +2228,7 @@ mod tests {
         u.nested_virt = Some(false);
         let merged = merge(
             u,
+            None,
             Config::default(),
             &user_file(),
             &sidecar_file(),
@@ -1892,11 +2240,12 @@ mod tests {
 
     #[test]
     fn must_use_session_merges_later_layer_wins_and_default_off() {
-        // D35: like `backend` — either layer may set it, the later
-        // (sidecar) layer wins where it decided, and both layers
-        // silent default to false.
+        // D35: like `backend` — any layer may set it, the later layer
+        // wins where it decided (`sidecar.or(repo).or(user)`), and all
+        // layers silent default to false.
         let merged = merge(
             Config::default(),
+            None,
             Config::default(),
             &user_file(),
             &sidecar_file(),
@@ -1909,6 +2258,7 @@ mod tests {
         u.must_use_session = Some(true);
         let merged = merge(
             u,
+            None,
             Config::default(),
             &user_file(),
             &sidecar_file(),
@@ -1921,6 +2271,7 @@ mod tests {
         s.must_use_session = Some(true);
         let merged = merge(
             Config::default(),
+            None,
             s,
             &user_file(),
             &sidecar_file(),
@@ -1929,16 +2280,18 @@ mod tests {
         .unwrap();
         assert!(merged.must_use_session, "a sidecar true demands");
 
-        // The sidecar wins when both layers decide — a repo may
-        // demand clone mode even when the host-wide layer does not,
-        // and a repo sidecar may lift a host-wide demand it does
-        // not share (both layers are trusted, D7; the key is an
-        // accident barrier, not a host-access grant).
+        // The later layer wins when several decide
+        // (`sidecar.or(repo).or(user)`) — the sidecar's false lifts a
+        // user-config true here, and a repo may demand clone mode even
+        // when the host-wide layer does not (the trusted layers are
+        // trusted, D7; the in-repo layer speaks after hash acceptance,
+        // D38; the key is an accident barrier, not a host-access
+        // grant).
         let mut u = Config::default();
         u.must_use_session = Some(true);
         let mut s = Config::default();
         s.must_use_session = Some(false);
-        let merged = merge(u, s, &user_file(), &sidecar_file(), &no_home()).unwrap();
+        let merged = merge(u, None, s, &user_file(), &sidecar_file(), &no_home()).unwrap();
         assert!(!merged.must_use_session, "the sidecar's false wins");
     }
 
@@ -1952,6 +2305,7 @@ mod tests {
         u.network = Some(Network::None);
         let merged = merge(
             u.clone(),
+            None,
             Config::default(),
             &user_file(),
             &sidecar_file(),
@@ -1966,6 +2320,7 @@ mod tests {
         s.network = Some(Network::None);
         let merged = merge(
             Config::default(),
+            None,
             s,
             &user_file(),
             &sidecar_file(),
@@ -1977,10 +2332,11 @@ mod tests {
 
     #[test]
     fn omitted_network_in_both_layers_defaults_to_shared() {
-        // Neither layer mentions `network`: the shared-by-default of
+        // No layer mentions `network`: the shared-by-default of
         // docs/plan.md applies — after the merge, not inside a layer.
         let merged = merge(
             Config::default(),
+            None,
             Config::default(),
             &user_file(),
             &sidecar_file(),
@@ -1996,7 +2352,7 @@ mod tests {
         u.network = Some(Network::Shared);
         let mut s = Config::default();
         s.network = Some(Network::Shared);
-        let merged = merge(u, s, &user_file(), &sidecar_file(), &no_home()).unwrap();
+        let merged = merge(u, None, s, &user_file(), &sidecar_file(), &no_home()).unwrap();
         assert!(merged.network.is_shared());
     }
 
@@ -2005,6 +2361,7 @@ mod tests {
         // config.md D23: like `multiplexer`, the sidecar wins per key.
         let m = merge(
             cfg("memory = \"8g\"\ncpus = 4\npids-limit = 100\nscratch-size = \"64g\"\n"),
+            None,
             cfg("memory = \"2g\"\nscratch-size = \"16g\"\n"),
             &user_file(),
             &sidecar_file(),
@@ -2017,6 +2374,7 @@ mod tests {
         assert_eq!(m.scratch_size.as_deref(), Some("16g"));
         let none = merge(
             Config::default(),
+            None,
             Config::default(),
             &user_file(),
             &sidecar_file(),
@@ -2031,19 +2389,26 @@ mod tests {
 
     #[test]
     fn the_multiplexer_defaults_to_none_and_the_sidecar_wins() {
-        // docs/design/config.md D17: the plain shell by default,
-        // either layer may decide, the sidecar wins when both do (like
-        // `backend`) — there is no narrowing rule, because the key
-        // grants no host access, it only selects the interactive
-        // payload.
+        // docs/design/config.md D17: the plain shell by default, any
+        // layer may decide, the later one wins
+        // (`sidecar.or(repo).or(user)`, like `backend`) — there is no
+        // narrowing rule, because the key grants no host access, it
+        // only selects the interactive payload.
         let m = |u: Option<Multiplexer>, s: Option<Multiplexer>| {
             let mut user = Config::default();
             user.multiplexer = u;
             let mut sidecar = Config::default();
             sidecar.multiplexer = s;
-            merge(user, sidecar, &user_file(), &sidecar_file(), &no_home())
-                .unwrap()
-                .multiplexer
+            merge(
+                user,
+                None,
+                sidecar,
+                &user_file(),
+                &sidecar_file(),
+                &no_home(),
+            )
+            .unwrap()
+            .multiplexer
         };
         assert_eq!(m(None, None), Multiplexer::None);
         assert_eq!(m(Some(Multiplexer::Workmux), None), Multiplexer::Workmux);
@@ -2067,18 +2432,25 @@ mod tests {
 
     #[test]
     fn the_default_agent_is_none_by_default_and_the_sidecar_wins() {
-        // config.md D32: no agent by default, either layer may decide
-        // the KIND, the sidecar wins when both do (like `multiplexer`)
-        // — there is no narrowing rule, because the key selects an
-        // agent of the pinned registry, never a command.
+        // config.md D32: no agent by default, any layer may decide
+        // the KIND, the later one wins (`sidecar.or(repo).or(user)`,
+        // like `multiplexer`) — there is no narrowing rule, because the
+        // key selects an agent of the pinned registry, never a command.
         let m = |u: Option<&str>, s: Option<&str>| {
             let mut user = Config::default();
             user.default_agent = u.map(str::to_owned);
             let mut sidecar = Config::default();
             sidecar.default_agent = s.map(str::to_owned);
-            merge(user, sidecar, &user_file(), &sidecar_file(), &no_home())
-                .unwrap()
-                .default_agent
+            merge(
+                user,
+                None,
+                sidecar,
+                &user_file(),
+                &sidecar_file(),
+                &no_home(),
+            )
+            .unwrap()
+            .default_agent
         };
         assert_eq!(m(None, None), None);
         assert_eq!(m(Some("pi"), None).as_deref(), Some("pi"));
@@ -2090,19 +2462,26 @@ mod tests {
 
     #[test]
     fn the_display_defaults_to_off_and_the_sidecar_wins() {
-        // docs/design/config.md D18: headless by default, either layer
-        // may decide, the sidecar wins when both do (like `backend` and
-        // `multiplexer`) — no narrowing rule, because the channel the key
-        // selects is waypipe-controlled on both ends and exposes
-        // nothing else of the host.
+        // docs/design/config.md D18: headless by default, any layer
+        // may decide, the later one wins (`sidecar.or(repo).or(user)`,
+        // like `backend` and `multiplexer`) — no narrowing rule, because
+        // the channel the key selects is waypipe-controlled on both ends
+        // and exposes nothing else of the host.
         let m = |u: Option<Display>, s: Option<Display>| {
             let mut user = Config::default();
             user.display = u;
             let mut sidecar = Config::default();
             sidecar.display = s;
-            merge(user, sidecar, &user_file(), &sidecar_file(), &no_home())
-                .unwrap()
-                .display
+            merge(
+                user,
+                None,
+                sidecar,
+                &user_file(),
+                &sidecar_file(),
+                &no_home(),
+            )
+            .unwrap()
+            .display
         };
         assert_eq!(m(None, None), Display::Off);
         assert_eq!(m(Some(Display::Waypipe), None), Display::Waypipe);
@@ -2124,7 +2503,7 @@ mod tests {
         let mut s = Config::default();
         s.network = Some(Network::None);
 
-        let merged = merge(u, s, &user_file(), &sidecar_file(), &no_home()).unwrap();
+        let merged = merge(u, None, s, &user_file(), &sidecar_file(), &no_home()).unwrap();
         assert!(merged.network.is_none());
     }
 
@@ -2151,7 +2530,7 @@ mod tests {
             u.network = Some(user);
             let mut s = Config::default();
             s.network = Some(sidecar);
-            let got = merge(u, s, &user_file(), &sidecar_file(), &no_home());
+            let got = merge(u, None, s, &user_file(), &sidecar_file(), &no_home());
             match want {
                 Ok(w) => {
                     let merged = got.unwrap_or_else(|e| {
@@ -2185,7 +2564,7 @@ mod tests {
         let mut s = Config::default();
         s.network = Some(Network::None);
 
-        let merged = merge(u, s, &user_file(), &sidecar_file(), &no_home()).unwrap();
+        let merged = merge(u, None, s, &user_file(), &sidecar_file(), &no_home()).unwrap();
         assert!(merged.network.is_none());
     }
 
@@ -2201,6 +2580,7 @@ mod tests {
         for mode in ["ro", "rw"] {
             let merged = merge(
                 Config::default(),
+                None,
                 cfg(&mount_toml(&wanted, mode)),
                 &user_file(),
                 &sidecar_file(),
@@ -2224,6 +2604,7 @@ mod tests {
         s.network = Some(Network::None);
         let merged = merge(
             Config::default(),
+            None,
             cfg("[env]\nFOO = \"1\"\n"),
             &user_file(),
             &sidecar_file(),
@@ -2234,6 +2615,7 @@ mod tests {
 
         let merged = merge(
             Config::default(),
+            None,
             s,
             &user_file(),
             &sidecar_file(),
@@ -2257,7 +2639,7 @@ mod tests {
 
         let u = cfg(&mount_toml(&link, "rw"));
         let s = cfg(&mount_toml(&link, "ro"));
-        let merged = merge(u, s, &user_file(), &sidecar_file(), &no_home()).unwrap();
+        let merged = merge(u, None, s, &user_file(), &sidecar_file(), &no_home()).unwrap();
         assert_eq!(merged.mounts.len(), 2);
         assert_eq!(merged.mounts[0].path, real.to_string_lossy());
         assert_eq!(merged.mounts[1].path, real.to_string_lossy());
@@ -2275,7 +2657,7 @@ mod tests {
 
         let u = cfg(&mount_toml(&outer, "rw"));
         let s = cfg(&(mount_toml(&outer, "ro") + &mount_toml(&inner, "rw")));
-        let merged = merge(u, s, &user_file(), &sidecar_file(), &no_home()).unwrap();
+        let merged = merge(u, None, s, &user_file(), &sidecar_file(), &no_home()).unwrap();
         assert_eq!(merged.mounts.len(), 3);
         assert_eq!(merged.mounts[0].path, outer.to_string_lossy());
         assert_eq!(merged.mounts[0].mode, Mode::Rw);
@@ -2294,6 +2676,7 @@ mod tests {
         u.backend = Some("bubblewrap".to_owned());
         let merged = merge(
             u,
+            None,
             Config::default(),
             &user_file(),
             &sidecar_file(),
@@ -2306,6 +2689,7 @@ mod tests {
         s.backend = Some("qemu".to_owned());
         let merged = merge(
             Config::default(),
+            None,
             s,
             &user_file(),
             &sidecar_file(),
@@ -2318,7 +2702,7 @@ mod tests {
         u.backend = Some("bubblewrap".to_owned());
         let mut s = Config::default();
         s.backend = Some("microvm".to_owned());
-        let merged = merge(u, s, &user_file(), &sidecar_file(), &no_home()).unwrap();
+        let merged = merge(u, None, s, &user_file(), &sidecar_file(), &no_home()).unwrap();
         assert_eq!(merged.backend.as_deref(), Some("microvm"));
     }
 
@@ -2355,6 +2739,7 @@ mod tests {
         u.store = Some(Store::Baked);
         let merged = merge(
             u,
+            None,
             Config::default(),
             &user_file(),
             &sidecar_file(),
@@ -2367,7 +2752,7 @@ mod tests {
         s.store = Some(Store::Host);
         let mut u = Config::default();
         u.store = Some(Store::Baked);
-        let merged = merge(u, s, &user_file(), &sidecar_file(), &no_home()).unwrap();
+        let merged = merge(u, None, s, &user_file(), &sidecar_file(), &no_home()).unwrap();
         assert_eq!(merged.store, Some(Store::Host));
     }
 
@@ -2385,6 +2770,7 @@ mod tests {
             u.backend = Some(backend.to_owned());
             merge(
                 u,
+                None,
                 Config::default(),
                 &user_file(),
                 &sidecar_file(),
@@ -2412,6 +2798,7 @@ mod tests {
             u.store = Some(Store::Host);
             let merged = merge(
                 u,
+                None,
                 Config::default(),
                 &user_file(),
                 &sidecar_file(),
@@ -2424,6 +2811,7 @@ mod tests {
         u.store = Some(Store::Baked);
         let merged = merge(
             u,
+            None,
             Config::default(),
             &user_file(),
             &sidecar_file(),
@@ -2435,7 +2823,7 @@ mod tests {
 
     #[test]
     fn load_layers_reads_both_files_and_merges() {
-        // End-to-end through `load_layers`: real files in a fake XDG
+        // End-to-end through `load_layers_ext`: real files in a fake XDG
         // home and sidecar, then merge.
         let base = tmpdir("load-layers");
         let home = dir(&base, &["home"]);
@@ -2456,11 +2844,12 @@ mod tests {
         )
         .unwrap();
 
-        let layers = load_layers(&home, Some(&xdg.to_string_lossy()), &sd).unwrap();
+        let layers = load_layers_ext(&home, Some(&xdg.to_string_lossy()), &sd, None, None).unwrap();
         assert_eq!(layers.user.1, xdg.join("mysbx").join("config.toml"));
         assert_eq!(layers.sidecar.1, sd.join("config.toml"));
         let merged = merge(
             layers.user.0,
+            None,
             layers.sidecar.0,
             &layers.user.1,
             &layers.sidecar.1,
@@ -2484,14 +2873,20 @@ mod tests {
         // No XDG_CONFIG_HOME: fall back to ~/.config/mysbx/config.toml,
         // which does not exist here — the user layer is EMPTY, not an
         // error.
-        let layers = load_layers(&home, None, &sd).unwrap();
+        let layers = load_layers_ext(&home, None, &sd, None, None).unwrap();
         assert_eq!(layers.user.0, Config::default());
         assert_eq!(layers.sidecar.0.network, Some(Network::None));
 
         // An XDG_CONFIG_HOME pointing at a directory without a mysbx
         // config: also an empty user layer.
-        let layers =
-            load_layers(&home, Some(&home.join(".config").to_string_lossy()), &sd).unwrap();
+        let layers = load_layers_ext(
+            &home,
+            Some(&home.join(".config").to_string_lossy()),
+            &sd,
+            None,
+            None,
+        )
+        .unwrap();
         assert_eq!(layers.user.0, Config::default());
         assert_eq!(layers.sidecar.0.network, Some(Network::None));
     }
@@ -2505,7 +2900,7 @@ mod tests {
         let xdg = dir(&base, &["xdg"]);
         let sd = dir(&base, &["fake-repo.mysbx"]);
 
-        let layers = load_layers(&home, Some(&xdg.to_string_lossy()), &sd).unwrap();
+        let layers = load_layers_ext(&home, Some(&xdg.to_string_lossy()), &sd, None, None).unwrap();
         assert_eq!(layers.user.0, Config::default());
         assert_eq!(layers.sidecar.0, Config::default());
     }
@@ -2521,10 +2916,153 @@ mod tests {
         std::fs::create_dir_all(xdg.join("mysbx")).unwrap();
         std::fs::write(xdg.join("mysbx").join("config.toml"), "unknown_key = 1\n").unwrap();
 
-        let e = load_layers(&home, Some(&xdg.to_string_lossy()), &sd).unwrap_err();
+        let e = load_layers_ext(&home, Some(&xdg.to_string_lossy()), &sd, None, None).unwrap_err();
         assert!(matches!(e, Error::Load(_)), "{e}");
         assert!(e.to_string().contains("user config"), "{e}");
         assert!(e.to_string().contains("config.toml"), "{e}");
+    }
+
+    // ---- load_layers_read_only: the read-only consumers' load -------
+
+    /// A `repo::Repo` over `root` with the conventional sibling
+    /// sidecar `<root>.mysbx` — the shape `resolve_cwd` produces.
+    fn read_only_repo(base: &Path, name: &str) -> crate::repo::Repo {
+        let root = dir(base, &[name]);
+        let sidecar = dir(base, &[&format!("{name}.mysbx")]);
+        crate::repo::Repo {
+            root,
+            sidecar,
+            git_dirs: Vec::new(),
+            worktrees: None,
+        }
+    }
+
+    #[test]
+    fn load_layers_read_only_applies_the_unaccepted_repo_layer() {
+        // The read-only exception to the acceptance gate: the in-repo
+        // layer participates WITHOUT any record — a report answers
+        // even before the config is accepted.
+        let base = tmpdir("ro-layers-accepted");
+        let home = dir(&base, &["home"]);
+        let repo = read_only_repo(&base, "repo");
+        std::fs::create_dir_all(repo.root.join(".mysbx")).unwrap();
+        std::fs::write(
+            repo.root.join(".mysbx").join("config.toml"),
+            "backend = \"nono\"\n[env]\nFROM_REPO = \"1\"\n",
+        )
+        .unwrap();
+        std::fs::write(repo.sidecar.join("config.toml"), "network = false\n").unwrap();
+
+        let layers = load_layers_read_only(&home, None, &repo).unwrap();
+        assert_eq!(layers.repo.0.backend.as_deref(), Some("nono"));
+        assert_eq!(layers.repo.0.env.get("FROM_REPO").unwrap(), "1");
+        assert_eq!(layers.repo.1, repo.root.join(".mysbx").join("config.toml"));
+        assert_eq!(layers.sidecar.0.network, Some(Network::None));
+    }
+
+    #[test]
+    fn with_repo_chain_folds_the_callers_chain_into_the_set() {
+        // The status path loads the repo layer on its own; folding it
+        // in must fill EVERY repo field, not just the pair the merge
+        // consumes — otherwise a future repo field stays silently empty.
+        let base = tmpdir("with-repo-chain");
+        let home = dir(&base, &["home"]);
+        let sd = dir(&base, &["fake-repo.mysbx"]);
+
+        let mut layers = load_layers_ext(&home, None, &sd, None, None).unwrap();
+        assert_eq!(layers.repo.0, Config::default());
+        assert!(layers.repo_parents.is_empty());
+        assert!(layers.repo_files.is_empty());
+
+        let repo_config_path = base.join("repo-config.toml");
+        let parent_path = base.join("parent.toml");
+        std::fs::write(&parent_path, "backend = \"nono\"\n").unwrap();
+        std::fs::write(
+            &repo_config_path,
+            format!(
+                "parent = \"{}\"\n[env]\nFROM_CHAIN = \"1\"\n",
+                parent_path.display()
+            ),
+        )
+        .unwrap();
+        let chain = load_layer_chain(&repo_config_path, "repo", &home, None).unwrap();
+
+        layers = layers.with_repo_chain(chain);
+        assert_eq!(layers.repo.0.backend.as_deref(), Some("nono"));
+        assert_eq!(layers.repo.0.env.get("FROM_CHAIN").unwrap(), "1");
+        assert_eq!(layers.repo.1, repo_config_path);
+        assert_eq!(layers.repo_parents, vec![parent_path.clone()]);
+        assert_eq!(layers.repo_files.len(), 2);
+        assert_eq!(layers.repo_files[0].0, parent_path);
+        assert_eq!(layers.repo_files[1].0, repo_config_path);
+
+        let set = layers.layers();
+        let repo = set.repo.expect("repo layer must be present");
+        assert_eq!(repo.file, repo_config_path);
+        assert_eq!(repo.config, layers.repo.0);
+    }
+
+    #[test]
+    fn load_layers_read_only_absent_repo_config_is_the_empty_layer() {
+        // No `.mysbx/config.toml`: the repo layer is the empty layer
+        // with the nominal path — never an error (the gate's "absent"
+        // state, the status line says so).
+        let base = tmpdir("ro-layers-absent");
+        let home = dir(&base, &["home"]);
+        let repo = read_only_repo(&base, "repo");
+        std::fs::create_dir_all(&repo.root).unwrap();
+        std::fs::create_dir_all(&repo.sidecar).unwrap();
+
+        let layers = load_layers_read_only(&home, None, &repo).unwrap();
+        assert_eq!(layers.repo.0, Config::default());
+        assert!(layers.repo_parents.is_empty());
+    }
+
+    #[test]
+    fn load_layers_read_only_broken_repo_config_is_a_hard_error() {
+        // Read-only does not mean lenient: a parse error in the
+        // in-repo config is the same load refusal every run path
+        // prints — the read-only consumer decides how to REPORT it
+        // (status marks the file broken; check/doctor refuse).
+        let base = tmpdir("ro-layers-broken");
+        let home = dir(&base, &["home"]);
+        let repo = read_only_repo(&base, "repo");
+        std::fs::create_dir_all(repo.root.join(".mysbx")).unwrap();
+        std::fs::write(
+            repo.root.join(".mysbx").join("config.toml"),
+            "unknown_key = 1\n",
+        )
+        .unwrap();
+
+        let e = load_layers_read_only(&home, None, &repo).unwrap_err();
+        assert!(matches!(e, Error::Load(_)), "{e}");
+        assert!(e.to_string().contains("repo"), "{e}");
+    }
+
+    #[test]
+    fn load_layers_read_only_repo_parent_chain_is_refused() {
+        // The v1 single-file rule fires in the read-only load too: the
+        // acceptance record covers exactly one file, so a `parent`
+        // chain in the in-repo config is refused, naming the file.
+        let base = tmpdir("ro-layers-parent");
+        let home = dir(&base, &["home"]);
+        let repo = read_only_repo(&base, "repo");
+        std::fs::create_dir_all(repo.root.join(".mysbx")).unwrap();
+        // The parent lives OUTSIDE the repo root, so the refusal under
+        // test is the single-file rule, not the D3 containment check.
+        std::fs::create_dir_all(base.join("outside")).unwrap();
+        std::fs::write(base.join("outside").join("p.toml"), "backend = \"nono\"\n").unwrap();
+        std::fs::write(
+            repo.root.join(".mysbx").join("config.toml"),
+            format!(
+                "parent = \"{}\"\n",
+                base.join("outside").join("p.toml").display()
+            ),
+        )
+        .unwrap();
+
+        let e = load_layers_read_only(&home, None, &repo).unwrap_err();
+        assert!(e.to_string().contains("names a parent"), "{e}");
     }
 
     #[test]
@@ -2560,7 +3098,7 @@ mod tests {
     fn nested_mounts_of_both_layers_keep_their_modes() {
         // No mode is derived from a surrounding entry any more (D7):
         // each entry carries its own mode into argv, whatever encloses
-        // it in either layer. Order decides what wins in the sandbox.
+        // it in any layer. Order decides what wins in the sandbox.
         let base = tmpdir("nested-modes");
         let outer = dir(&base, &["outer"]);
         let secret = dir(&outer, &["secret"]);
@@ -2573,6 +3111,7 @@ mod tests {
         ));
         let merged = merge(
             u,
+            None,
             cfg(&mount_toml(&sub, "rw")),
             &user_file(),
             &sidecar_file(),
@@ -2596,7 +3135,7 @@ mod tests {
         let base = tmpdir("home-exposed");
         let home = dir(&base, &["home"]);
         let u = cfg("[[mounts]]\npath = \"~/\"\nmode = \"ro\"\n");
-        let e = merge(u, cfg(""), &user_file(), &sidecar_file(), &home).unwrap_err();
+        let e = merge(u, None, cfg(""), &user_file(), &sidecar_file(), &home).unwrap_err();
         assert!(
             matches!(
                 e,
@@ -2618,7 +3157,7 @@ mod tests {
         // A REAL host-`/home`-shaped ancestor: the parent of the home.
         let parent = home.parent().unwrap().to_path_buf();
         let u = cfg(&mount_toml(&parent, "ro"));
-        let e = merge(u, cfg(""), &user_file(), &sidecar_file(), &home).unwrap_err();
+        let e = merge(u, None, cfg(""), &user_file(), &sidecar_file(), &home).unwrap_err();
         assert!(
             matches!(
                 e,
@@ -2645,7 +3184,7 @@ mod tests {
         let link = base.join("elsewhere");
         std::os::unix::fs::symlink(&home, &link).unwrap();
         let u = cfg(&mount_toml(&link, "ro"));
-        let e = merge(u, cfg(""), &user_file(), &sidecar_file(), &home).unwrap_err();
+        let e = merge(u, None, cfg(""), &user_file(), &sidecar_file(), &home).unwrap_err();
         assert!(
             matches!(
                 e,
@@ -2667,7 +3206,7 @@ mod tests {
         let home = dir(&base, &["home"]);
         let sub = dir(&home, &[".config", "git"]);
         let u = cfg(&mount_toml(&sub, "ro"));
-        merge(u, cfg(""), &user_file(), &sidecar_file(), &home).unwrap();
+        merge(u, None, cfg(""), &user_file(), &sidecar_file(), &home).unwrap();
     }
 
     #[test]
@@ -2685,6 +3224,7 @@ mod tests {
         let u = cfg("[[mounts]]\npath = \"~/\"\nmode = \"ro\"\n");
         let e = merge(
             u,
+            None,
             cfg(""),
             &user_file(),
             &sidecar_file(),
@@ -2711,7 +3251,7 @@ mod tests {
         // whole-host grant can never pass — the report's "the host
         // home is not mounted" stays true.
         let u = cfg(&mount_toml(Path::new("/"), "ro"));
-        let e = merge(u, cfg(""), &user_file(), &sidecar_file(), &no_home()).unwrap_err();
+        let e = merge(u, None, cfg(""), &user_file(), &sidecar_file(), &no_home()).unwrap_err();
         assert!(
             matches!(
                 e,
@@ -2747,14 +3287,14 @@ mod tests {
 
     #[test]
     fn tilde_expands_against_home_in_both_layers() {
-        // One home for both layers: there is one invoking user.
+        // One home for every layer: there is one invoking user.
         let base = tmpdir("tilde-both");
         let home = dir(&base, &["home", "u"]);
         let granted = dir(&home, &[".config", "git"]);
 
         let u = cfg("[[mounts]]\npath = \"~/.config/git\"\nmode = \"rw\"\n");
         let s = cfg("[[mounts]]\npath = \"~/.config/git\"\nmode = \"ro\"\n");
-        let merged = merge(u, s, &user_file(), &sidecar_file(), &home).unwrap();
+        let merged = merge(u, None, s, &user_file(), &sidecar_file(), &home).unwrap();
         assert_eq!(merged.mounts.len(), 2);
         assert_eq!(merged.mounts[0].path, granted.to_string_lossy());
         assert_eq!(merged.mounts[1].path, granted.to_string_lossy());
@@ -2778,7 +3318,7 @@ mod tests {
         // different directories.
         let u = cfg("[[mounts]]\npath = \"granted\"\nmode = \"rw\"\n");
         let s = cfg("[[mounts]]\npath = \"granted\"\nmode = \"ro\"\n");
-        let merged = merge(u, s, &ufile, &sfile, &no_home()).unwrap();
+        let merged = merge(u, None, s, &ufile, &sfile, &no_home()).unwrap();
         assert_eq!(merged.mounts[0].path, user_rel.to_string_lossy());
         assert_eq!(
             merged.mounts[1].path,
@@ -2801,7 +3341,7 @@ mod tests {
 
         let u = cfg("[[mounts]]\npath = \"only-here\"\nmode = \"rw\"\n");
         let s = cfg("[[mounts]]\npath = \"only-here\"\nmode = \"ro\"\n");
-        let e = merge(u, s, &ufile, &sfile, &no_home()).unwrap_err();
+        let e = merge(u, None, s, &ufile, &sfile, &no_home()).unwrap_err();
         match e {
             Error::Canonicalize {
                 ref file,
@@ -2832,7 +3372,15 @@ mod tests {
         let secret = dir(&home, &[".ssh"]);
 
         let s = cfg("[[mounts]]\npath = \"~/.ssh\"\nmode = \"ro\"\n");
-        let merged = merge(Config::default(), s, &user_file(), &sidecar_file(), &home).unwrap();
+        let merged = merge(
+            Config::default(),
+            None,
+            s,
+            &user_file(),
+            &sidecar_file(),
+            &home,
+        )
+        .unwrap();
         assert_eq!(merged.mounts.len(), 1);
         assert_eq!(merged.mounts[0].path, secret.to_string_lossy());
     }
@@ -2849,12 +3397,21 @@ mod tests {
         let sfile = sidecar_dir.join("config.toml");
 
         let inside = cfg("[[mounts]]\npath = \"../repo.mysbx/state\"\nmode = \"ro\"\n");
-        let merged = merge(Config::default(), inside, &user_file(), &sfile, &no_home()).unwrap();
+        let merged = merge(
+            Config::default(),
+            None,
+            inside,
+            &user_file(),
+            &sfile,
+            &no_home(),
+        )
+        .unwrap();
         assert_eq!(merged.mounts[0].path, state.to_string_lossy());
 
         let escaping = cfg("[[mounts]]\npath = \"../outside\"\nmode = \"ro\"\n");
         let merged = merge(
             Config::default(),
+            None,
             escaping,
             &user_file(),
             &sfile,
@@ -2866,7 +3423,7 @@ mod tests {
 
     #[test]
     fn load_layers_and_merge_resolve_tilde_and_relative() {
-        // End-to-end through `load_layers`: the user config uses `~/`,
+        // End-to-end through `load_layers_ext`: the user config uses `~/`,
         // the sidecar a path relative to its own directory.
         let base = tmpdir("load-resolve");
         let home = dir(&base, &["home"]);
@@ -2887,9 +3444,10 @@ mod tests {
         )
         .unwrap();
 
-        let layers = load_layers(&home, None, &sd).unwrap();
+        let layers = load_layers_ext(&home, None, &sd, None, None).unwrap();
         let merged = merge(
             layers.user.0,
+            None,
             layers.sidecar.0,
             &layers.user.1,
             &layers.sidecar.1,
@@ -3172,7 +3730,7 @@ mod tests {
         );
         let sd = dir(&base, &["fake-repo.mysbx"]);
         write_cfg(&sd, "config.toml", "network = \"none\"\n");
-        let layers = load_layers(&home, Some(&xdg.to_string_lossy()), &sd).unwrap();
+        let layers = load_layers_ext(&home, Some(&xdg.to_string_lossy()), &sd, None, None).unwrap();
         assert_eq!(
             layers.user_parents,
             vec![xdg.join("mysbx").join("shared.toml")]
@@ -3180,6 +3738,7 @@ mod tests {
         assert!(layers.sidecar_parents.is_empty());
         let merged = merge(
             layers.user.0.clone(),
+            None,
             layers.sidecar.0.clone(),
             &layers.user.1,
             &layers.sidecar.1,
@@ -3223,7 +3782,7 @@ mod tests {
             "config.toml",
             "parent = \"../xdg/mysbx/shared.toml\"\n",
         );
-        let layers = load_layers(&home, Some(&xdg.to_string_lossy()), &sd).unwrap();
+        let layers = load_layers_ext(&home, Some(&xdg.to_string_lossy()), &sd, None, None).unwrap();
         assert_eq!(
             layers.user_parents,
             vec![xdg.join("mysbx").join("shared.toml")]
@@ -3236,6 +3795,7 @@ mod tests {
         );
         let merged = merge(
             layers.user.0,
+            None,
             layers.sidecar.0,
             &layers.user.1,
             &layers.sidecar.1,
@@ -3274,13 +3834,22 @@ mod tests {
         .unwrap();
         let via_fold = merge(
             folded,
+            None,
             Config::default(),
             &user_file(),
             &sidecar_file(),
             &no_home(),
         )
         .unwrap();
-        let direct = merge(ancestor, child, &user_file(), &sidecar_file(), &no_home()).unwrap();
+        let direct = merge(
+            ancestor,
+            None,
+            child,
+            &user_file(),
+            &sidecar_file(),
+            &no_home(),
+        )
+        .unwrap();
         assert_eq!(via_fold.backend, direct.backend);
         assert_eq!(via_fold.network, direct.network);
         assert_eq!(via_fold.env, direct.env);
@@ -3302,6 +3871,7 @@ mod tests {
         // (ancestor→child) alike.
         let merged = merge(
             cfg("profile = \"base\"\n"),
+            None,
             cfg("profile = \"assistant\"\n"),
             &user_file(),
             &sidecar_file(),
@@ -3312,6 +3882,7 @@ mod tests {
         // Either layer alone decides.
         let merged = merge(
             cfg(""),
+            None,
             cfg("profile = \"assistant\"\n"),
             &user_file(),
             &sidecar_file(),
@@ -3321,6 +3892,7 @@ mod tests {
         assert_eq!(merged.profile.as_deref(), Some("assistant"));
         let merged = merge(
             cfg("profile = \"assistant\"\n"),
+            None,
             cfg(""),
             &user_file(),
             &sidecar_file(),
@@ -3328,8 +3900,16 @@ mod tests {
         )
         .unwrap();
         assert_eq!(merged.profile.as_deref(), Some("assistant"));
-        // Neither layer: the gate admits every launcher.
-        let merged = merge(cfg(""), cfg(""), &user_file(), &sidecar_file(), &no_home()).unwrap();
+        // No layer: the gate admits every launcher.
+        let merged = merge(
+            cfg(""),
+            None,
+            cfg(""),
+            &user_file(),
+            &sidecar_file(),
+            &no_home(),
+        )
+        .unwrap();
         assert_eq!(merged.profile, None);
         // The parent-chain fold carries the same rule: the CHILD
         // wins over the ancestor, the chain result folds into what
@@ -3344,6 +3924,7 @@ mod tests {
         assert_eq!(folded.profile.as_deref(), Some("assistant"));
         let via_fold = merge(
             folded.clone(),
+            None,
             Config::default(),
             &user_file(),
             &sidecar_file(),
@@ -3352,6 +3933,7 @@ mod tests {
         .unwrap();
         let direct = merge(
             cfg("profile = \"base\"\n"),
+            None,
             cfg("profile = \"assistant\"\n"),
             &user_file(),
             &sidecar_file(),
@@ -3377,6 +3959,7 @@ mod tests {
 
         let merged = merge(
             cfg(&format!("git-dirs = [\"{}\"]\n", a.display())),
+            None,
             cfg(&format!("git-dirs = [\"{}\"]\n", b.display())),
             &user_file(),
             &sidecar_file(),
@@ -3393,6 +3976,7 @@ mod tests {
         // no-op.
         let e = merge(
             cfg("git-dirs = [\"/nonexistent/main/.git\"]\n"),
+            None,
             cfg(""),
             &user_file(),
             &sidecar_file(),
@@ -3406,12 +3990,47 @@ mod tests {
     }
 
     #[test]
+    fn a_dangling_git_dirs_entry_in_the_repo_layer_is_a_hard_error() {
+        // The repo layer's git-dirs never join the approval set (repo-
+        // writable content must not grant its own `.git` binds), but
+        // they still get the full D8 validation: a dangling entry is a
+        // hard error naming the REPO file. Pins the validated-but-not-
+        // approved half of the repo git-dirs handling in
+        // `merge_layers`, so dropping that validation cannot pass
+        // silently.
+        let e = merge(
+            cfg(""),
+            Some((
+                cfg("git-dirs = [\"/nonexistent/in-repo/.git\"]\n"),
+                &repo_file(),
+            )),
+            cfg(""),
+            &user_file(),
+            &sidecar_file(),
+            &no_home(),
+        )
+        .unwrap_err();
+        match &e {
+            Error::Canonicalize { file, key, .. } => {
+                assert_eq!(file, &repo_file());
+                assert!(key.starts_with("git-dirs"), "{key}");
+            }
+            other => panic!("wrong error: {other}"),
+        }
+        assert!(
+            e.to_string().contains(&repo_file().display().to_string()),
+            "{e}"
+        );
+    }
+
+    #[test]
     fn git_dirs_expand_the_home_prefix() {
         let base = tmpdir("git-dirs-home");
         let home = base.join("home");
         std::fs::create_dir_all(home.join("src").join(".git")).unwrap();
         let merged = merge(
             cfg("git-dirs = [\"~/src/.git\"]\n"),
+            None,
             cfg(""),
             &user_file(),
             &sidecar_file(),
@@ -3428,12 +4047,13 @@ mod tests {
 
     #[test]
     fn state_dirs_of_both_layers_concatenate_user_first() {
-        // D15: both layers declare; the user layer's entries come first
-        // (the same layer order as mounts), the sidecar's follow in their
-        // declaration order. Nothing is canonicalized — there is no host
-        // path to resolve.
+        // D15: every layer declares; the user layer's entries come first
+        // (the same layer order as mounts), the later layers' follow in
+        // their declaration order. Nothing is canonicalized — there is
+        // no host path to resolve.
         let merged = merge(
             cfg("state-dirs = [\".local/share/opencode\"]\n"),
+            None,
             cfg("state-dirs = [\".cache/hypothesis\", \".local/state/opencode\"]\n"),
             &user_file(),
             &sidecar_file(),
@@ -3452,11 +4072,12 @@ mod tests {
 
     #[test]
     fn state_dir_duplicates_are_dropped_first_occurrence_wins() {
-        // Unlike mounts, a repeated entry is not two binds: both layers
+        // Unlike mounts, a repeated entry is not two binds: two layers
         // naming the same entry is one state directory. The FIRST
         // occurrence is kept, so the order stays the declaration order.
         let merged = merge(
             cfg("state-dirs = [\".local/share/opencode\", \".cache/x\"]\n"),
+            None,
             cfg("state-dirs = [\".cache/x\", \".local/share/opencode\"]\n"),
             &user_file(),
             &sidecar_file(),
@@ -3475,6 +4096,7 @@ mod tests {
         // (`.local/share/opencode`), which is what the modules write.
         let merged = merge(
             cfg("state-dirs = [\".local/share\"]\n"),
+            None,
             cfg("state-dirs = [\".local/share/opencode\"]\n"),
             &user_file(),
             &sidecar_file(),
@@ -3493,6 +4115,7 @@ mod tests {
         // the key at all (the common case: no state is persisted).
         let merged = merge(
             cfg(""),
+            None,
             cfg("state-dirs = []\n"),
             &user_file(),
             &sidecar_file(),
@@ -3513,6 +4136,7 @@ mod tests {
         // duplicate).
         let merged = merge(
             cfg(""),
+            None,
             cfg("state-dirs = [\".local/share/opencode\"]\n"),
             &user_file(),
             &sidecar_file(),
@@ -3531,6 +4155,7 @@ mod tests {
 
         let merged = merge(
             cfg(""),
+            None,
             cfg("state-dirs = [\".ssh\"]\n"),
             &user_file(),
             &sidecar_file(),
@@ -3545,11 +4170,11 @@ mod tests {
 
     #[test]
     fn allowlist_of_both_layers_concatenates_user_first() {
-        // Same rule as state-dirs: both layers declare, user entries
-        // first, sidecar entries after — order-stable, nothing
+        // Same rule as state-dirs: every layer declares, user entries
+        // first, the later layers' entries after — order-stable, nothing
         // resolved against the host.
         let merged = merge(
-            cfg("allow-domains = [\"example.org\"]\nconnect-ports = [443]\nlisten-ports = [8080]\n"),
+            cfg("allow-domains = [\"example.org\"]\nconnect-ports = [443]\nlisten-ports = [8080]\n"), None,
             cfg("allow-domains = [\"api.example.org\", \"example.org\"]\nconnect-ports = [22]\nlisten-ports = [9090]\n"),
             &user_file(),
             &sidecar_file(),
@@ -3568,7 +4193,7 @@ mod tests {
         // state-dirs. Ports dedupe numerically, domains by exact
         // string.
         let merged = merge(
-            cfg("allow-domains = [\"example.org\", \"mirror.org\"]\nconnect-ports = [443, 22]\nlisten-ports = [8080]\n"),
+            cfg("allow-domains = [\"example.org\", \"mirror.org\"]\nconnect-ports = [443, 22]\nlisten-ports = [8080]\n"), None,
             cfg("allow-domains = [\"mirror.org\", \"example.org\", \"example.org\"]\nconnect-ports = [22, 443, 443]\nlisten-ports = [8080, 8080]\n"),
             &user_file(),
             &sidecar_file(),
@@ -3582,11 +4207,12 @@ mod tests {
 
     #[test]
     fn host_services_rows_concatenate_user_first_dedupe_by_name() {
-        // D34's merge is D15's: the user layer's rows first, the
-        // sidecar's added, deduplicated BY NAME keeping the first
-        // occurrence. An identical row in both layers is one row.
+        // D34's merge is D15's: the user layer's rows first, the later
+        // layers' added (in-repo, then sidecar), deduplicated BY NAME
+        // keeping the first occurrence. An identical row in two layers
+        // is one row.
         let merged = merge(
-            cfg("[[host-services]]\nname = \"a-svc\"\nport = 8080\n"),
+            cfg("[[host-services]]\nname = \"a-svc\"\nport = 8080\n"), None,
             cfg(
                 "[[host-services]]\nname = \"b-svc\"\nport = 9090\n[[host-services]]\nname = \"a-svc\"\nport = 8080\n",
             ),
@@ -3604,21 +4230,28 @@ mod tests {
 
     #[test]
     fn host_services_name_conflicts_between_layers_are_a_merge_refusal() {
-        // Two trusted layers disagreeing over one selector is a
-        // REFUSAL, not a first-win: either silent resolution would
-        // drop a row the operator wrote, and two forwards under one
-        // name is a policy the broker argv cannot express.
+        // Two layers disagreeing over one selector is a REFUSAL, not a
+        // first-win: either silent resolution would drop a row the
+        // operator wrote, and two forwards under one name is a policy
+        // the broker argv cannot express. The refusal names BOTH files.
         let e = merge(
             cfg("[[host-services]]\nname = \"a-svc\"\nport = 8080\n"),
+            None,
             cfg("[[host-services]]\nname = \"a-svc\"\nport = 9090\n"),
             &user_file(),
             &sidecar_file(),
             &no_home(),
         )
         .unwrap_err();
+        let msg = e.to_string();
         assert!(
-            e.to_string().contains("a-svc") && e.to_string().contains("different ports"),
-            "{e}"
+            msg.contains("a-svc") && msg.contains("different ports"),
+            "{msg}"
+        );
+        assert!(
+            msg.contains(&user_file().display().to_string())
+                && msg.contains(&sidecar_file().display().to_string()),
+            "{msg}"
         );
         // The same conflict through the parent chain (fold_two) is
         // the same refusal — the chain folds into the same layer
@@ -3630,9 +4263,15 @@ mod tests {
             &sidecar_file(),
         )
         .unwrap_err();
+        let msg = e.to_string();
         assert!(
-            e.to_string().contains("a-svc") && e.to_string().contains("different ports"),
-            "{e}"
+            msg.contains("a-svc") && msg.contains("different ports"),
+            "{msg}"
+        );
+        assert!(
+            msg.contains(&user_file().display().to_string())
+                && msg.contains(&sidecar_file().display().to_string()),
+            "{msg}"
         );
     }
 
@@ -3644,6 +4283,7 @@ mod tests {
             cfg(
                 "allow-domains = [\"example.org\"]\nconnect-ports = [443]\nlisten-ports = [8080]\n",
             ),
+            None,
             cfg(""),
             &user_file(),
             &sidecar_file(),
@@ -3654,7 +4294,15 @@ mod tests {
         assert_eq!(merged.connect_ports, vec![443]);
         assert_eq!(merged.listen_ports, vec![8080]);
 
-        let merged = merge(cfg(""), cfg(""), &user_file(), &sidecar_file(), &no_home()).unwrap();
+        let merged = merge(
+            cfg(""),
+            None,
+            cfg(""),
+            &user_file(),
+            &sidecar_file(),
+            &no_home(),
+        )
+        .unwrap();
         assert!(merged.allow_domains.is_empty());
         assert!(merged.connect_ports.is_empty());
         assert!(merged.listen_ports.is_empty());
@@ -3758,6 +4406,7 @@ mod tests {
         // wins.
         let merged = merge(
             cfg("forward-env = [\"TIER_TOKEN\"]\n"),
+            None,
             cfg("forward-env = [\"ANTHROPIC_AUTH_TOKEN\", \"TIER_TOKEN\"]\n"),
             &user_file(),
             &sidecar_file(),
@@ -3772,11 +4421,12 @@ mod tests {
 
     #[test]
     fn forward_env_stays_empty_when_neither_layer_declares() {
-        // "Neither layer decided" is the empty list, and the CLI reads
+        // "No layer decided" is the empty list, and the CLI reads
         // that as "apply the built-in default" — never as "forward
         // nothing".
         let merged = merge(
             cfg("backend = \"bubblewrap\"\n"),
+            None,
             cfg(""),
             &user_file(),
             &sidecar_file(),
@@ -3795,7 +4445,15 @@ mod tests {
         // makes "the user layer is the baseline" true.
         let user = cfg("masked = [\".env\", \".npmrc\"]\nprotected = [\".mcp.json\"]\n");
         let sidecar = cfg("masked = [\".npmrc\", \".netrc\"]\nprotected = [\".devcontainer\"]\n");
-        let merged = merge(user, sidecar, &user_file(), &sidecar_file(), &no_home()).unwrap();
+        let merged = merge(
+            user,
+            None,
+            sidecar,
+            &user_file(),
+            &sidecar_file(),
+            &no_home(),
+        )
+        .unwrap();
         assert_eq!(merged.masked, vec![".env", ".npmrc", ".netrc"]);
         assert_eq!(merged.protected, vec![".mcp.json", ".devcontainer"]);
     }
@@ -3813,7 +4471,15 @@ mod tests {
         // baseline, per key, always.
         let user = cfg("masked = [\".env\", \".npmrc\", \".aws/\"]\nprotected = [\".git/config\", \".mcp.json\"]\n");
         let sidecar = cfg("masked = [\".env\"]\nprotected = [\".git/config\"]\n");
-        let merged = merge(user, sidecar, &user_file(), &sidecar_file(), &no_home()).unwrap();
+        let merged = merge(
+            user,
+            None,
+            sidecar,
+            &user_file(),
+            &sidecar_file(),
+            &no_home(),
+        )
+        .unwrap();
         for entry in [".env", ".npmrc", ".aws/"] {
             assert!(
                 merged.masked.contains(&entry.to_string()),
@@ -3838,6 +4504,7 @@ mod tests {
     fn masked_stay_empty_when_neither_layer_declares() {
         let merged = merge(
             cfg("backend = \"bubblewrap\"\n"),
+            None,
             cfg(""),
             &user_file(),
             &sidecar_file(),
@@ -3863,6 +4530,7 @@ mod tests {
         ));
         let merged = merge(
             user,
+            None,
             Config::default(),
             &user_file(),
             &sidecar_file(),
@@ -3889,6 +4557,7 @@ mod tests {
         ));
         let e = merge(
             user,
+            None,
             Config::default(),
             &user_file(),
             &sidecar_file(),
@@ -3909,5 +4578,327 @@ mod tests {
             other => panic!("wrong error: {other}"),
         }
         assert!(e.to_string().contains("not inside the mount source"), "{e}");
+    }
+
+    // ---- the in-repo config layer --------------------------------------
+
+    #[test]
+    fn three_layer_load_puts_the_repo_layer_between_user_and_sidecar() {
+        // End-to-end through `load_layers_ext`: the in-repo
+        // `<repo>/.mysbx/config.toml` loads as its own layer, and the
+        // merge concatenates its mounts BETWEEN the user and the
+        // sidecar mounts.
+        let base = tmpdir("three-layer");
+        let home = dir(&base, &["home"]);
+        let xdg = dir(&base, &["xdg"]);
+        let user_mount = dir(&base, &["user-tree"]);
+        let repo_mount = dir(&base, &["repo-tree"]);
+        let sidecar_mount = dir(&base, &["sidecar-tree"]);
+        let repo = dir(&base, &["repo"]);
+        let sd = dir(&base, &["fake-repo.mysbx"]);
+
+        std::fs::create_dir_all(xdg.join("mysbx")).unwrap();
+        std::fs::write(
+            xdg.join("mysbx").join("config.toml"),
+            mount_toml(&user_mount, "rw"),
+        )
+        .unwrap();
+        let repo_cfg_dir = dir(&repo, &[".mysbx"]);
+        let repo_cfg_path = repo_cfg_dir.join("config.toml");
+        std::fs::write(&repo_cfg_path, mount_toml(&repo_mount, "ro")).unwrap();
+        std::fs::write(sd.join("config.toml"), mount_toml(&sidecar_mount, "rw")).unwrap();
+
+        let layers = load_layers_ext(
+            &home,
+            Some(&xdg.to_string_lossy()),
+            &sd,
+            None,
+            Some(&repo_cfg_path),
+        )
+        .unwrap();
+        assert_eq!(layers.repo.1, repo_cfg_path);
+        assert!(layers.repo_parents.is_empty());
+        assert_eq!(layers.repo_files.len(), 1);
+        let merged = merge(
+            layers.user.0,
+            Some((layers.repo.0, layers.repo.1.as_path())),
+            layers.sidecar.0,
+            &layers.user.1,
+            &layers.sidecar.1,
+            &home,
+        )
+        .unwrap();
+        let paths: Vec<&str> = merged.mounts.iter().map(|m| m.path.as_str()).collect();
+        assert_eq!(
+            paths,
+            vec![
+                user_mount.to_string_lossy(),
+                repo_mount.to_string_lossy(),
+                sidecar_mount.to_string_lossy(),
+            ]
+        );
+        assert_eq!(merged.mounts[1].mode, Mode::Ro);
+    }
+
+    #[test]
+    fn an_absent_repo_config_is_the_empty_layer_with_its_nominal_path() {
+        let base = tmpdir("repo-absent");
+        let home = dir(&base, &["home"]);
+        let sd = dir(&base, &["fake-repo.mysbx"]);
+        let ghost = base.join("repo").join(".mysbx").join("config.toml");
+        let layers = load_layers_ext(&home, None, &sd, None, Some(&ghost)).unwrap();
+        assert_eq!(layers.repo.0, Config::default());
+        assert_eq!(layers.repo.1, ghost);
+        assert!(layers.repo_files.is_empty());
+    }
+
+    #[test]
+    fn repo_cannot_override_a_user_env_key() {
+        // The user layer is the baseline: neither later layer may
+        // override a user-set key — the refusal names the USER file.
+        let mut u = Config::default();
+        u.env.insert("EDITOR".to_owned(), "system-nvim".to_owned());
+        let r = cfg("[env]\nEDITOR = \"repo-nvim\"\n");
+        let e = merge(
+            u,
+            Some((r, repo_file().as_path())),
+            Config::default(),
+            &user_file(),
+            &sidecar_file(),
+            &no_home(),
+        )
+        .unwrap_err();
+        match e {
+            Error::EnvOverride { ref key, .. } => assert_eq!(key, "EDITOR"),
+            other => panic!("wrong error: {other}"),
+        }
+        let msg = e.to_string();
+        assert!(msg.contains("fake-user-config.toml"), "{msg}");
+        assert!(msg.contains("fake-in-repo/.mysbx/config.toml"), "{msg}");
+    }
+
+    #[test]
+    fn sidecar_may_override_a_repo_set_env_key() {
+        // The feature's core asymmetry: "sidecar config can overwrite
+        // in-repo config" — while a key only the repo sets still
+        // survives a silent sidecar, and a user-set key would have
+        // been refused (see `repo_cannot_override_a_user_env_key`).
+        let r = cfg("[env]\nEDITOR = \"repo-nvim\"\nREPO_ONLY = \"repo\"\n");
+        let s = cfg("[env]\nEDITOR = \"sidecar-nvim\"\nSIDECAR_NEW = \"new\"\n");
+        let merged = merge(
+            Config::default(),
+            Some((r, repo_file().as_path())),
+            s,
+            &user_file(),
+            &sidecar_file(),
+            &no_home(),
+        )
+        .unwrap();
+        assert_eq!(merged.env.get("EDITOR").unwrap(), "sidecar-nvim");
+        assert_eq!(merged.env.get("REPO_ONLY").unwrap(), "repo");
+        assert_eq!(merged.env.get("SIDECAR_NEW").unwrap(), "new");
+    }
+
+    #[test]
+    fn sidecar_cannot_widen_network_past_the_repo_layer() {
+        // The narrowing rule spans all three layers: a repo-set deny
+        // is the sidecar's floor too, and the message names the actual
+        // file pair — the sidecar file and the REPO config.
+        let mut r = Config::default();
+        r.network = Some(Network::None);
+        let mut s = Config::default();
+        s.network = Some(Network::Shared);
+        let e = merge(
+            Config::default(),
+            Some((r, repo_file().as_path())),
+            s,
+            &user_file(),
+            &sidecar_file(),
+            &no_home(),
+        )
+        .unwrap_err();
+        assert!(matches!(e, Error::NetworkUpgrade { .. }), "{e}");
+        let msg = e.to_string();
+        assert!(msg.contains("fake-in-repo/.mysbx/config.toml"), "{msg}");
+        assert!(!msg.contains("parent config"), "{msg}");
+    }
+
+    #[test]
+    fn repo_cannot_widen_network_past_the_user_layer() {
+        let mut u = Config::default();
+        u.network = Some(Network::None);
+        let mut r = Config::default();
+        r.network = Some(Network::Shared);
+        let e = merge(
+            u,
+            Some((r, repo_file().as_path())),
+            Config::default(),
+            &user_file(),
+            &sidecar_file(),
+            &no_home(),
+        )
+        .unwrap_err();
+        assert!(matches!(e, Error::NetworkUpgrade { .. }), "{e}");
+        let msg = e.to_string();
+        assert!(msg.contains("fake-user-config.toml"), "{msg}");
+        assert!(msg.contains("fake-in-repo/.mysbx/config.toml"), "{msg}");
+    }
+
+    #[test]
+    fn repo_git_dirs_do_not_enter_the_approval_set() {
+        // Repo-writable content must not be able to grant its own
+        // `.git` binds: the in-repo layer's git-dirs key parses and
+        // canonicalizes like any other (D8) but is IGNORED for the
+        // approval — only the user and sidecar layers contribute.
+        let base = tmpdir("repo-git-dirs");
+        let user_git = dir(&base, &["user", ".git"]);
+        let repo_git = dir(&base, &["repo", ".git"]);
+        let merged = merge(
+            cfg(&format!("git-dirs = [\"{}\"]\n", user_git.display())),
+            Some((
+                cfg(&format!("git-dirs = [\"{}\"]\n", repo_git.display())),
+                repo_file().as_path(),
+            )),
+            Config::default(),
+            &user_file(),
+            &sidecar_file(),
+            &no_home(),
+        )
+        .unwrap();
+        assert_eq!(merged.git_dirs, vec![user_git]);
+    }
+
+    #[test]
+    fn a_parent_in_the_in_repo_config_is_refused() {
+        // v1: the acceptance record covers exactly one file — a chain
+        // in the in-repo config is a hard load error naming the file,
+        // even though the generic chain loader loaded it fine.
+        let base = tmpdir("repo-parent");
+        let home = dir(&base, &["home"]);
+        let sd = dir(&base, &["fake-repo.mysbx"]);
+        let shared = write_cfg(&base, "shared.toml", "[env]\nX = \"1\"\n");
+        let repo = dir(&base, &["repo"]);
+        let repo_cfg_path = dir(&repo, &[".mysbx"]).join("config.toml");
+        std::fs::write(
+            &repo_cfg_path,
+            format!("parent = \"{}\"\n", shared.display()),
+        )
+        .unwrap();
+        let e = load_layers_ext(&home, None, &sd, None, Some(&repo_cfg_path)).unwrap_err();
+        assert!(matches!(e, Error::Load(_)), "{e}");
+        let msg = e.to_string();
+        assert!(msg.contains("config.toml"), "{msg}");
+        assert!(msg.contains("names a parent"), "{msg}");
+    }
+
+    #[test]
+    fn repo_cannot_reenable_a_user_denied_nested_virt() {
+        // The D27 hard floor spans the repo layer: a repo
+        // `nested-virt = true` against a user `nested-virt = false`
+        // is the NestedVirtUpgrade refusal, exactly like the
+        // sidecar>user pair — and the message names the actual file
+        // pair (repo config, user config).
+        let mut u = Config::default();
+        u.nested_virt = Some(false);
+        let mut r = Config::default();
+        r.nested_virt = Some(true);
+        let e = merge(
+            u,
+            Some((r, repo_file().as_path())),
+            Config::default(),
+            &user_file(),
+            &sidecar_file(),
+            &no_home(),
+        )
+        .unwrap_err();
+        assert!(matches!(e, Error::NestedVirtUpgrade { .. }), "{e}");
+        let msg = e.to_string();
+        assert!(msg.contains("fake-user-config.toml"), "{msg}");
+        assert!(msg.contains("fake-in-repo/.mysbx/config.toml"), "{msg}");
+    }
+
+    #[test]
+    fn sidecar_cannot_reenable_a_repo_denied_nested_virt() {
+        // The same floor with the sidecar>repo pair: a repo-set deny
+        // is the sidecar's floor too, and the message names the
+        // sidecar file and the REPO config.
+        let mut r = Config::default();
+        r.nested_virt = Some(false);
+        let mut s = Config::default();
+        s.nested_virt = Some(true);
+        let e = merge(
+            Config::default(),
+            Some((r, repo_file().as_path())),
+            s,
+            &user_file(),
+            &sidecar_file(),
+            &no_home(),
+        )
+        .unwrap_err();
+        assert!(matches!(e, Error::NestedVirtUpgrade { .. }), "{e}");
+        let msg = e.to_string();
+        assert!(msg.contains("fake-in-repo/.mysbx/config.toml"), "{msg}");
+        assert!(msg.contains("fake-repo.mysbx/config.toml"), "{msg}");
+    }
+
+    #[test]
+    fn repo_cannot_override_a_user_nix_key() {
+        // The [nix] asymmetry mirrors [env]: a user-set key is
+        // unoverridable by the repo layer — the refusal carries the
+        // `nix.` key spelling and names the USER file.
+        let mut u = Config::default();
+        u.nix.insert("sandbox".to_owned(), "true".to_owned());
+        let r = cfg("[nix]\nsandbox = \"false\"\n");
+        let e = merge(
+            u,
+            Some((r, repo_file().as_path())),
+            Config::default(),
+            &user_file(),
+            &sidecar_file(),
+            &no_home(),
+        )
+        .unwrap_err();
+        match e {
+            Error::EnvOverride { ref key, .. } => assert_eq!(key, "nix.sandbox"),
+            other => panic!("wrong error: {other}"),
+        }
+        let msg = e.to_string();
+        assert!(msg.contains("fake-user-config.toml"), "{msg}");
+        assert!(msg.contains("fake-in-repo/.mysbx/config.toml"), "{msg}");
+    }
+
+    #[test]
+    fn scalar_backend_resolves_sidecar_or_repo_or_user() {
+        // `backend` is a resolved key with a repo layer present:
+        // sidecar.or(repo).or(user) — the repo wins over the user,
+        // and the sidecar wins over both.
+        let merged = merge(
+            cfg("backend = \"bubblewrap\"\n"),
+            Some((cfg("backend = \"qemu\"\n"), repo_file().as_path())),
+            Config::default(),
+            &user_file(),
+            &sidecar_file(),
+            &no_home(),
+        )
+        .unwrap();
+        assert_eq!(
+            merged.backend.as_deref(),
+            Some("qemu"),
+            "repo wins over user"
+        );
+        let merged = merge(
+            cfg("backend = \"bubblewrap\"\n"),
+            Some((cfg("backend = \"qemu\"\n"), repo_file().as_path())),
+            cfg("backend = \"microvm\"\n"),
+            &user_file(),
+            &sidecar_file(),
+            &no_home(),
+        )
+        .unwrap();
+        assert_eq!(
+            merged.backend.as_deref(),
+            Some("microvm"),
+            "sidecar wins over repo"
+        );
     }
 }

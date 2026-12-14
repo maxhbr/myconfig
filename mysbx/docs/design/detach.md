@@ -168,7 +168,11 @@ $XDG_RUNTIME_DIR/mysbx/<fnv1a10(repo root)>/
 
 1. **The outer mysbx** (the one the operator typed) runs the full run
    pipeline up to the argv, without side effects — the same path
-   `--dry-run` takes. Every refusal a foreground run would print
+   `--dry-run` takes — with one deliberate exception: the in-repo
+   config acceptance gate (cli.md D36, config.md D38) may prompt on
+   the operator's terminal here and record the acceptance, after
+   explicit consent, so the inner run passes the gate silently. Every
+   refusal a foreground run would print
    (no sidecar D13, unparsable config, unpinned multiplexer D11,
    forbidden mounts, …) happens here, on the operator's terminal, with
    the D8 exit code. `--verbose` prints its report (D10) here.

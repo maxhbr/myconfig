@@ -962,8 +962,8 @@ fn a_profile_sidecar_refuses_a_mismatched_pin_naming_both() {
 
 #[test]
 fn the_profile_gate_folds_sidecar_wins_and_dry_run_audits_the_refusal() {
-    // The layering (D30): either layer may set `profile`, the
-    // SIDECAR wins on conflict — a user layer demanding `dev`
+    // The layering (D30): any layer may set `profile`, the
+    // later layer wins on conflict — a user layer demanding `dev`
     // does not override the repo's `assistant` — and a `--dry-run`
     // audits the refusal (still 70, nothing created) instead of
     // skipping the gate.
@@ -1029,7 +1029,7 @@ fn a_user_layer_profile_refuses_and_the_parent_chain_carries_it() {
 
 #[test]
 fn a_run_without_any_profile_key_is_untouched_by_the_gate() {
-    // No `profile` key in either layer: the gate decides nothing —
+    // No `profile` key in any layer: the gate decides nothing —
     // a pin set by the environment alone (a stray wrapper variable)
     // is not a configured demand, so the run passes whatever
     // identity it carries.
@@ -1319,8 +1319,8 @@ fn a_must_use_session_demand_admits_a_dry_run_of_a_session_run() {
 
 #[test]
 fn the_must_use_session_gate_folds_sidecar_wins() {
-    // The layering (D35): either layer may set the key and the
-    // SIDECAR wins on conflict — a user layer demanding it
+    // The layering (D35): any layer may set the key and the
+    // later layer wins on conflict — a user layer demanding it
     // host-wide does not force a repo whose sidecar lifts it, and
     // the reverse fold admits the demand a user layer alone wrote.
     let (inv, _, sidecar) = fixture("must-use-session-fold", &["--dry-run"]);
@@ -1832,8 +1832,8 @@ fn the_backend_flag_overrides_both_config_layers() {
 
 #[test]
 fn the_backend_flag_selects_one_on_an_unset_configuration() {
-    // Neither layer names a backend: the flag alone decides (D18,
-    // "neither layer has to name a backend for the flag to select
+    // No layer names a backend: the flag alone decides (D18,
+    // "no layer has to name a backend for the flag to select
     // one"), where without the flag this run is refused with `no
     // backend configured` (D7).
     let (inv, _, _) = fixture("backend-flag-from-nothing", &[]);
@@ -5949,6 +5949,73 @@ fn a_writable_mount_over_a_symlinked_sidecar_config_is_refused() {
         "the sidecar policy symlink was replaced"
     );
     assert_eq!(std::fs::read_link(&link).unwrap(), target);
+}
+
+#[test]
+fn a_writable_mount_over_the_sidecar_dir_is_refused_for_the_acceptance_record() {
+    // config.md D38: the acceptance record is a policy file too. With
+    // `--config` the sidecar's own `config.toml` is NOT the guarded
+    // file, so without the record in the guard set an rw mount of the
+    // sidecar directory would make the record — what turns untrusted
+    // repo content into a configuration layer — writable by the
+    // payload, steering the next run (D7).
+    let (base, repo, sidecar, home, xdg) = policy_pathname_fixture("policy-record");
+    // The sidecar must count as initialized (its `config.toml`
+    // exists) — the config itself comes from the override instead.
+    std::fs::write(sidecar.join("config.toml"), "# sidecar\n").unwrap();
+    std::fs::write(
+        sidecar.join("accepted-repo-config.txt"),
+        format!("{}  .mysbx/config.toml\n", "0".repeat(64)),
+    )
+    .unwrap();
+    // A pre-existing keypair keeps the run off ssh-keygen, which a
+    // degraded uid environment cannot run (the same idiom the detach
+    // tests use).
+    std::fs::create_dir_all(sidecar.join("state").join(".ssh")).unwrap();
+    std::fs::write(
+        sidecar.join("state").join(".ssh").join("id_ed25519"),
+        "-----BEGIN OPENSSH PRIVATE KEY-----\nx\n-----END OPENSSH PRIVATE KEY-----\n",
+    )
+    .unwrap();
+    std::fs::write(
+        sidecar.join("state").join(".ssh").join("id_ed25519.pub"),
+        "ssh-ed25519 AAAATESTTESTTESTTESTTESTTESTTESTTESTTESTTESTTEST mysbx-tests\n",
+    )
+    .unwrap();
+    // The named config file lives OUTSIDE the sidecar, so the sidecar
+    // directory is guarded by nothing but the record.
+    let elsewhere = base.join("elsewhere.toml");
+    std::fs::write(
+        &elsewhere,
+        format!(
+            "backend = \"bubblewrap\"\n{}",
+            rw_mount_toml(&sidecar, "/policy")
+        ),
+    )
+    .unwrap();
+
+    let inv = Invocation {
+        args: Vec::new(),
+        cwd: repo,
+        home,
+        xdg,
+    };
+    let mut cmd = spawn_with_args(&inv, &["--config", &elsewhere.to_string_lossy()]);
+    cmd.env("MYSBX_BWRAP", "/nonexistent-bwrap");
+    let out = cmd.output().expect("failed to spawn the mysbx binary");
+    let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
+    let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
+    assert_eq!(
+        out.status.code(),
+        Some(mysbx::EXIT_INFRASTRUCTURE),
+        "stdout: {stdout}\nstderr: {stderr}"
+    );
+    assert!(
+        stderr.contains("mysbx: ")
+            && stderr.contains("policy file")
+            && stderr.contains("accepted-repo-config.txt"),
+        "the record must be named as the exposed policy file: {stderr}"
+    );
 }
 
 #[test]
@@ -16401,7 +16468,7 @@ fn nono_allowlist_reaches_the_argv() {
     // listen-ports all reach the printed argv with the configured
     // values, in merged order — inside the layered bwrap argv. NO
     // daemon-socket grant, NO `/nix/var/nix` bind: under an allowlist
-    // neither layer exposes the nix daemon (bd myconfig-nj9,
+    // no layer exposes the nix daemon (bd myconfig-nj9,
     // bd myconfig-6di.4.4).
     let (inv, _, sidecar) = fixture("nono-allowlist-argv", &[]);
     std::fs::write(
@@ -19775,6 +19842,14 @@ fn run_once(inv: &Invocation, args: &[&str]) -> (i32, String, String) {
         String::from_utf8_lossy(&out.stdout).into_owned(),
         String::from_utf8_lossy(&out.stderr).into_owned(),
     )
+}
+
+/// [`spawn_once`] with an explicit stdin: the gate tests pin it to
+/// /dev/null so a tty harness can never reach the prompt path.
+fn spawn_once_with_stdin(inv: &Invocation, args: &[&str], stdin: std::process::Stdio) -> Command {
+    let mut cmd = spawn_once(inv, args);
+    cmd.stdin(stdin);
+    cmd
 }
 
 /// The repo WITHOUT a sidecar: once-mode must run where the plain
@@ -23384,5 +23459,694 @@ fn a_real_run_warns_the_sysctl_gate_and_a_dry_run_stays_silent() {
     assert!(
         !stderr2.contains(" — safe is "),
         "a dry run never warns (D9): {stderr2}"
+    );
+}
+
+// ---- the in-repo config acceptance gate (repoconfig) ----------------------
+
+/// [`fixture`] with `<repo>/.mysbx/config.toml` written: the repo
+/// ships an in-repo config, the sidecar stays the fixture's — no
+/// acceptance record unless a run writes one through the CLI.
+fn fixture_repo_config(
+    name: &str,
+    config: &str,
+    args: &[&'static str],
+) -> (Invocation, PathBuf, PathBuf) {
+    let (inv, repo, sidecar) = fixture(name, args);
+    std::fs::create_dir_all(repo.join(".mysbx")).unwrap();
+    std::fs::write(repo.join(".mysbx").join("config.toml"), config).unwrap();
+    (inv, repo, sidecar)
+}
+
+/// The acceptance record's path in the sidecar.
+fn repo_config_record(sidecar: &Path) -> PathBuf {
+    sidecar.join(mysbx::repoconfig::RECORD_FILE)
+}
+
+/// Gate invocations pin stdin to /dev/null: the acceptance prompt must
+/// never block on the test harness's tty stdin. Pinned only in the
+/// gate tests' spawn path — the shared helpers keep inherited stdin
+/// for the tty tests that need it.
+fn spawn_gate<S: AsRef<std::ffi::OsStr>>(inv: &Invocation, args: &[S]) -> Command {
+    let mut cmd = spawn_with_args(inv, args);
+    cmd.stdin(std::process::Stdio::null());
+    cmd
+}
+
+fn run_gate<S: AsRef<std::ffi::OsStr>>(inv: &Invocation, args: &[S]) -> (i32, String, String) {
+    run_command(spawn_gate(inv, args))
+}
+
+/// sha256 of the repo config's RAW bytes — the digest the record
+/// must carry, computed with the crate's own hasher so the test and
+/// the gate cannot drift.
+fn repo_config_hash(repo: &Path) -> String {
+    mysbx::repoconfig::hash_repo_config(&repo.join(".mysbx").join("config.toml")).unwrap()
+}
+
+#[test]
+fn an_unaccepted_repo_config_refuses_the_run_and_creates_no_record() {
+    // The gate before the run: a dry run on a non-tty stdin without
+    // `--accept-repo-config` refuses with the registry hint, and the
+    // sidecar stays untouched — no record, no state tree.
+    let (inv, repo, sidecar) =
+        fixture_repo_config("gate-refuse", "backend = \"bubblewrap\"\n", &["--dry-run"]);
+    let (code, stdout, stderr) = run_gate(&inv, &inv.args);
+    assert_eq!(code, mysbx::EXIT_INFRASTRUCTURE, "stdout: {stdout}");
+    assert!(
+        stderr.contains(
+            &repo
+                .join(".mysbx")
+                .join("config.toml")
+                .display()
+                .to_string()
+        ),
+        "the refusal must name the config: {stderr}"
+    );
+    assert!(stderr.contains("--accept-repo-config"), "{stderr}");
+    assert!(
+        stderr.contains("hint: hint.repo-config-not-accepted"),
+        "{stderr}"
+    );
+    assert!(!stdout.contains("## accepted"), "{stdout}");
+    assert!(
+        !repo_config_record(&sidecar).exists(),
+        "the refusal created a record"
+    );
+    assert!(!sidecar.join("state").exists(), "the refusal created state");
+}
+
+/// cli.md D22/D38: once mode reads no in-repo layer, so the
+/// `--verbose` report must not claim `(loaded)` for a
+/// `.mysbx/config.toml` the run never opened — it says `not read
+/// (once mode)`.
+#[test]
+fn once_verbose_report_never_claims_the_repo_config_is_loaded() {
+    let (inv, repo, sidecar) = fixture_repo_config(
+        "once-verbose-repo-config",
+        "backend = \"bubblewrap\"\n",
+        &["--verbose", "--dry-run"],
+    );
+    let (code, stdout, stderr) = run_once(&inv, &["--verbose", "--dry-run"]);
+    assert_eq!(code, 0, "stdout: {stdout} stderr: {stderr}");
+    let config_path = repo.join(".mysbx").join("config.toml");
+    let config = config_path.display();
+    let report = report_lines(&stdout).join("\n");
+    assert!(
+        report.contains(&format!("{config} (not read (once mode))")),
+        "the report must name the unopened file as not read: {report}"
+    );
+    assert!(
+        !report.contains(&format!("{config} (loaded)")),
+        "the report must not claim a file once mode never opened: {report}"
+    );
+    // Once mode runs no gate: no acceptance line, no record.
+    assert!(!stdout.contains("## accepted"), "{stdout}");
+    assert!(
+        !repo_config_record(&sidecar).exists(),
+        "once mode wrote an acceptance record"
+    );
+}
+
+/// `diagnose` sits outside the big refusal arm's verb list (D36):
+/// the run-scoped `--accept-repo-config` must be refused with the
+/// verb, not silently ignored — and the refusal writes no record.
+#[test]
+fn diagnose_refuses_accept_repo_config_before_the_verb() {
+    let (inv, _repo, sidecar) =
+        fixture_repo_config("gate-diagnose-refuse", "backend = \"bubblewrap\"\n", &[]);
+    let (code, _stdout, stderr) =
+        run_binary_with(&inv, &["--accept-repo-config", "diagnose", "egress"]);
+    assert_eq!(code, 2, "stderr: {stderr}");
+    assert!(
+        stderr.contains("--accept-repo-config is not valid with `diagnose`"),
+        "stderr: {stderr}"
+    );
+    assert!(stderr.contains("try `mysbx --help`"), "stderr: {stderr}");
+    assert!(
+        !repo_config_record(&sidecar).exists(),
+        "the refusal created a record"
+    );
+}
+
+/// `watch` sits outside the big refusal arm's verb list like
+/// `diagnose` (D36): same refusal, same no-record guarantee.
+#[test]
+fn watch_refuses_accept_repo_config_before_the_verb() {
+    let (inv, _repo, sidecar) =
+        fixture_repo_config("gate-watch-refuse", "backend = \"bubblewrap\"\n", &[]);
+    let (code, _stdout, stderr) =
+        run_binary_with(&inv, &["--accept-repo-config", "watch", "egress"]);
+    assert_eq!(code, 2, "stderr: {stderr}");
+    assert!(
+        stderr.contains("--accept-repo-config is not valid with `watch`"),
+        "stderr: {stderr}"
+    );
+    assert!(stderr.contains("try `mysbx --help`"), "stderr: {stderr}");
+    assert!(
+        !repo_config_record(&sidecar).exists(),
+        "the refusal created a record"
+    );
+}
+
+#[test]
+fn a_dry_run_with_the_flag_prints_the_acceptance_and_creates_no_record() {
+    // A dry run creates nothing (D9): the acceptance is PRINTED — the
+    // next real run asks again — and no record lands in the sidecar.
+    let (inv, repo, sidecar) = fixture_repo_config(
+        "gate-dry-accept",
+        "backend = \"bubblewrap\"\n",
+        &["--dry-run", "--accept-repo-config"],
+    );
+    let (code, stdout, stderr) = run_gate(&inv, &inv.args);
+    assert_eq!(code, 0, "stderr: {stderr}");
+    assert!(stdout.contains("## accepted"), "{stdout}");
+    assert!(stdout.contains(&repo_config_hash(&repo)), "{stdout}");
+    assert!(
+        !repo_config_record(&sidecar).exists(),
+        "a dry run created a record"
+    );
+}
+
+#[test]
+fn a_real_run_with_the_flag_records_the_raw_bytes_hash() {
+    // The record's exact shape: the sha256 of the file's raw bytes,
+    // sha256sum style (hex, two spaces, the rel path). This unpinned
+    // invocation refuses at the egress channel stage AFTER the gate
+    // records, so the exit code is deliberately dropped — what the
+    // test pins is that the flag makes the gate WRITE the record, not
+    // that the run proceeds.
+    let (inv, _repo, sidecar) = fixture_repo_config(
+        "gate-record",
+        "backend = \"bubblewrap\"\n",
+        &["run", "--accept-repo-config", "--", "true"],
+    );
+    // sha256sum of the fixture's RAW bytes `backend = "bubblewrap"\n`
+    // (trailing newline included), computed off-tree so a regression
+    // in the crate's own sha256 module cannot make gate and test
+    // wrong together.
+    const FIXTURE_SHA256: &str = "c3d0b34cef99c6b60d80a2b279bb8048bb4547a243ef4438f7b711eec77c762e";
+    let (_code, stdout, stderr) = run_gate(&inv, &inv.args);
+    assert!(
+        stdout.contains("## accepted"),
+        "stdout: {stdout} stderr: {stderr}"
+    );
+    assert!(
+        stdout.contains(FIXTURE_SHA256),
+        "the printed acceptance must carry the fixture's digest: {stdout}"
+    );
+    assert!(
+        !stderr.contains("hint.repo-config-not-accepted"),
+        "the flagged run must not refuse the gate: {stderr}"
+    );
+    let record = std::fs::read_to_string(repo_config_record(&sidecar))
+        .unwrap_or_else(|e| panic!("the acceptance record must exist: {e}"));
+    assert_eq!(record, format!("{FIXTURE_SHA256}  .mysbx/config.toml\n"));
+}
+
+#[test]
+fn an_accepted_repo_config_passes_silently_and_leaves_the_record_untouched() {
+    // The known-hash case: the next run, file unchanged, no flag —
+    // the gate passes silently (no acceptance print, no refusal) and
+    // the record is not rewritten.
+    let (inv, _repo, sidecar) = fixture_repo_config(
+        "gate-known",
+        "backend = \"bubblewrap\"\n",
+        &["run", "--accept-repo-config", "--", "true"],
+    );
+    let (_code, _stdout, _stderr) = run_gate(&inv, &inv.args);
+    let record_path = repo_config_record(&sidecar);
+    // Content, not mtime: strictly stronger against coarse timestamp
+    // granularity — a rewrite within one clock tick still shows up.
+    let before = std::fs::read_to_string(&record_path).unwrap();
+
+    let (code, stdout, stderr) = run_gate(&inv, &["--dry-run"]);
+    assert_eq!(code, 0, "stderr: {stderr}");
+    assert!(
+        !stdout.contains("## accepted"),
+        "a known hash prints no acceptance: {stdout}"
+    );
+    assert!(!stderr.contains("repo-config"), "{stderr}");
+
+    let after = std::fs::read_to_string(&record_path).unwrap();
+    assert_eq!(before, after, "the record was rewritten");
+}
+
+#[test]
+fn editing_an_accepted_repo_config_refuses_again_until_it_is_reaccepted() {
+    // Any byte edit — even a comment — changes the digest: the next
+    // run without the flag refuses again, and the flag's re-accept
+    // replaces the record with the NEW hash.
+    let (inv, repo, sidecar) = fixture_repo_config(
+        "gate-edit",
+        "backend = \"bubblewrap\"\n",
+        &["run", "--accept-repo-config", "--", "true"],
+    );
+    let (_code, _stdout, _stderr) = run_gate(&inv, &inv.args);
+    let first = repo_config_hash(&repo);
+
+    let config_path = repo.join(".mysbx").join("config.toml");
+    std::fs::write(&config_path, "backend = \"bubblewrap\"\n# edited\n").unwrap();
+    let (code, stdout, stderr) = run_gate(&inv, &["--dry-run"]);
+    assert_eq!(code, mysbx::EXIT_INFRASTRUCTURE, "stdout: {stdout}");
+    assert!(
+        stderr.contains("hint: hint.repo-config-not-accepted"),
+        "{stderr}"
+    );
+
+    let (_code, _stdout, _stderr) = run_gate(&inv, &["run", "--accept-repo-config", "--", "true"]);
+    let second = repo_config_hash(&repo);
+    assert_ne!(first, second, "the edit must change the digest");
+    let record = std::fs::read_to_string(repo_config_record(&sidecar)).unwrap();
+    assert_eq!(record, format!("{second}  .mysbx/config.toml\n"));
+}
+
+#[test]
+fn once_mode_never_reads_or_accepts_the_repo_config() {
+    // cli.md D22: once-mode reads nothing persistent — no gate, no
+    // in-repo layer. The config is neither read (no acceptance
+    // print, no refusal) nor recorded: the host sidecar carries no
+    // record afterwards.
+    let (inv, _repo, sidecar) =
+        fixture_repo_config("gate-once", "backend = \"bubblewrap\"\n", &["--dry-run"]);
+    // As `spawn_once`, but with the gate's stdin pin: once-mode reads
+    // nothing persistent, yet the pin keeps a tty harness from
+    // ever reaching a prompt path.
+    let (code, stdout, stderr) = run_command(spawn_once_with_stdin(
+        &inv,
+        &["--dry-run"],
+        std::process::Stdio::null(),
+    ));
+    assert_eq!(code, 0, "stderr: {stderr}");
+    assert!(!stdout.contains("## accepted"), "{stdout}");
+    assert!(!stderr.contains("repo-config"), "{stderr}");
+    assert!(!repo_config_record(&sidecar).exists());
+}
+
+#[test]
+fn the_accepted_repo_config_decides_the_run() {
+    // The gate authorizes the layer for a reason: once accepted, the
+    // repo config's keys ride the merge — the dry run's argv carries
+    // the repo layer's allow-domains table.
+    let body =
+        "backend = \"bubblewrap\"\nnetwork = \"proxy-only\"\nallow-domains = [\"api.openai.com\"]\nconnect-ports = [443]\n";
+    let (inv, _repo, sidecar) = fixture_repo_config(
+        "gate-influence",
+        body,
+        &["run", "--accept-repo-config", "--", "true"],
+    );
+    // Accept through a real run: the gate records before the egress
+    // channel checks, so the record lands even though this unpinned
+    // invocation refuses at the channel stage.
+    let (_code, _stdout, _stderr) = run_gate(&inv, &inv.args);
+    assert!(repo_config_record(&sidecar).exists());
+
+    // The channel pins a proxy-only dry run needs (D20): with them
+    // the argv prints — carrying the repo layer's table. The runtime
+    // root is the fixture home's, like every other runtime-dir pin in
+    // this file.
+    let runtime = inv.home.join("runtime");
+    std::fs::create_dir_all(&runtime).unwrap();
+    let mut cmd = spawn_proxy_only(&inv, &["--dry-run"]);
+    cmd.env("XDG_RUNTIME_DIR", &runtime);
+    cmd.stdin(std::process::Stdio::null());
+    let (code, stdout, stderr) = run_command(cmd);
+    assert_eq!(code, 0, "stderr: {stderr}");
+    assert!(
+        stdout.contains("--allow-domain") && stdout.contains("api.openai.com"),
+        "the repo layer's table must ride the argv: {stdout}"
+    );
+}
+
+// ---- the interactive acceptance prompt (cli.md D36) -----------------------
+
+// The gate's prompt fires only with a TERMINAL on stdin (D36: a
+// non-interactive run refuses instead of prompting), and a piped test
+// harness has no terminal to lend — so the interactive tests hand the
+// child a pseudo-terminal as its stdin and answer through the master.
+// The libc bindings are the ones std itself links against; the crate
+// has no dependency to borrow constants from, so the two O_ flags are
+// spelled as their stable Linux values.
+extern "C" {
+    fn posix_openpt(flags: i32) -> i32;
+    fn grantpt(fd: i32) -> i32;
+    fn unlockpt(fd: i32) -> i32;
+    fn ptsname(fd: i32) -> *mut std::os::raw::c_char;
+}
+
+/// [`run_gate`] with a pseudo-terminal on stdin: `answer` is buffered
+/// on the master before the child reads it; `None` sends the pty's
+/// EOF character (Ctrl-D — the canonical-mode line reader turns it
+/// into a zero-byte read, and the gate's `read_line` answers `Ok(0)`).
+/// Dropping the master instead would SIGHUP the child — the hangup is
+/// the pair's, not the read's. Only the gate's own decision (prompt,
+/// answer, record) is under test — the run that follows goes on to
+/// fail wherever this environment fails it, so the exit code is the
+/// caller's to interpret. A missing pseudo-terminal (a build sandbox
+/// without /dev/pts) is a SKIP, not a failure: `None` tells the caller
+/// to step aside.
+fn run_gate_on_pty(
+    inv: &Invocation,
+    args: &[&str],
+    answer: Option<&str>,
+) -> Option<(i32, String, String)> {
+    use std::io::Write;
+    use std::os::unix::io::FromRawFd;
+
+    const O_RDWR: i32 = 2;
+    const O_NOCTTY: i32 = 0o400;
+    let master_fd = unsafe { posix_openpt(O_RDWR | O_NOCTTY) };
+    if master_fd < 0 {
+        eprintln!(
+            "posix_openpt failed ({}): no pty available",
+            std::io::Error::last_os_error()
+        );
+        return None;
+    }
+    let mut master = unsafe { std::fs::File::from_raw_fd(master_fd) };
+    let grant = unsafe { grantpt(master.as_raw_fd()) };
+    if grant != 0 {
+        eprintln!("grantpt failed ({})", std::io::Error::last_os_error());
+        return None;
+    }
+    let unlock = unsafe { unlockpt(master.as_raw_fd()) };
+    if unlock != 0 {
+        eprintln!("unlockpt failed ({})", std::io::Error::last_os_error());
+        return None;
+    }
+    let slave_path = unsafe {
+        std::ffi::CStr::from_ptr(ptsname(master.as_raw_fd()))
+            .to_string_lossy()
+            .into_owned()
+    };
+    let slave = match std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(&slave_path)
+    {
+        Ok(slave) => slave,
+        Err(e) => {
+            eprintln!("cannot open the pty slave {slave_path}: {e}");
+            return None;
+        }
+    };
+
+    let mut cmd = spawn_with_args(inv, args);
+    cmd.stdin(std::process::Stdio::from(slave));
+    match answer {
+        Some(a) => master.write_all(a.as_bytes()).unwrap(),
+        // VEOF: the canonical-mode reader ends the line — the gate's
+        // read_line gets its EOF.
+        None => master.write_all(b"\x04").unwrap(),
+    }
+    Some(run_command(cmd))
+}
+
+#[test]
+fn an_interactive_yes_accepts_and_records_the_repo_config() {
+    // D36: with a terminal on stdin the gate PROMPTS, and an explicit
+    // `y` is an acceptance — the record lands in the sidecar exactly
+    // as the flag's does. The run itself goes on to fail wherever this
+    // environment fails a real run; what is pinned is the prompt and
+    // the record the gate wrote BEFORE the sandbox.
+    let (inv, repo, sidecar) =
+        fixture_repo_config("gate-pty-yes", "backend = \"bubblewrap\"\n", &[]);
+    let Some((_code, stdout, stderr)) = run_gate_on_pty(&inv, &["run", "--", "true"], Some("y\n"))
+    else {
+        eprintln!("skipping: no pseudo-terminal in this environment");
+        return;
+    };
+    assert!(
+        stderr.contains("accept these changes? [y/N] "),
+        "the prompt fired on a terminal stdin: {stderr}"
+    );
+    // First contact: the verdict wording status prints — "not accepted"
+    // — leads the prompt block.
+    assert!(
+        stderr.contains("is not accepted:"),
+        "the first-contact verdict leads the prompt: {stderr}"
+    );
+    assert!(
+        stdout.contains("## accepted"),
+        "the acceptance prints: {stdout} stderr: {stderr}"
+    );
+    assert!(
+        stdout.contains(&repo_config_hash(&repo)),
+        "the printed acceptance carries the digest: {stdout}"
+    );
+    let record = std::fs::read_to_string(repo_config_record(&sidecar))
+        .unwrap_or_else(|e| panic!("the accepted answer must write the record: {e}"));
+    assert_eq!(
+        record,
+        format!("{}  .mysbx/config.toml\n", repo_config_hash(&repo))
+    );
+}
+
+#[test]
+fn an_interactive_answer_other_than_yes_refuses_and_records_nothing() {
+    // D36: only an explicit `y`/`Y`/`yes` accepts — `n`, a bare
+    // newline and EOF (the pty's Ctrl-D) all refuse at the gate,
+    // BEFORE the sandbox starts, so the refusal's exit code IS
+    // assertable here: `70` with the gate's own hint.
+    for (name, answer) in [("no", Some("n\n")), ("empty", Some("\n")), ("eof", None)] {
+        let (inv, _repo, sidecar) = fixture_repo_config(
+            &format!("gate-pty-{name}"),
+            "backend = \"bubblewrap\"\n",
+            &[],
+        );
+        let Some((code, stdout, stderr)) = run_gate_on_pty(&inv, &["run", "--", "true"], answer)
+        else {
+            eprintln!("skipping: no pseudo-terminal in this environment");
+            return;
+        };
+        assert_eq!(code, mysbx::EXIT_INFRASTRUCTURE, "{name}: stdout: {stdout}");
+        assert!(
+            stderr.contains("accept these changes? [y/N] "),
+            "{name}: the prompt fired: {stderr}"
+        );
+        assert!(
+            stderr.contains("was not accepted"),
+            "{name}: the refusal names the answer: {stderr}"
+        );
+        assert!(
+            stderr.contains("hint: hint.repo-config-not-accepted"),
+            "{name}: {stderr}"
+        );
+        assert!(!stdout.contains("## accepted"), "{name}: {stdout}");
+        assert!(
+            !repo_config_record(&sidecar).exists(),
+            "{name}: the refusal created a record"
+        );
+        assert!(
+            !sidecar.join("state").exists(),
+            "{name}: the refusal created state"
+        );
+    }
+}
+
+// ---- the once-mode flag refusal's exit code (cli.md D36) ------------------
+
+/// cli.md D36: `mysbx-once --accept-repo-config` is refused because
+/// the temp root's sidecar would die with the record — and a once-mode
+/// refusal carries the infrastructure code `70` (`once::refuse`), NOT
+/// the usage `2` the plain binary's verb-list refusal prints. The
+/// `--dry-run` keeps the invocation harmless should the refusal ever
+/// regress into an acceptance: a dry run creates nothing.
+#[test]
+fn once_mode_refuses_accept_repo_config_with_the_infrastructure_code() {
+    let (inv, _repo, sidecar) = fixture_repo_config(
+        "gate-once-flag",
+        "backend = \"bubblewrap\"\n",
+        &["--dry-run"],
+    );
+    let mut cmd = spawn_once(&inv, &["--accept-repo-config", "--dry-run"]);
+    cmd.stdin(std::process::Stdio::null());
+    let (code, _stdout, stderr) = run_command(cmd);
+    assert_eq!(
+        code,
+        mysbx::EXIT_INFRASTRUCTURE,
+        "the once refusal is an infrastructure error, not a usage error: {stderr}"
+    );
+    assert!(
+        stderr.contains("mysbx-once: --accept-repo-config is refused in once-mode"),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains("hint: hint.infrastructure"),
+        "the refusal carries the infrastructure hint: {stderr}"
+    );
+    assert!(
+        !repo_config_record(&sidecar).exists(),
+        "the refusal created a record"
+    );
+}
+
+// ---- the parent chain through the binary (config.md D29, v1) --------------
+
+/// config.md D29's v1 single-file rule through the BINARY: an in-repo
+/// config naming a `parent` is refused AT LOAD — after the gate (the
+/// acceptance prints; a dry run writes no record), at the merge — with
+/// exit `70`, the `config-broken` hint and the declaring file named.
+/// Only a unit test covered this before
+/// (`state_broken_on_a_parent_chain_and_says_so`).
+#[test]
+fn a_parent_chain_in_the_repo_config_is_refused_at_load_naming_the_file() {
+    let (inv, repo, _sidecar) =
+        fixture_repo_config("gate-parent", "", &["--dry-run", "--accept-repo-config"]);
+    // The parent lives OUTSIDE the repo root: the containment check
+    // does not fire, so the refusal under test is the single-file rule
+    // itself (the unit test's setup, at the binary level).
+    let parent = repo.parent().unwrap().join("outside-parent.toml");
+    std::fs::write(&parent, "backend = \"nono\"\n").unwrap();
+    let config_path = repo.join(".mysbx").join("config.toml");
+    std::fs::write(&config_path, format!("parent = \"{}\"\n", parent.display())).unwrap();
+
+    let (code, stdout, stderr) = run_gate(&inv, &inv.args);
+    assert_eq!(code, mysbx::EXIT_INFRASTRUCTURE, "stdout: {stdout}");
+    // The GATE accepted — the refusal is the loader's, downstream.
+    assert!(
+        stdout.contains("## accepted"),
+        "the gate passes; the load refuses: {stdout}"
+    );
+    assert!(
+        stderr.contains(&config_path.display().to_string()),
+        "the refusal names the declaring file: {stderr}"
+    );
+    assert!(
+        stderr.contains("names a parent"),
+        "the refusal states the single-file rule: {stderr}"
+    );
+    assert!(
+        stderr.contains("hint: hint.config-broken"),
+        "the loader refusal carries the config-broken hint: {stderr}"
+    );
+}
+
+// ---- the five `status` acceptance states (cli.md D19) ---------------------
+
+/// The exact state phrase `status` prints in its `repo config:` line
+/// (status.rs) — the wording the gate's own refusal messages borrow.
+fn status_repo_config_phrase(repo: &Path) -> String {
+    repo.join(".mysbx")
+        .join("config.toml")
+        .display()
+        .to_string()
+}
+
+#[test]
+fn status_names_the_repo_config_acceptance_state() {
+    // The four non-broken states of the gate's verdict, as `status`
+    // prints them — read-only, exit 0, no record written by the verb.
+    // (The broken state has its own test: it carries the
+    // status/check asymmetry.)
+    for (name, with_config, record, phrase) in [
+        ("absent", false, false, "absent"),
+        ("not-accepted", true, false, "not accepted"),
+        ("accepted", true, true, "accepted"),
+        (
+            "changed",
+            true,
+            true,
+            "changed — a run would re-ask or refuse",
+        ),
+    ] {
+        let (inv, repo, sidecar) = if with_config {
+            fixture_repo_config(&format!("status-{name}"), "backend = \"bubblewrap\"\n", &[])
+        } else {
+            fixture(&format!("status-{name}"), &[])
+        };
+        // A record with the file's CURRENT hash: accepted. A
+        // record with a stale one: changed.
+        if record {
+            let hex = if name == "changed" {
+                "0".repeat(64)
+            } else {
+                repo_config_hash(&repo)
+            };
+            mysbx::repoconfig::write_accepted(&sidecar, &hex).unwrap();
+        }
+        // The verb is read-only: whatever record the SETUP left (or
+        // none at all) must survive `status` byte-identical.
+        let record_before = std::fs::read_to_string(repo_config_record(&sidecar)).ok();
+        let mut cmd = spawn_with_args(&inv, &["status"]);
+        cmd.stdin(std::process::Stdio::null());
+        let (code, stdout, stderr) = run_command(cmd);
+        assert_eq!(
+            code, 0,
+            "{name}: a listing of facts is never a failure — stderr: {stderr}"
+        );
+        assert!(
+            stdout.contains(&format!("{} ({phrase})", status_repo_config_phrase(&repo))),
+            "{name}: the state phrase must be status's exact wording — {stdout}"
+        );
+        assert_eq!(
+            std::fs::read_to_string(repo_config_record(&sidecar)).ok(),
+            record_before,
+            "{name}: status is read-only but changed the record"
+        );
+    }
+}
+
+/// status renders a broken in-repo config and EXCLUDES it from the
+/// merge (exit 0 — the listing answers around it) while `check` still
+/// REFUSES (exit `70`): status reports, check adjudicates — the split
+/// status.rs and check.rs document. Neither verb needs the sandbox:
+/// both only load and analyze.
+#[test]
+fn status_renders_a_broken_repo_config_while_check_still_refuses() {
+    let (inv, repo, sidecar) = fixture_repo_config(
+        "status-broken",
+        "backend = \"nono\"\nunknown_key = 1\n",
+        &[],
+    );
+    // The sidecar names a backend, so the broken repo layer's `nono`
+    // is what would leak into the merge if the layer were NOT excluded.
+    std::fs::write(sidecar.join("config.toml"), "backend = \"bubblewrap\"\n").unwrap();
+
+    let mut cmd = spawn_with_args(&inv, &["status"]);
+    cmd.stdin(std::process::Stdio::null());
+    let (code, stdout, stderr) = run_command(cmd);
+    assert_eq!(code, 0, "status answers around the broken layer: {stderr}");
+    let config_path = status_repo_config_phrase(&repo);
+    assert!(
+        stdout.contains(&format!("{config_path} (broken: ")),
+        "the broken marker leads the state: {stdout}"
+    );
+    assert!(
+        stdout.contains("— excluded from the merge; a run would refuse"),
+        "the exclusion is stated: {stdout}"
+    );
+    assert!(
+        stdout.contains("unknown_key"),
+        "the reason names the parse failure: {stdout}"
+    );
+    // The exclusion, proven: the backend line carries the SIDECAR's
+    // backend — the broken repo layer's `nono` did not ride the merge.
+    assert!(
+        stdout.contains("[sidecar config]") && !stdout.contains("[repo config]"),
+        "the broken layer must be excluded from the merge: {stdout}"
+    );
+    assert!(
+        !stdout.contains("nono"),
+        "the broken layer's content leaked: {stdout}"
+    );
+
+    // The asymmetry: check adjudicates — a broken layer is exactly the
+    // refusal it exists to report.
+    let mut cmd = spawn_with_args(&inv, &["check"]);
+    cmd.stdin(std::process::Stdio::null());
+    let (code, _stdout, stderr) = run_command(cmd);
+    assert_eq!(
+        code,
+        mysbx::EXIT_INFRASTRUCTURE,
+        "check refuses a broken layer: {stderr}"
+    );
+    assert!(
+        stderr.contains(&config_path),
+        "check names the file: {stderr}"
+    );
+    assert!(
+        stderr.contains("hint: hint.config-broken"),
+        "check carries the config-broken hint: {stderr}"
     );
 }
