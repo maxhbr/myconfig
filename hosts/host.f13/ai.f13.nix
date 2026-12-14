@@ -28,6 +28,7 @@
             # read the Maildir a repo sidecar mounts read-only.
             profiles.assistant.extraTools = [
               pkgs.himalaya
+              pkgs.notmuch
               pkgs.dstask
             ]
             # Calendar tooling, like himalaya above: the binaries land on
