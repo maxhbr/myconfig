@@ -8,7 +8,7 @@
 let
   osCfg = config.myconfig.calendar;
 
-  calendarAccountModule = ../myconfig.accounts/calendar-account.nix;
+  calendarAccountModule = ./myconfig.accounts/calendar-account.nix;
 in
 {
   options.myconfig = with lib; {
@@ -105,15 +105,24 @@ in
               accountAddresses =
                 lib.optional (account.address or null != null) account.address ++ (account.aliases or [ ]);
 
+              # `google_calendar` has a fixed endpoint and OAuth instead of
+              # url/credentials: HM forbids `url`, `userName` and
+              # `passwordCommand` for that type (the remote storage carries
+              # only `type`; `tokenFile` etc. land in the `vdirsyncer`
+              # storage via the pair).
               remote =
                 if calendar.remote == null then
                   null
+                else if calendar.remote.type == "google_calendar" then
+                  { inherit (calendar.remote) type; }
                 else
-                  calendar.remote
-                  // {
+                  {
+                    inherit (calendar.remote) type url;
                     userName = defaulted calendar.remote.userName (email.userName or null);
                     passwordCommand = defaulted calendar.remote.passwordCommand (email.passwordCommand or null);
                   };
+
+              isGoogle = calendar.remote != null && calendar.remote.type == "google_calendar";
             in
             lib.recursiveUpdate {
               primary = calendar.primary;
@@ -122,18 +131,21 @@ in
               vdirsyncer = {
                 # `localReadOnly` stays at vdirsyncer's default (writable): a
                 # read-only calendar in khal still gets server-side changes.
-                enable = cfg.syncer == "vdirsyncer" && remote != null && remote.url != null;
+                enable = cfg.syncer == "vdirsyncer" && remote != null && (isGoogle || remote.url != null);
                 inherit (calendar) collections conflictResolution;
                 metadata =
                   if calendar.metadata != null then
                     calendar.metadata
-                  else if remote != null && remote.type == "http" then
+                  else if remote == null || remote.type == "http" then
                     [ ]
                   else
                     [
                       "color"
                       "displayname"
                     ];
+              }
+              // lib.optionalAttrs isGoogle {
+                inherit (calendar.remote) tokenFile clientIdCommand clientSecretCommand;
               };
               khal = {
                 enable = khalEnabled;
@@ -192,28 +204,61 @@ in
             };
           };
 
-          config = lib.mkIf (cfg.enable && config.home.username == myconfig.user) {
-            accounts.calendar = {
-              basePath = cfg.basePath;
-              accounts = homeManagerAccounts;
+          config =
+            let
+              # vdirsyncer's `google_calendar` storage refuses to run without a
+              # collection (unlike caldav, which can discover a single one), and
+              # its OAuth token file must survive reboots to avoid re-consent.
+              assertions = lib.flatten (
+                lib.mapAttrsToList (
+                  name: entry:
+                  let
+                    remote = entry.calendar.remote;
+                    isGoogle = remote != null && remote.type == "google_calendar";
+                    msg =
+                      what: "myconfig.calendar: calendar \"${name}\" has a `google_calendar` remote and needs ${what}.";
+                  in
+                  lib.optionals isGoogle (
+                    lib.optional (entry.calendar.collections == null) {
+                      assertion = false;
+                      message = msg "`collections` (vdirsyncer refuses a collection-less Google storage)";
+                    }
+                    ++ lib.optional (remote.tokenFile == null) {
+                      assertion = false;
+                      message = msg "`remote.tokenFile` (vdirsyncer stores the OAuth token there)";
+                    }
+                    ++ lib.optional (remote.clientIdCommand == null || remote.clientSecretCommand == null) {
+                      assertion = false;
+                      message = msg "`remote.clientIdCommand` and `remote.clientSecretCommand`";
+                    }
+                  )
+                ) allCalendars
+              );
+            in
+            lib.mkIf (cfg.enable && config.home.username == myconfig.user) {
+              inherit assertions;
+
+              accounts.calendar = {
+                basePath = cfg.basePath;
+                accounts = homeManagerAccounts;
+              };
+
+              programs.khal.enable = khalEnabled && haveAccounts;
+
+              programs.vdirsyncer.enable = syncEnabled;
+              services.vdirsyncer = lib.mkIf syncEnabled {
+                enable = true;
+                # mkDefault so an explicit `myconfig.contacts.frequency` wins over
+                # this module's default for the shared timer.
+                frequency = lib.mkDefault cfg.frequency;
+              };
+
+              myconfig.persistence.directories =
+                persistedPaths "priv" ++ lib.optionals syncEnabled [ "${config.xdg.dataHome}/vdirsyncer" ];
+              myconfig.persistence.work-directories = persistedPaths "work";
+              myconfig.persistence.other-directories = persistedPaths "other";
+              myconfig.persistence.cache-directories = persistedPaths "cache";
             };
-
-            programs.khal.enable = khalEnabled && haveAccounts;
-
-            programs.vdirsyncer.enable = syncEnabled;
-            services.vdirsyncer = lib.mkIf syncEnabled {
-              enable = true;
-              # mkDefault so an explicit `myconfig.contacts.frequency` wins over
-              # this module's default for the shared timer.
-              frequency = lib.mkDefault cfg.frequency;
-            };
-
-            myconfig.persistence.directories =
-              persistedPaths "priv" ++ lib.optionals syncEnabled [ "${config.xdg.dataHome}/vdirsyncer" ];
-            myconfig.persistence.work-directories = persistedPaths "work";
-            myconfig.persistence.other-directories = persistedPaths "other";
-            myconfig.persistence.cache-directories = persistedPaths "cache";
-          };
         }
       )
     ];

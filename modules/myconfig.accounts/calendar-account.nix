@@ -36,10 +36,17 @@ in
               type = mkOption {
                 type = types.enum [
                   "caldav"
+                  "google_calendar"
                   "http"
                 ];
                 default = "caldav";
-                description = "The type of the remote storage.";
+                description = ''
+                  The type of the remote storage. `google_calendar` is
+                  Google's CalDAV API via OAuth: it takes `tokenFile`,
+                  `clientIdCommand` and `clientSecretCommand` instead of
+                  `url`, `userName` and `passwordCommand`, and always
+                  synchronizes a `collections` list.
+                '';
               };
 
               url = mkOption {
@@ -47,13 +54,50 @@ in
                 default = null;
                 example = "https://cloud.example.org/remote.php/dav/calendars/jane/";
                 description = ''
-                  The URL of the remote storage. For `caldav`/`carddav` this has
-                  to be the collection home or a single collection: discovery
-                  PROPFINDs it first and, if it does not list collections, falls
-                  back to the `calendar-home-set`/`addressbook-home-set` of the
-                  server's principal, which not every server advertises (the
-                  symptom is `Couldn't find home-set.`). The bare server root
-                  works for `http` feeds only.
+                  The URL of the remote storage. For `caldav` this has to be the
+                  collection home or a single collection: discovery PROPFINDs it
+                  first and, if it does not list collections, falls back to the
+                  `calendar-home-set`/`addressbook-home-set` of the server's
+                  principal, which not every server advertises (the symptom is
+                  `Couldn't find home-set.`). The bare server root works for
+                  `http` feeds only. Not set for `google_calendar`, which has a
+                  fixed API endpoint.
+                '';
+              };
+
+              tokenFile = mkOption {
+                type = types.nullOr types.str;
+                default = null;
+                description = ''
+                  File vdirsyncer persists the Google OAuth token in, required
+                  for `google_calendar`. The file is created on first sync, so it
+                  must live in a persistent tree.
+                '';
+              };
+
+              clientIdCommand = mkOption {
+                type = types.nullOr (types.listOf types.str);
+                default = null;
+                example = [
+                  "pass"
+                  "google/client_id"
+                ];
+                description = ''
+                  Command that prints the Google OAuth client id, required for
+                  `google_calendar`.
+                '';
+              };
+
+              clientSecretCommand = mkOption {
+                type = types.nullOr (types.listOf types.str);
+                default = null;
+                example = [
+                  "pass"
+                  "google/client_secret"
+                ];
+                description = ''
+                  Command that prints the Google OAuth client secret, required
+                  for `google_calendar`.
                 '';
               };
 
@@ -103,7 +147,8 @@ in
         Collections to synchronize. A plain string uses the same name locally and
         remotely; a three-element list is `[ name remoteName localName ]`. With
         collections, each one lives in a subdirectory and khal reads the
-        calendar in discovery mode.
+        calendar in discovery mode. Required for `google_calendar`, whose
+        storage refuses to run without one.
       '';
     };
 
