@@ -5952,6 +5952,73 @@ fn a_writable_mount_over_a_symlinked_sidecar_config_is_refused() {
 }
 
 #[test]
+fn a_writable_mount_over_the_sidecar_dir_is_refused_for_the_acceptance_record() {
+    // config.md D38: the acceptance record is a policy file too. With
+    // `--config` the sidecar's own `config.toml` is NOT the guarded
+    // file, so without the record in the guard set an rw mount of the
+    // sidecar directory would make the record — what turns untrusted
+    // repo content into a configuration layer — writable by the
+    // payload, steering the next run (D7).
+    let (base, repo, sidecar, home, xdg) = policy_pathname_fixture("policy-record");
+    // The sidecar must count as initialized (its `config.toml`
+    // exists) — the config itself comes from the override instead.
+    std::fs::write(sidecar.join("config.toml"), "# sidecar\n").unwrap();
+    std::fs::write(
+        sidecar.join("accepted-repo-config.txt"),
+        format!("{}  .mysbx/config.toml\n", "0".repeat(64)),
+    )
+    .unwrap();
+    // A pre-existing keypair keeps the run off ssh-keygen, which a
+    // degraded uid environment cannot run (the same idiom the detach
+    // tests use).
+    std::fs::create_dir_all(sidecar.join("state").join(".ssh")).unwrap();
+    std::fs::write(
+        sidecar.join("state").join(".ssh").join("id_ed25519"),
+        "-----BEGIN OPENSSH PRIVATE KEY-----\nx\n-----END OPENSSH PRIVATE KEY-----\n",
+    )
+    .unwrap();
+    std::fs::write(
+        sidecar.join("state").join(".ssh").join("id_ed25519.pub"),
+        "ssh-ed25519 AAAATESTTESTTESTTESTTESTTESTTESTTESTTESTTESTTEST mysbx-tests\n",
+    )
+    .unwrap();
+    // The named config file lives OUTSIDE the sidecar, so the sidecar
+    // directory is guarded by nothing but the record.
+    let elsewhere = base.join("elsewhere.toml");
+    std::fs::write(
+        &elsewhere,
+        format!(
+            "backend = \"bubblewrap\"\n{}",
+            rw_mount_toml(&sidecar, "/policy")
+        ),
+    )
+    .unwrap();
+
+    let inv = Invocation {
+        args: Vec::new(),
+        cwd: repo,
+        home,
+        xdg,
+    };
+    let mut cmd = spawn_with_args(&inv, &["--config", &elsewhere.to_string_lossy()]);
+    cmd.env("MYSBX_BWRAP", "/nonexistent-bwrap");
+    let out = cmd.output().expect("failed to spawn the mysbx binary");
+    let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
+    let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
+    assert_eq!(
+        out.status.code(),
+        Some(mysbx::EXIT_INFRASTRUCTURE),
+        "stdout: {stdout}\nstderr: {stderr}"
+    );
+    assert!(
+        stderr.contains("mysbx: ")
+            && stderr.contains("policy file")
+            && stderr.contains("accepted-repo-config.txt"),
+        "the record must be named as the exposed policy file: {stderr}"
+    );
+}
+
+#[test]
 fn a_writable_mount_over_an_intermediate_symlink_component_is_refused() {
     // The symlink need not be the final entry: `<xdg>/mysbx` itself is
     // a link to a directory elsewhere, and an rw mount of `<xdg>`

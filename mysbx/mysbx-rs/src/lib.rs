@@ -4683,11 +4683,25 @@ fn sandbox_pipeline(
     // [`bwrap::PolicyPath`]. Canonicalizing alone would protect the
     // Nix-store target of a Home-Manager-generated user config while
     // leaving the symlink that names it replaceable.
+    // The acceptance record (config.md D38): a `--config` override
+    // leaves the sidecar's own `config.toml` unguarded, so the record —
+    // which turns untrusted repo content into a config layer — must be
+    // guarded on its own (D7). Once mode reads no repo config, so the
+    // record is irrelevant there.
+    let acceptance_record_path = repoconfig::record_path(&repo.sidecar);
+    let acceptance_record_guard = (!matches!(mode, RunMode::Once)).then(|| {
+        (
+            acceptance_record_path.exists(),
+            acceptance_record_path.as_path(),
+        )
+    });
     let policy_paths: Vec<bwrap::PolicyPath> = [
-        (user_config_exists, &user_config_path),
-        (sidecar_config_exists, &sidecar_config_path),
+        Some((user_config_exists, user_config_path.as_path())),
+        Some((sidecar_config_exists, sidecar_config_path.as_path())),
+        acceptance_record_guard,
     ]
     .into_iter()
+    .flatten()
     .filter(|(exists, _)| *exists)
     .map(|(_, path)| trusted_policy(path))
     .collect();

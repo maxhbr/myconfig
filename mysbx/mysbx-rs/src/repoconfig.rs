@@ -19,6 +19,11 @@ pub fn config_path(repo_root: &Path) -> PathBuf {
     repo_root.join(CONFIG_REL_PATH)
 }
 
+/// The acceptance record itself: `<sidecar_dir>/accepted-repo-config.txt`.
+pub fn record_path(sidecar_dir: &Path) -> PathBuf {
+    sidecar_dir.join(RECORD_FILE)
+}
+
 /// The acceptance state of the in-repo config as a READ-ONLY consumer
 /// (`mysbx status`, the tui picker) sees it: what a run's gate would
 /// decide about this exact file, reported without prompting or writing
@@ -110,7 +115,7 @@ pub fn hash_repo_config(path: &Path) -> Result<String, String> {
 /// record is missing, malformed or unreadable — unreadable is treated
 /// as "not accepted" on purpose: the gate fails closed to a re-ask.
 pub fn read_accepted(sidecar_dir: &Path) -> Option<String> {
-    let text = std::fs::read_to_string(sidecar_dir.join(RECORD_FILE)).ok()?;
+    let text = std::fs::read_to_string(record_path(sidecar_dir)).ok()?;
     let mut accepted = None;
     for line in text.lines() {
         let line = line.trim_end();
@@ -135,7 +140,7 @@ pub fn write_accepted(sidecar_dir: &Path, rel_path: &str, hex: &str) -> Result<(
     }
     std::fs::create_dir_all(sidecar_dir)
         .map_err(|e| format!("cannot create {}: {e}", sidecar_dir.display()))?;
-    let record = sidecar_dir.join(RECORD_FILE);
+    let record = record_path(sidecar_dir);
     std::fs::write(&record, format!("{hex}  {rel_path}\n"))
         .map_err(|e| format!("cannot write {}: {e}", record.display()))
 }

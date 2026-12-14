@@ -2764,7 +2764,11 @@ the file's RAW BYTES (the zero-dependency sha256 of `sha256.rs`), not
 of the parsed config, so any edit — a comment, a newline — changes
 the digest and re-asks. A missing, malformed or unreadable record
 reads as "not accepted": the gate fails closed to a re-ask, never to
-acceptance.
+acceptance. The record itself joins the policy-file guard set (D7):
+an `rw` bind that would expose it — including under `--config`, where
+the sidecar's own `config.toml` is no longer the guarded file — is
+refused, because a policy file the sandbox can write steers the NEXT
+run of itself.
 
 **A single file.** A `parent` chain in the in-repo config is refused
 at load, naming the declaring file: the record covers exactly one
