@@ -66,7 +66,7 @@ pub const HINTS: &[Hint] = &[
     },
     Hint {
         id: NO_BACKEND,
-        description: "neither layer names a backend — set `backend` in a config layer",
+        description: "no layer names a backend — set `backend` in a config layer",
     },
     Hint {
         id: BACKEND_UNKNOWN,

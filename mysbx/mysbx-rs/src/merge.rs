@@ -245,7 +245,7 @@ pub struct Merged {
     /// The merged [`Config::must_use_session`] demand (config.md
     /// D35): resolved once from the layers' tri-state values — the
     /// later layer wins where it decided, like `backend` — and
-    /// `false` when neither layer demanded it, so nothing downstream
+    /// `false` when no layer demanded it, so nothing downstream
     /// of the merge may re-decide it. Enforced at start (step 4-bis
     /// in lib.rs): a `true` refuses every run without `--session`.
     pub must_use_session: bool,
@@ -313,7 +313,7 @@ impl Merged {
     /// value` lines, NEWLINE-separated (nix reads the variable IN
     /// ADDITION to its conf files, so on the bwrap backends this
     /// composes with the wrapper-pinned `/etc/nix/nix.conf`). Empty
-    /// when neither layer declared anything — no `NIX_CONFIG` is
+    /// when no layer declared anything — no `NIX_CONFIG` is
     /// set at all then, so nix runs on its defaults (plus the pin).
     /// The key grammar was validated at the schema edge
     /// (config.rs `nix_settings`), the values are taken verbatim —
@@ -667,12 +667,12 @@ fn fold_two(
         // the pinned registry, never a command, so a disagreement is
         // resolved, never refused.
         default_agent: later.default_agent.or(earlier.default_agent),
-        // must-use-session (config.md D35): the later layer wins
+        // must-use-session (config.md D35): the later file wins
         // where it decided, like `backend` — the key refuses a
         // session-less run, an accident barrier over which mount the
-        // run writes, so a disagreement between two trusted layers
-        // is resolved, never refused (the child repo may demand what
-        // the parent host config does not, and the reverse).
+        // run writes, so a disagreement within the pair is resolved,
+        // never refused (the child may demand what the ancestor does
+        // not, and the reverse — D29).
         must_use_session: later.must_use_session.or(earlier.must_use_session),
         // masked/protected (config.md D37): the D15 concatenation
         // rule — the child (sidecar/child in a chain) may only ADD,
@@ -1127,7 +1127,7 @@ fn load_optional(path: &Path, layer: &str) -> Result<Config, Error> {
 /// Resolve one `[[mounts]]` path as written into an absolute host path
 /// (docs/design/config.md D8):
 ///
-/// - `~/…` → against `home` (the invoking user's home; both layers see
+/// - `~/…` → against `home` (the invoking user's home; every layer sees
 ///   the same one),
 /// - relative → against `config_dir`, the directory of the config file
 ///   that declared the path,
@@ -2089,7 +2089,7 @@ mod tests {
     #[test]
     fn nested_virt_merge_table_and_default_off() {
         // The explicit table: any true enables, only explicit falses
-        // keep it off, and both layers silent default to false (D27).
+        // keep it off, and all layers silent default to false (D27).
         let merged = merge(
             Config::default(),
             None,
@@ -2158,9 +2158,9 @@ mod tests {
 
     #[test]
     fn must_use_session_merges_later_layer_wins_and_default_off() {
-        // D35: like `backend` — either layer may set it, the later
-        // (sidecar) layer wins where it decided, and both layers
-        // silent default to false.
+        // D35: like `backend` — any layer may set it, the later layer
+        // wins where it decided (`sidecar.or(repo).or(user)`), and all
+        // layers silent default to false.
         let merged = merge(
             Config::default(),
             None,
@@ -2198,11 +2198,13 @@ mod tests {
         .unwrap();
         assert!(merged.must_use_session, "a sidecar true demands");
 
-        // The sidecar wins when both layers decide — a repo may
-        // demand clone mode even when the host-wide layer does not,
-        // and a repo sidecar may lift a host-wide demand it does
-        // not share (both layers are trusted, D7; the key is an
-        // accident barrier, not a host-access grant).
+        // The later layer wins when several decide
+        // (`sidecar.or(repo).or(user)`) — the sidecar's false lifts a
+        // user-config true here, and a repo may demand clone mode even
+        // when the host-wide layer does not (the trusted layers are
+        // trusted, D7; the in-repo layer speaks after hash acceptance,
+        // D38; the key is an accident barrier, not a host-access
+        // grant).
         let mut u = Config::default();
         u.must_use_session = Some(true);
         let mut s = Config::default();
@@ -2248,7 +2250,7 @@ mod tests {
 
     #[test]
     fn omitted_network_in_both_layers_defaults_to_shared() {
-        // Neither layer mentions `network`: the shared-by-default of
+        // No layer mentions `network`: the shared-by-default of
         // docs/plan.md applies — after the merge, not inside a layer.
         let merged = merge(
             Config::default(),
@@ -2305,11 +2307,11 @@ mod tests {
 
     #[test]
     fn the_multiplexer_defaults_to_none_and_the_sidecar_wins() {
-        // docs/design/config.md D17: the plain shell by default,
-        // either layer may decide, the sidecar wins when both do (like
-        // `backend`) — there is no narrowing rule, because the key
-        // grants no host access, it only selects the interactive
-        // payload.
+        // docs/design/config.md D17: the plain shell by default, any
+        // layer may decide, the later one wins
+        // (`sidecar.or(repo).or(user)`, like `backend`) — there is no
+        // narrowing rule, because the key grants no host access, it
+        // only selects the interactive payload.
         let m = |u: Option<Multiplexer>, s: Option<Multiplexer>| {
             let mut user = Config::default();
             user.multiplexer = u;
@@ -2348,10 +2350,10 @@ mod tests {
 
     #[test]
     fn the_default_agent_is_none_by_default_and_the_sidecar_wins() {
-        // config.md D32: no agent by default, either layer may decide
-        // the KIND, the sidecar wins when both do (like `multiplexer`)
-        // — there is no narrowing rule, because the key selects an
-        // agent of the pinned registry, never a command.
+        // config.md D32: no agent by default, any layer may decide
+        // the KIND, the later one wins (`sidecar.or(repo).or(user)`,
+        // like `multiplexer`) — there is no narrowing rule, because the
+        // key selects an agent of the pinned registry, never a command.
         let m = |u: Option<&str>, s: Option<&str>| {
             let mut user = Config::default();
             user.default_agent = u.map(str::to_owned);
@@ -2378,11 +2380,11 @@ mod tests {
 
     #[test]
     fn the_display_defaults_to_off_and_the_sidecar_wins() {
-        // docs/design/config.md D18: headless by default, either layer
-        // may decide, the sidecar wins when both do (like `backend` and
-        // `multiplexer`) — no narrowing rule, because the channel the key
-        // selects is waypipe-controlled on both ends and exposes
-        // nothing else of the host.
+        // docs/design/config.md D18: headless by default, any layer
+        // may decide, the later one wins (`sidecar.or(repo).or(user)`,
+        // like `backend` and `multiplexer`) — no narrowing rule, because
+        // the channel the key selects is waypipe-controlled on both ends
+        // and exposes nothing else of the host.
         let m = |u: Option<Display>, s: Option<Display>| {
             let mut user = Config::default();
             user.display = u;
@@ -2966,7 +2968,7 @@ mod tests {
     fn nested_mounts_of_both_layers_keep_their_modes() {
         // No mode is derived from a surrounding entry any more (D7):
         // each entry carries its own mode into argv, whatever encloses
-        // it in either layer. Order decides what wins in the sandbox.
+        // it in any layer. Order decides what wins in the sandbox.
         let base = tmpdir("nested-modes");
         let outer = dir(&base, &["outer"]);
         let secret = dir(&outer, &["secret"]);
@@ -3155,7 +3157,7 @@ mod tests {
 
     #[test]
     fn tilde_expands_against_home_in_both_layers() {
-        // One home for both layers: there is one invoking user.
+        // One home for every layer: there is one invoking user.
         let base = tmpdir("tilde-both");
         let home = dir(&base, &["home", "u"]);
         let granted = dir(&home, &[".config", "git"]);
@@ -3768,7 +3770,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(merged.profile.as_deref(), Some("assistant"));
-        // Neither layer: the gate admits every launcher.
+        // No layer: the gate admits every launcher.
         let merged = merge(
             cfg(""),
             None,
@@ -3881,10 +3883,10 @@ mod tests {
 
     #[test]
     fn state_dirs_of_both_layers_concatenate_user_first() {
-        // D15: both layers declare; the user layer's entries come first
-        // (the same layer order as mounts), the sidecar's follow in their
-        // declaration order. Nothing is canonicalized — there is no host
-        // path to resolve.
+        // D15: every layer declares; the user layer's entries come first
+        // (the same layer order as mounts), the later layers' follow in
+        // their declaration order. Nothing is canonicalized — there is
+        // no host path to resolve.
         let merged = merge(
             cfg("state-dirs = [\".local/share/opencode\"]\n"),
             None,
@@ -3906,7 +3908,7 @@ mod tests {
 
     #[test]
     fn state_dir_duplicates_are_dropped_first_occurrence_wins() {
-        // Unlike mounts, a repeated entry is not two binds: both layers
+        // Unlike mounts, a repeated entry is not two binds: two layers
         // naming the same entry is one state directory. The FIRST
         // occurrence is kept, so the order stays the declaration order.
         let merged = merge(
@@ -4004,8 +4006,8 @@ mod tests {
 
     #[test]
     fn allowlist_of_both_layers_concatenates_user_first() {
-        // Same rule as state-dirs: both layers declare, user entries
-        // first, sidecar entries after — order-stable, nothing
+        // Same rule as state-dirs: every layer declares, user entries
+        // first, the later layers' entries after — order-stable, nothing
         // resolved against the host.
         let merged = merge(
             cfg("allow-domains = [\"example.org\"]\nconnect-ports = [443]\nlisten-ports = [8080]\n"), None,
@@ -4041,9 +4043,10 @@ mod tests {
 
     #[test]
     fn host_services_rows_concatenate_user_first_dedupe_by_name() {
-        // D34's merge is D15's: the user layer's rows first, the
-        // sidecar's added, deduplicated BY NAME keeping the first
-        // occurrence. An identical row in both layers is one row.
+        // D34's merge is D15's: the user layer's rows first, the later
+        // layers' added (in-repo, then sidecar), deduplicated BY NAME
+        // keeping the first occurrence. An identical row in two layers
+        // is one row.
         let merged = merge(
             cfg("[[host-services]]\nname = \"a-svc\"\nport = 8080\n"), None,
             cfg(
@@ -4242,7 +4245,7 @@ mod tests {
 
     #[test]
     fn forward_env_stays_empty_when_neither_layer_declares() {
-        // "Neither layer decided" is the empty list, and the CLI reads
+        // "No layer decided" is the empty list, and the CLI reads
         // that as "apply the built-in default" — never as "forward
         // nothing".
         let merged = merge(

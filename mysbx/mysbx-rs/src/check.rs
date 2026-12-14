@@ -194,7 +194,7 @@ fn analyze(repo: &repo::Repo, merged: &Merged, user_file: &Path, sidecar_file: &
         "backend: {}",
         match &merged.backend {
             Some(b) => b.clone(),
-            None => "(none — a run would be refused: neither layer names one)".to_string(),
+            None => "(none — a run would be refused: no layer names one)".to_string(),
         }
     ));
     p(format!(

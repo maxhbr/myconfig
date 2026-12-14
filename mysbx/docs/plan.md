@@ -183,8 +183,9 @@ not a current inventory.
 
 **2a — a generated user config.** LANDED: the module generates
 `$XDG_CONFIG_HOME/mysbx/config.toml` via Home Manager. Agent integrations
-add their declared configuration/state. The two trusted layers still own
-exposure (`config.md` D6/D7); generation does not make a credential safe
+add their declared configuration/state. The configuration layers still
+own exposure (`config.md` D6/D7; the in-repo layer after hash
+acceptance, D38); generation does not make a credential safe
 to expose by default.
 
 **2b — credentials and the model API.** The original tier comparison

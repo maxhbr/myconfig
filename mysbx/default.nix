@@ -2329,10 +2329,11 @@ in
               interactive shell. `mysbx run -- CMD` is unaffected — a
               one-shot command starts no session.
 
-              This is the host-wide DEFAULT: a repository's sidecar
-              config may name another value (or `none`), and it wins
-              — both layers are trusted and the key grants no host
-              access (D7/D17).
+              This is the host-wide DEFAULT: a repository's in-repo
+              config or sidecar config may name another value
+              (or `none`), and the later layer wins — the key grants
+              no host access (D7/D17; the in-repo layer speaks only
+              after hash acceptance, D38).
 
               The selected multiplexer must be available on this host,
               i.e. its package option must be set
@@ -2364,10 +2365,11 @@ in
               tmpfs, and neither the host compositor socket nor
               `$XDG_RUNTIME_DIR` is ever bound.
 
-              This is the host-wide DEFAULT: a repository's sidecar
-              config may name another value (or `off`), and it wins —
-              both layers are trusted and the key grants no host
-              access (D7/D18).
+              This is the host-wide DEFAULT: a repository's in-repo
+              config or sidecar config may name another value
+              (or `off`), and the later layer wins — the key grants
+              no host access (D7/D18; the in-repo layer speaks only
+              after hash acceptance, D38).
 
               `waypipe` needs the wrapper pin, i.e. a non-null
               `display.package` (and, for the podman-gvisor backend, a

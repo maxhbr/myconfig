@@ -35,7 +35,7 @@ Vocabulary, on top of [`../../CONTEXT.md`](../../CONTEXT.md):
 | clone | `<repo>.mysbx/clones/NAME`, bound rw at the repo's own path | `mysbx --session NAME`, `mysbx run --session NAME -- CMD` |
 
 `--session NAME` **implies** clone mode. There is no TOML surface at all:
-no `workspace` key is accepted in either layer (an unknown key is a schema
+no `workspace` key is accepted in any layer (an unknown key is a schema
 error, config.md D11). The live default is not expressible and can
 therefore be neither narrowed nor widened by a file, and a session name is
 a per-run fact, not repository policy — the filesystem layout is the

@@ -234,7 +234,7 @@ pub fn run(args: &[String], dry_run: bool) -> i32 {
             merged.backend.as_deref().unwrap_or_default()
         ),
         (None, _) => {
-            "backend:         (none — a run would be refused: neither layer names one)".to_string()
+            "backend:         (none — a run would be refused: no layer names one)".to_string()
         }
     };
     p(backend_line);

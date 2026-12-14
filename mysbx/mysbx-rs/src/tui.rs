@@ -2868,7 +2868,7 @@ mod tests {
         );
         assert_eq!(set_of(&seeded[7]).current(), "off");
         // The merge's own rule is ANY-ENABLE-WINS (merge.rs, D27):
-        // either layer's `true` enables, either layer's explicit
+        // any layer's `true` enables, any layer's explicit
         // `false` denies only when nothing enabled.
         let seeded = seed(
             rows(&[], &pins(&[])),

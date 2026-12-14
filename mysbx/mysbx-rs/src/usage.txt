@@ -424,7 +424,7 @@ Options:
                 set the pipeline enforces on the configuration, the
                 registry of mysbx-rs/src/backends.rs); anything else
                 is a refused run (exit 70) naming the set, never a silent
-                fallback — and neither layer has to name a backend
+                fallback — and no layer has to name a backend
                 for the flag to select one. `podman-krun` is `podman-gvisor` under
                 the OCI runtime crun built against libkrun — a
                 rootless KVM microVM per run; `krun` drives libkrun
@@ -587,7 +587,7 @@ Hint IDs (cli.md D8's exit-70 refusals, bd myconfig-nj1s):
                                        message
     hint.config-broken                 a configuration layer cannot
                                        be loaded, parsed or merged
-    hint.no-backend                    neither layer names a backend —
+    hint.no-backend                    no layer names a backend —
                                        set `backend` in a config layer
     hint.backend-unknown               the configured or flagged
                                        backend is not in the accepted

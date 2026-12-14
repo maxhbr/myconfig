@@ -549,7 +549,7 @@ fn forward_env_parses_as_a_list_of_variable_names() {
 
 #[test]
 fn forward_env_defaults_to_empty() {
-    // Neither layer declaring means "use the CLI's built-in default
+    // No layer declaring means "use the CLI's built-in default
     // list" (FORWARDED_ENV_VARS, lib.rs) — not "forward nothing".
     let cfg = Config::parse("backend = \"bubblewrap\"\n").unwrap();
     assert!(cfg.forward_env.is_empty());

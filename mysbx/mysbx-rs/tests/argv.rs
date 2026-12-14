@@ -1544,7 +1544,7 @@ fn the_run_form_is_byte_identical_for_every_multiplexer() {
 #[test]
 fn multiplexer_none_keeps_the_interactive_argv_unchanged() {
     // The other half of the byte-compat contract: a merged value of
-    // `none` — the key absent in both layers, or a sidecar that
+    // `none` — the key absent in every layer, or a sidecar that
     // switched a user-config choice off again — gives exactly the
     // pre-existing interactive argv, even with an entry pinned.
     let mut cfg = base(true);
@@ -1611,7 +1611,7 @@ fn golden_waypipe_display_run() {
 #[test]
 fn display_off_is_byte_identical_to_the_pre_d18_argv() {
     // The byte-compat contract: `display = "off"` (and the key absent
-    // from both layers) gives exactly the pre-existing argv, even
+    // from every layer) gives exactly the pre-existing argv, even
     // with a waypipe pin present — the pin is not an opt-in by
     // itself, the config key is.
     let mut cfg = base(true);
@@ -6483,7 +6483,7 @@ fn nono_golden_allowlist() {
     // The core mapping of bd myconfig-6di.2, layered: the allowlist
     // becomes `--allow-domain` per domain in order and
     // `--allow-connect-port` per port. NO daemon socket flag — under
-    // an allowlist neither layer exposes the nix daemon (bd
+    // an allowlist no layer exposes the nix daemon (bd
     // myconfig-nj9): bwrap's `/nix/var/nix` bind is dropped too (the
     // resolver set stays — the proxy and the allowed domains still
     // ride `--share-net`). No `--block-net`, no `--listen-port`

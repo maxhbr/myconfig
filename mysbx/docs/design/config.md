@@ -628,7 +628,7 @@ environment with no tmpfs home) is GONE with that first cut.
 "The host home is not mounted" is enforced, not merely claimed
 (review-3 item 4): a mount source that IS the home (`path = "~/"`, or
 a symlink resolving to it) or CONTAINS it (`path = "/home"`, or a
-checkout root the home lives below) is refused in either layer, before
+checkout root the home lives below) is refused in any layer, before
 grant semantics apply — the merge compares canonicalized paths, so no
 spelling slips past. Subdirectories (`~/.config/git`) stay the
 supported shape. The NixOS assertion on the generated layer checks the
@@ -644,9 +644,10 @@ Rationale, in the order the constraints bite:
 - **Not the host home.** Mounting it would hand the payload `~/.ssh`,
   `~/.aws` and every agent credential in one bind — the exact thing the
   base table refuses. Exposing *parts* of the host home stays what it
-  was: an explicit `[[mounts]]` entry of one of the two trusted layers
-  (D6/D7). Such a mount may point its `dest` into
-  `/mysbx-home` to seed dotfiles (`~/.gitconfig`); the tmpfs is created
+  was: an explicit `[[mounts]]` entry of any layer (D6/D7 — the
+  in-repo layer speaks only after hash acceptance, D38). Such a mount
+  may point its `dest` into `/mysbx-home` to seed dotfiles
+  (`~/.gitconfig`); the tmpfs is created
   before the configured mounts, so they land on top of it. Only
   *below* it, though: a `dest` equal to `/mysbx-home` — or an ancestor
   of it, which on component boundaries is `/` alone — is refused
@@ -1429,11 +1430,12 @@ ports are errors naming the file and the key, never warnings.
 **Merge: concatenate, dedupe first occurrence, order-stable** — the
 same rule as `state-dirs` and `forward-env` (D15), not the mounts rule
 (D7): the user layer's entries first, in declaration order, then the
-sidecar's, then duplicates dropped keeping the FIRST occurrence. The
-order survives to the argv, so the merged allowlist flag sequence
+in-repo config's, then the sidecar's, then duplicates dropped keeping
+the FIRST occurrence. The order survives to the argv, so the merged
+allowlist flag sequence
 stays readable in the `--dry-run` argv and in the `--verbose` step-7a
-`## arg` dump of the executed command. Either layer may declare; the
-sidecar adds domains, it does not override the user layer's.
+`## arg` dump of the executed command. Any layer may declare; a later
+layer adds domains, it does not override an earlier layer's.
 
 **Enforcement is per backend, and a backend that cannot enforce the
 keys refuses the run (exit `70`) rather than accepting and ignoring
@@ -2091,7 +2093,8 @@ stays documented instead of closed.
 
 ### D29: `parent` — configuration inheritance
 
-Either layer may name another TOML file it inherits from:
+The user and sidecar layers may name another TOML file they inherit
+from (the in-repo config is a single file — D38):
 
 ```toml
 parent = "../shared-mysbx.toml"
@@ -2137,7 +2140,7 @@ the check is skipped rather than guessed.
 
 ### D30: `profile` — the launcher a configuration requires, enforced at start
 
-Either layer may name the profile launcher every run of it must
+Any layer may name the profile launcher every run of it must
 start through (bd myconfig-011r):
 
 ```toml
@@ -2210,7 +2213,7 @@ only when set), and the base wrapper's behaviour is unchanged.
 
 ### D32: `default-agent` — the agent an interactive session starts
 
-Either layer may name the agent kind the interactive session of
+Any layer may name the agent kind the interactive session of
 THIS host or repo starts (bd myconfig-fv4h):
 
 ```toml
@@ -2236,12 +2239,13 @@ set, the `backend` refusal's shape. Resolution happens at step 3ab
 of the interactive pipeline, after the merge and before the argv
 build, so `--dry-run` reports the agent a real run would start.
 
-**Precedence: one run beats the layers, the sidecar beats the
-user layer.** `--agent <kind>` (and its `--<kind>` shorthands)
-override both layers for one invocation, `--no-agent` starts the
+**Precedence: one run beats the layers, the later layer wins.**
+`--agent <kind>` (and its `--<kind>` shorthands)
+override every layer for one invocation, `--no-agent` starts the
 session without one, and any two selections in one invocation are a
-usage error naming both (cli.md D32). Between the layers the later
-one wins (the sidecar; in a parent chain, the child — D29), exactly
+usage error naming both (cli.md D32). Between the layers the rule is
+`sidecar.or(repo).or(user)` — the sidecar over the in-repo config
+over the user config (in a parent chain, the child — D29), exactly
 as `backend` and `multiplexer` resolve.
 
 **Scope: interactive payloads only.** A `run -- CMD` starts no
@@ -2345,7 +2349,7 @@ within ONE file is a schema error.
 
 ### D35: `must-use-session` — refuse every run that would mount the repo itself
 
-Either layer may demand clone mode (workspace.md D1): a `true`
+Any layer may demand clone mode (workspace.md D1): a `true`
 refuses every run of this configuration that does not carry
 `--session NAME`, because a live run's one implicit bind is the
 repo itself (D13) — tracked AND untracked files alike:

@@ -962,8 +962,8 @@ fn a_profile_sidecar_refuses_a_mismatched_pin_naming_both() {
 
 #[test]
 fn the_profile_gate_folds_sidecar_wins_and_dry_run_audits_the_refusal() {
-    // The layering (D30): either layer may set `profile`, the
-    // SIDECAR wins on conflict — a user layer demanding `dev`
+    // The layering (D30): any layer may set `profile`, the
+    // later layer wins on conflict — a user layer demanding `dev`
     // does not override the repo's `assistant` — and a `--dry-run`
     // audits the refusal (still 70, nothing created) instead of
     // skipping the gate.
@@ -1029,7 +1029,7 @@ fn a_user_layer_profile_refuses_and_the_parent_chain_carries_it() {
 
 #[test]
 fn a_run_without_any_profile_key_is_untouched_by_the_gate() {
-    // No `profile` key in either layer: the gate decides nothing —
+    // No `profile` key in any layer: the gate decides nothing —
     // a pin set by the environment alone (a stray wrapper variable)
     // is not a configured demand, so the run passes whatever
     // identity it carries.
@@ -1319,8 +1319,8 @@ fn a_must_use_session_demand_admits_a_dry_run_of_a_session_run() {
 
 #[test]
 fn the_must_use_session_gate_folds_sidecar_wins() {
-    // The layering (D35): either layer may set the key and the
-    // SIDECAR wins on conflict — a user layer demanding it
+    // The layering (D35): any layer may set the key and the
+    // later layer wins on conflict — a user layer demanding it
     // host-wide does not force a repo whose sidecar lifts it, and
     // the reverse fold admits the demand a user layer alone wrote.
     let (inv, _, sidecar) = fixture("must-use-session-fold", &["--dry-run"]);
@@ -1832,8 +1832,8 @@ fn the_backend_flag_overrides_both_config_layers() {
 
 #[test]
 fn the_backend_flag_selects_one_on_an_unset_configuration() {
-    // Neither layer names a backend: the flag alone decides (D18,
-    // "neither layer has to name a backend for the flag to select
+    // No layer names a backend: the flag alone decides (D18,
+    // "no layer has to name a backend for the flag to select
     // one"), where without the flag this run is refused with `no
     // backend configured` (D7).
     let (inv, _, _) = fixture("backend-flag-from-nothing", &[]);
@@ -16468,7 +16468,7 @@ fn nono_allowlist_reaches_the_argv() {
     // listen-ports all reach the printed argv with the configured
     // values, in merged order — inside the layered bwrap argv. NO
     // daemon-socket grant, NO `/nix/var/nix` bind: under an allowlist
-    // neither layer exposes the nix daemon (bd myconfig-nj9,
+    // no layer exposes the nix daemon (bd myconfig-nj9,
     // bd myconfig-6di.4.4).
     let (inv, _, sidecar) = fixture("nono-allowlist-argv", &[]);
     std::fs::write(

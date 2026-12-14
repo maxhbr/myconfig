@@ -2779,9 +2779,9 @@ fn sweep_krun_run_dirs(dir: &std::path::Path) -> Result<(), String> {
 }
 
 /// The shared pipeline of the bare form and `run`: resolve the repo, run
-/// the guards, require an initialized sidecar, load and merge both layers,
-/// check the backend, build the argv — then print it (`--dry-run`) or exec
-/// it.
+/// the guards, require an initialized sidecar, load and merge the
+/// configuration layers, check the backend, build the argv — then
+/// print it (`--dry-run`) or exec it.
 ///
 /// Nothing here creates the sidecar (cli.md D13): a run that finds no
 /// sidecar config fails with the `mysbx init` hint.
@@ -3260,8 +3260,8 @@ fn sandbox_pipeline(
 
     let mut cli_set_backend = false;
     // 3a: the `--backend` override (cli.md D18, bd myconfig-veg): the
-    // flag wins over the merged `backend` of both layers, the same
-    // precedence every flag has (D6: flags > sidecar > user >
+    // flag wins over the merged `backend` of every layer, the same
+    // precedence every flag has (D6: flags > sidecar > in-repo > user >
     // defaults) — the CLI is the outermost layer for this key. The
     // layers stay untouched: the override lives for THIS run only,
     // and the next `mysbx` uses the configuration again. The run is
@@ -3297,8 +3297,8 @@ fn sandbox_pipeline(
     }
 
     // 3a. the `--multiplexer` override (cli.md D14): the flag wins over
-    // the merged `multiplexer` of both layers, the same precedence every
-    // flag has (D6: flags > sidecar > user > defaults). The layers stay
+    // the merged `multiplexer` of every layer, the same precedence every
+    // flag has (D6: flags > sidecar > in-repo > user > defaults). The layers stay
     // untouched — the override lives for THIS run only, and the next
     // `mysbx` starts whatever the configuration says again. The value
     // was validated by the parser (one of `Multiplexer::NAMES`), so it
@@ -4349,7 +4349,7 @@ fn sandbox_pipeline(
     // directory per merged `state-dirs` entry under
     // `<sidecar>/state/`, so the rw binds of the argv have an existing
     // source (bwrap needs one) and the payload's writes persist there
-    // across runs. After the merge (the entries come from both layers)
+    // across runs. After the merge (the entries come from every layer)
     // and after every refusal above (a broken configuration creates
     // nothing), and only for a real run — `--dry-run` stays
     // side-effect-free and prints the argv with the would-be sources.
@@ -10055,7 +10055,7 @@ const SIDECAR_TEMPLATE_ROOT: &str = r#"# mysbx sidecar config
 # of the names the build pins (MYSBX_AGENT_NAMES — `pi`, `opencode`,
 # whatever the host registered). Never a command: a layer may say
 # WHICH of the agents this build carries runs, never an argv (D4).
-# The sidecar wins when both layers decide; `--agent <kind>`/`--no-agent`
+# The sidecar wins when several layers decide; `--agent <kind>`/`--no-agent`
 # override the choice for one run.
 #
 # default-agent = "pi"
@@ -10077,8 +10077,8 @@ const SIDECAR_TEMPLATE_ROOT: &str = r#"# mysbx sidecar config
 # `baked` runs the VM backends on their own store disk — an image the
 # Nix wrapper bakes, no host store path enters the sandbox; needs
 # `krun` or `microvm-qemu` and the wrapper's MYSBX_VM_STORE_DISK
-# pin, and is refused on every other backend. When both layers are
-# silent the DEFAULT is `baked` on a pinned host's VM run and
+# pin, and is refused on every other backend. When no layer sets it, the
+# DEFAULT is `baked` on a pinned host's VM run and
 # `host` everywhere else — write the key only to override that.
 #
 # store = "host"                 # host | baked
@@ -10086,7 +10086,7 @@ const SIDECAR_TEMPLATE_ROOT: &str = r#"# mysbx sidecar config
 # Clone-mode demand (D35): refuse every run that would mount the repo
 # itself — a session clone (workspace.md D3) is the only writable bind
 # of a clone run, so untracked secrets (`.env`, git-crypt files) stay
-# out of the sandbox. Either layer may set it; the sidecar wins.
+# out of the sandbox. Any layer may set it; the later one wins.
 #
 # must-use-session = true
 #
@@ -10096,7 +10096,7 @@ const SIDECAR_TEMPLATE_ROOT: &str = r#"# mysbx sidecar config
 # ABSENT entry skipped, never materialized on the host; protected
 # = present paths ro-bound, absent ones skipped. An absent entry
 # is NOT protected against creation: the payload may create it, and
-# mysbx warns once it exists. Both layers declare; the lists concatenate, so a sidecar may only ADD
+# mysbx warns once it exists. Every layer declares; the lists concatenate user → repo → sidecar, so a later layer may only ADD
 # (narrow), never remove. The bind-mount backends enforce both —
 # krun and the microvm backends refuse the run, except the seeded
 # defaults of the host's generated user layer, which travel with

@@ -34,7 +34,7 @@
 # of the names the build pins (MYSBX_AGENT_NAMES — `pi`, `opencode`,
 # whatever the host registered). Never a command: a layer may say
 # WHICH of the agents this build carries runs, never an argv (D4).
-# The sidecar wins when both layers decide; `--agent <kind>`/`--no-agent`
+# The sidecar wins when several layers decide; `--agent <kind>`/`--no-agent`
 # override the choice for one run.
 #
 # default-agent = "pi"
@@ -52,7 +52,7 @@
 # Clone-mode demand (D35): refuse every run that would mount the repo
 # itself — a session clone (workspace.md D3) is the only writable bind
 # of a clone run, so untracked secrets (`.env`, git-crypt files) stay
-# out of the sandbox. Either layer may set it; the sidecar wins.
+# out of the sandbox. Any layer may set it; the later one wins.
 #
 # must-use-session = true
 #
