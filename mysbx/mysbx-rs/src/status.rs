@@ -155,7 +155,7 @@ pub fn run(args: &[String], dry_run: bool) -> i32 {
     // broken USER or SIDECAR config still refuses with `70`: those
     // layers have no acceptance gate to blame, and there is no merge
     // without them. (check/doctor keep refusing on ANY broken layer —
-    // validation is their job; see the comments in check.rs/doctor.rs.)
+    // validation is their job.)
     let home = std::env::var_os("HOME").unwrap_or_default();
     let xdg = std::env::var("XDG_CONFIG_HOME").ok();
     let repo_config_path = crate::repoconfig::config_path(&repo.root);

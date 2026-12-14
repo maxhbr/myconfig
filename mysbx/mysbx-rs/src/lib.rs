@@ -9906,7 +9906,7 @@ fn multiplexer_template(user_value: Option<config::Multiplexer>) -> String {
 /// exists and decides nothing (which is what the merge resolves to
 /// anyway), `None` when it cannot be read or parsed.
 ///
-/// Reads the same path `merge::load_layers` reads — via
+/// Reads the same path `merge::load_layers_ext` reads — via
 /// [`merge::user_config_path`], never a second fallback of its own —
 /// and through the same CHAIN loader (config.md D29): a parent may
 /// decide the multiplexer the user file itself never mentions.
@@ -10594,6 +10594,8 @@ mod tests {
                 name: "svc".into(),
                 earlier_port: 1,
                 later_port: 2,
+                earlier_file: std::path::PathBuf::from("/a/config.toml"),
+                later_file: std::path::PathBuf::from("/b/config.toml"),
             }),
             hints::HOST_SERVICE_CONFLICT
         );

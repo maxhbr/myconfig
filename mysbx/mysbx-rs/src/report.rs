@@ -58,7 +58,7 @@ pub struct Report<'a> {
     /// resolved — `repo::resolve` does not return that — so it says what
     /// it does know: the two paths and whether the sidecar is there.
     pub sidecar_exists: bool,
-    /// The user configuration path `load_layers` used, and whether that
+    /// The user configuration path `load_layers_ext` used, and whether that
     /// file exists (an absent file is an empty layer, not an error).
     pub user_config: &'a Path,
     pub user_config_exists: bool,

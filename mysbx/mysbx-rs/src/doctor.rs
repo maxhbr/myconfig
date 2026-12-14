@@ -2217,10 +2217,9 @@ fn effective_config() -> Result<(merge::Merged, Check), String> {
                     ),
                 )
             } else {
-                // DELIBERATE refusal on any broken layer — unlike
-                // `status`, which answers around a broken in-repo
-                // config: validation IS doctor's job, and the load
-                // error surfaces as this check's own failure.
+                // Deliberate refusal on any broken layer — see the
+                // "A broken IN-REPO config does NOT silence status"
+                // comment in status.rs: validation IS doctor's job.
                 let layers = merge::load_layers_read_only(home, xdg.as_deref(), &repo)
                     .map_err(|e| e.to_string())?;
                 let merged =

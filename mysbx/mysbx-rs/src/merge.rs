@@ -50,7 +50,8 @@
 //!   only after the layers merged.
 //!
 //! A violation of the remaining rules (`[env]`, `network`) is a hard
-//! error naming the offending key and both files — never a warning.
+//! error naming the offending key and the two files of the disagreeing
+//! layer pair — never a warning.
 //!
 //! Every path is *resolved* and canonicalized eagerly, before the merge,
 //! and fails on a missing path (docs/design/config.md D8) — so the error
@@ -449,14 +450,17 @@ pub enum Error {
     /// set to `false` (docs/design/config.md D27) — the same narrowing
     /// violation as [`Error::NetworkUpgrade`].
     NestedVirtUpgrade { message: String },
-    /// Two trusted layers disagree over one `[[host-services]]` name
+    /// Two layers disagree over one `[[host-services]]` name
     /// (docs/design/config.md D34, bd myconfig-db56): the same selector
     /// with two different ports. A merge refusal — either silent
-    /// resolution would drop a row the operator wrote.
+    /// resolution would drop a row the operator wrote. The two files
+    /// are named so the operator sees WHICH layers disagree.
     HostServiceConflict {
         name: String,
         earlier_port: u16,
         later_port: u16,
+        earlier_file: PathBuf,
+        later_file: PathBuf,
     },
     /// A `deny-paths` entry (docs/design/config.md D37) resolves
     /// outside its own `[[mounts]]` row's canonicalized source: a
@@ -515,12 +519,16 @@ impl fmt::Display for Error {
                 name,
                 earlier_port,
                 later_port,
+                earlier_file,
+                later_file,
             } => write!(
                 f,
-                "two configuration layers name the host service `{name}` with \
-                 different ports ({earlier_port} vs {later_port}); a row's name selects \
-                 exactly one forward — align the rows or drop one \
-                 (docs/design/config.md D34)"
+                "{} names the host service `{name}` port {later_port}, but {} \
+                 names it port {earlier_port} — different ports for one name, and \
+                 a row's name selects exactly one forward — align the rows or drop \
+                 one (docs/design/config.md D34)",
+                later_file.display(),
+                earlier_file.display()
             ),
             Error::DenyPathOutsideMount {
                 file,
@@ -652,7 +660,22 @@ fn fold_two(
         allow_domains: dedupe_first_wins(&earlier.allow_domains, &later.allow_domains),
         connect_ports: dedupe_first_wins(&earlier.connect_ports, &later.connect_ports),
         listen_ports: dedupe_first_wins(&earlier.listen_ports, &later.listen_ports),
-        host_services: merge_host_services(&earlier.host_services, &later.host_services)?,
+        host_services: {
+            let earlier_rows: Vec<(HostServiceRow, PathBuf)> = earlier
+                .host_services
+                .iter()
+                .map(|r| (r.clone(), earlier_file.to_path_buf()))
+                .collect();
+            let later_rows: Vec<(HostServiceRow, PathBuf)> = later
+                .host_services
+                .iter()
+                .map(|r| (r.clone(), later_file.to_path_buf()))
+                .collect();
+            merge_host_services(&earlier_rows, &later_rows)?
+                .into_iter()
+                .map(|(row, _file)| row)
+                .collect()
+        },
         memory: later.memory.or(earlier.memory),
         scratch_size: later.scratch_size.or(earlier.scratch_size),
         cpus: later.cpus.or(earlier.cpus),
@@ -704,24 +727,28 @@ fn fold_two(
 /// silent resolution would drop a row the operator wrote, and two
 /// forwards for one selector is a policy the broker argv cannot
 /// express. Identical rows in both layers are the same row — the
-/// first occurrence wins and nothing is lost.
+/// first occurrence wins and nothing is lost. Rows travel attributed
+/// to the file that wrote them, so the refusal names BOTH files.
 fn merge_host_services(
-    earlier: &[HostServiceRow],
-    later: &[HostServiceRow],
-) -> Result<Vec<HostServiceRow>, Error> {
-    let mut rows: Vec<HostServiceRow> = Vec::new();
-    let push = |row: &HostServiceRow, rows: &mut Vec<HostServiceRow>| {
-        if let Some(existing) = rows.iter().find(|r| r.name == row.name) {
+    earlier: &[(HostServiceRow, PathBuf)],
+    later: &[(HostServiceRow, PathBuf)],
+) -> Result<Vec<(HostServiceRow, PathBuf)>, Error> {
+    let mut rows: Vec<(HostServiceRow, PathBuf)> = Vec::new();
+    let push = |(row, file): &(HostServiceRow, PathBuf),
+                rows: &mut Vec<(HostServiceRow, PathBuf)>| {
+        if let Some((existing, existing_file)) = rows.iter().find(|(r, _)| r.name == row.name) {
             if existing.port != row.port {
                 return Err(Error::HostServiceConflict {
                     name: row.name.clone(),
                     earlier_port: existing.port,
                     later_port: row.port,
+                    earlier_file: existing_file.clone(),
+                    later_file: file.clone(),
                 });
             }
             return Ok(());
         }
-        rows.push(row.clone());
+        rows.push((row.clone(), file.clone()));
         Ok(())
     };
     for row in earlier.iter().chain(later.iter()) {
@@ -730,22 +757,13 @@ fn merge_host_services(
     Ok(rows)
 }
 
-/// Load the user config and the sidecar config for `repo`'s sidecar
-/// directory. The user config lives at
+/// The load every production path uses: the user config lives at
 /// `$XDG_CONFIG_HOME/mysbx/config.toml`, falling back to
-/// `~/.config/mysbx/config.toml` when `XDG_CONFIG_HOME` is unset.
-/// A file that does not exist is an *empty layer*; a file that exists but
-/// cannot be read or parsed is a hard error.
-pub fn load_layers(
-    home: &Path,
-    xdg_config_home: Option<&str>,
-    sidecar_dir: &Path,
-) -> Result<LoadedLayers, Error> {
-    load_layers_ext(home, xdg_config_home, sidecar_dir, None, None)
-}
-
-/// [`load_layers`] with the `--config <path>` override (cli.md D31) and
-/// the in-repo config layer. `config_override` names the file whose
+/// `~/.config/mysbx/config.toml` when `XDG_CONFIG_HOME` is unset; a
+/// file that does not exist is an *empty layer*, a file that exists
+/// but cannot be read or parsed is a hard error. Plus the `--config
+/// <path>` override (cli.md D31) and the in-repo config layer.
+/// `config_override` names the file whose
 /// parsed layer REPLACES the
 /// sidecar layer — the sidecar directory itself (state, clones,
 /// `result.json`) is not redirected, only where the second
@@ -887,7 +905,7 @@ pub struct LoadedLayers {
     pub sidecar_files: Vec<(PathBuf, Config)>,
 }
 
-// `Debug` is required by tests that `unwrap_err()` a `load_layers` result.
+// `Debug` is required by tests that `unwrap_err()` a `load_layers_ext` result.
 impl std::fmt::Debug for LoadedLayers {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("LoadedLayers")
@@ -1090,7 +1108,7 @@ pub fn load_layer_chain(
 /// set (a non-absolute value is treated as unset, per the XDG base-dir
 /// spec), otherwise `~/.config`.
 ///
-/// Public because [`load_layers`] is not the only reader: `mysbx init`
+/// Public because [`load_layers_ext`] is not the only reader: `mysbx init`
 /// copies the user layer's `multiplexer` into the sidecar template
 /// (config.md D17) and must resolve the very same path — a second,
 /// hand-written `$XDG_CONFIG_HOME` fallback would be a bug waiting to
@@ -1462,7 +1480,7 @@ fn fold_list<T: Clone + PartialEq>(layers: [&Layer; 3], get: impl Fn(&Config) ->
 ///
 /// Any file may be absent (then that layer contributes nothing) —
 /// absence was already turned into the empty default layer by
-/// `load_layers`. An absent user config is NOT a restriction on the
+/// `load_layers_ext`. An absent user config is NOT a restriction on the
 /// sidecar: it declares its mounts by itself (D7).
 ///
 /// `home` is the invoking user's home, used to expand `~/…` paths in
@@ -1636,13 +1654,25 @@ pub fn merge_layers(set: LayerSet, home: &Path) -> Result<Merged, Error> {
     // the D15 rule — user layer first, later layers add, dedupe by
     // NAME keeping the first occurrence. A name in TWO layers with
     // different ports is a REFUSAL, not a first-win: the disagreement
-    // is between trusted layers over one selector, and either
-    // resolution would silently drop a row the operator wrote. The
-    // layers feed the same conflict-checking accumulation in order,
-    // so every accumulated row is conflict-checked exactly as before.
-    let host_services = three.iter().try_fold(Vec::new(), |acc, l| {
-        merge_host_services(&acc, &l.config.host_services)
-    })?;
+    // is over one selector, and either resolution would silently drop
+    // a row the operator wrote. The layers feed the same
+    // conflict-checking accumulation in order (rows attributed to the
+    // file that wrote them, so the refusal names both files), so every
+    // accumulated row is conflict-checked exactly as before.
+    let host_services: Vec<HostServiceRow> = three
+        .iter()
+        .try_fold(Vec::new(), |acc, l| {
+            let later_rows: Vec<(HostServiceRow, PathBuf)> = l
+                .config
+                .host_services
+                .iter()
+                .map(|r| (r.clone(), l.file.clone()))
+                .collect();
+            merge_host_services(&acc, &later_rows)
+        })?
+        .into_iter()
+        .map(|(row, _file)| row)
+        .collect();
 
     Ok(Merged {
         // backend (cli.md D7: never auto-detected) and every other
@@ -1799,7 +1829,7 @@ mod tests {
         PathBuf::from("/tmp/fake-repo.mysbx/config.toml")
     }
 
-    /// The in-repo config layer's file name (phase 3): distinct from
+    /// The in-repo config layer's file name: distinct from
     /// the sidecar's so the error-message assertions can tell the two
     /// apart.
     fn repo_file() -> PathBuf {
@@ -2768,7 +2798,7 @@ mod tests {
 
     #[test]
     fn load_layers_reads_both_files_and_merges() {
-        // End-to-end through `load_layers`: real files in a fake XDG
+        // End-to-end through `load_layers_ext`: real files in a fake XDG
         // home and sidecar, then merge.
         let base = tmpdir("load-layers");
         let home = dir(&base, &["home"]);
@@ -2789,7 +2819,7 @@ mod tests {
         )
         .unwrap();
 
-        let layers = load_layers(&home, Some(&xdg.to_string_lossy()), &sd).unwrap();
+        let layers = load_layers_ext(&home, Some(&xdg.to_string_lossy()), &sd, None, None).unwrap();
         assert_eq!(layers.user.1, xdg.join("mysbx").join("config.toml"));
         assert_eq!(layers.sidecar.1, sd.join("config.toml"));
         let merged = merge(
@@ -2818,14 +2848,20 @@ mod tests {
         // No XDG_CONFIG_HOME: fall back to ~/.config/mysbx/config.toml,
         // which does not exist here — the user layer is EMPTY, not an
         // error.
-        let layers = load_layers(&home, None, &sd).unwrap();
+        let layers = load_layers_ext(&home, None, &sd, None, None).unwrap();
         assert_eq!(layers.user.0, Config::default());
         assert_eq!(layers.sidecar.0.network, Some(Network::None));
 
         // An XDG_CONFIG_HOME pointing at a directory without a mysbx
         // config: also an empty user layer.
-        let layers =
-            load_layers(&home, Some(&home.join(".config").to_string_lossy()), &sd).unwrap();
+        let layers = load_layers_ext(
+            &home,
+            Some(&home.join(".config").to_string_lossy()),
+            &sd,
+            None,
+            None,
+        )
+        .unwrap();
         assert_eq!(layers.user.0, Config::default());
         assert_eq!(layers.sidecar.0.network, Some(Network::None));
     }
@@ -2839,7 +2875,7 @@ mod tests {
         let xdg = dir(&base, &["xdg"]);
         let sd = dir(&base, &["fake-repo.mysbx"]);
 
-        let layers = load_layers(&home, Some(&xdg.to_string_lossy()), &sd).unwrap();
+        let layers = load_layers_ext(&home, Some(&xdg.to_string_lossy()), &sd, None, None).unwrap();
         assert_eq!(layers.user.0, Config::default());
         assert_eq!(layers.sidecar.0, Config::default());
     }
@@ -2855,7 +2891,7 @@ mod tests {
         std::fs::create_dir_all(xdg.join("mysbx")).unwrap();
         std::fs::write(xdg.join("mysbx").join("config.toml"), "unknown_key = 1\n").unwrap();
 
-        let e = load_layers(&home, Some(&xdg.to_string_lossy()), &sd).unwrap_err();
+        let e = load_layers_ext(&home, Some(&xdg.to_string_lossy()), &sd, None, None).unwrap_err();
         assert!(matches!(e, Error::Load(_)), "{e}");
         assert!(e.to_string().contains("user config"), "{e}");
         assert!(e.to_string().contains("config.toml"), "{e}");
@@ -3320,7 +3356,7 @@ mod tests {
 
     #[test]
     fn load_layers_and_merge_resolve_tilde_and_relative() {
-        // End-to-end through `load_layers`: the user config uses `~/`,
+        // End-to-end through `load_layers_ext`: the user config uses `~/`,
         // the sidecar a path relative to its own directory.
         let base = tmpdir("load-resolve");
         let home = dir(&base, &["home"]);
@@ -3341,7 +3377,7 @@ mod tests {
         )
         .unwrap();
 
-        let layers = load_layers(&home, None, &sd).unwrap();
+        let layers = load_layers_ext(&home, None, &sd, None, None).unwrap();
         let merged = merge(
             layers.user.0,
             None,
@@ -3627,7 +3663,7 @@ mod tests {
         );
         let sd = dir(&base, &["fake-repo.mysbx"]);
         write_cfg(&sd, "config.toml", "network = \"none\"\n");
-        let layers = load_layers(&home, Some(&xdg.to_string_lossy()), &sd).unwrap();
+        let layers = load_layers_ext(&home, Some(&xdg.to_string_lossy()), &sd, None, None).unwrap();
         assert_eq!(
             layers.user_parents,
             vec![xdg.join("mysbx").join("shared.toml")]
@@ -3679,7 +3715,7 @@ mod tests {
             "config.toml",
             "parent = \"../xdg/mysbx/shared.toml\"\n",
         );
-        let layers = load_layers(&home, Some(&xdg.to_string_lossy()), &sd).unwrap();
+        let layers = load_layers_ext(&home, Some(&xdg.to_string_lossy()), &sd, None, None).unwrap();
         assert_eq!(
             layers.user_parents,
             vec![xdg.join("mysbx").join("shared.toml")]
@@ -3882,6 +3918,40 @@ mod tests {
         .unwrap_err();
         assert!(
             matches!(&e, Error::Canonicalize { key, .. } if key.starts_with("git-dirs")),
+            "{e}"
+        );
+    }
+
+    #[test]
+    fn a_dangling_git_dirs_entry_in_the_repo_layer_is_a_hard_error() {
+        // The repo layer's git-dirs never join the approval set (repo-
+        // writable content must not grant its own `.git` binds), but
+        // they still get the full D8 validation: a dangling entry is a
+        // hard error naming the REPO file. Pins the validated-but-not-
+        // approved half of the repo git-dirs handling in
+        // `merge_layers`, so dropping that validation cannot pass
+        // silently.
+        let e = merge(
+            cfg(""),
+            Some((
+                cfg("git-dirs = [\"/nonexistent/in-repo/.git\"]\n"),
+                &repo_file(),
+            )),
+            cfg(""),
+            &user_file(),
+            &sidecar_file(),
+            &no_home(),
+        )
+        .unwrap_err();
+        match &e {
+            Error::Canonicalize { file, key, .. } => {
+                assert_eq!(file, &repo_file());
+                assert!(key.starts_with("git-dirs"), "{key}");
+            }
+            other => panic!("wrong error: {other}"),
+        }
+        assert!(
+            e.to_string().contains(&repo_file().display().to_string()),
             "{e}"
         );
     }
@@ -4093,10 +4163,10 @@ mod tests {
 
     #[test]
     fn host_services_name_conflicts_between_layers_are_a_merge_refusal() {
-        // Two trusted layers disagreeing over one selector is a
-        // REFUSAL, not a first-win: either silent resolution would
-        // drop a row the operator wrote, and two forwards under one
-        // name is a policy the broker argv cannot express.
+        // Two layers disagreeing over one selector is a REFUSAL, not a
+        // first-win: either silent resolution would drop a row the
+        // operator wrote, and two forwards under one name is a policy
+        // the broker argv cannot express. The refusal names BOTH files.
         let e = merge(
             cfg("[[host-services]]\nname = \"a-svc\"\nport = 8080\n"),
             None,
@@ -4106,9 +4176,15 @@ mod tests {
             &no_home(),
         )
         .unwrap_err();
+        let msg = e.to_string();
         assert!(
-            e.to_string().contains("a-svc") && e.to_string().contains("different ports"),
-            "{e}"
+            msg.contains("a-svc") && msg.contains("different ports"),
+            "{msg}"
+        );
+        assert!(
+            msg.contains(&user_file().display().to_string())
+                && msg.contains(&sidecar_file().display().to_string()),
+            "{msg}"
         );
         // The same conflict through the parent chain (fold_two) is
         // the same refusal — the chain folds into the same layer
@@ -4120,9 +4196,15 @@ mod tests {
             &sidecar_file(),
         )
         .unwrap_err();
+        let msg = e.to_string();
         assert!(
-            e.to_string().contains("a-svc") && e.to_string().contains("different ports"),
-            "{e}"
+            msg.contains("a-svc") && msg.contains("different ports"),
+            "{msg}"
+        );
+        assert!(
+            msg.contains(&user_file().display().to_string())
+                && msg.contains(&sidecar_file().display().to_string()),
+            "{msg}"
         );
     }
 
@@ -4431,7 +4513,7 @@ mod tests {
         assert!(e.to_string().contains("not inside the mount source"), "{e}");
     }
 
-    // ---- the in-repo config layer (phase 3) ---------------------------
+    // ---- the in-repo config layer --------------------------------------
 
     #[test]
     fn three_layer_load_puts_the_repo_layer_between_user_and_sidecar() {

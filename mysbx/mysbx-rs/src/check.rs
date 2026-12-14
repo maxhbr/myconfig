@@ -115,11 +115,10 @@ pub fn run(args: &[String], dry_run: bool) -> i32 {
     let layers = match merge::load_layers_read_only(Path::new(&home), xdg.as_deref(), &repo) {
         Ok(l) => l,
         Err(e) => {
-            // DELIBERATE refusal on any broken layer — unlike `status`,
-            // which answers around a broken in-repo config: validation
-            // IS check's job, and a broken layer is exactly the
-            // run-refusal the operator asked about. `status` reports;
-            // `check` adjudicates.
+            // Deliberate refusal on any broken layer — the full
+            // why-unlike-`status` explanation lives in status.rs
+            // (the "A broken IN-REPO config does NOT silence status"
+            // comment): validation IS check's job.
             return crate::hints::refuse(e, crate::hints::CONFIG_BROKEN);
         }
     };
