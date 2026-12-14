@@ -165,7 +165,7 @@ disposable state (D2), not to the host checkout.
 
 ### D4: In a clone run every mount is `ro`; `--rw` is refused; `state-dirs` are off
 
-A clone run uses the **same merged configuration** — both layers plus
+A clone run uses the **same merged configuration** — the layers plus
 flags, cli.md D6, one sandbox definition per repo — but every `[[mounts]]`
 entry and every `--ro` grant is **downgraded to read-only**. The clone is
 the only writable bind of a clone run. Rationale: the configured mounts

@@ -100,8 +100,10 @@ falling back).
 ### T3: seeded from the merge — preselect what a bare run would do
 
 The rows preselect what a bare `mysbx` would do: the picker seeds
-from `load_layers`/`merge` (`merge.rs`), the same merge a run performs
-(the `status` precedent, cli.md D19). Repo resolution is unchanged
+from `load_layers_read_only`/`merge` (`merge.rs`), the same layers a
+run computes — the in-repo layer participating without the
+acceptance gate or a record write (config.md D38); the `status`
+precedent, cli.md D19. Repo resolution is unchanged
 (D1): a cwd that is not a repo is the same `70` refusal every other
 verb gives, before any row renders.
 
@@ -112,7 +114,7 @@ resolves to nothing preselects the `none` pseudo-value, and a
 backend no layer names is the one row with nothing preselected —
 Enter then meets the same "no backend configured" refusal (`70`,
 D8) a bare run meets. Seeding never widens what a run may do: it
-shows the merged values (both layers are trusted, config.md D7) and
+shows the merged values (the layers' rules, config.md D7/D38) and
 offers only the sets of T2.
 
 ### T4: Enter builds a `Flags` and calls `sandbox()`
@@ -292,8 +294,8 @@ never shows a resolution the run would not make.
 
 `on` over a user-layer deny is the one shape the picker's
 override can WIDEN, and the merge's own `NestedVirtUpgrade`
-guard cannot catch it — the guard sees only the two layers, and
-it runs BEFORE the override exists. So the override site
+guard cannot catch it — the guard sees only the config layers,
+and it runs BEFORE the override exists. So the override site
 re-checks exactly that one shape: `Flags::nested_virt =
 Some(true)` while the USER layer's chain folded to
 `nested-virt = false` is a refusal composed like `--backend`'s

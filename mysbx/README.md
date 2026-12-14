@@ -249,6 +249,7 @@ $ mysbx --verbose --dry-run
 ## repo root:      /path/to/the/repo
 ## sidecar:        /path/to/the/repo.mysbx (exists)
 ## user config:    /home/user/.config/mysbx/config.toml (loaded)
+## repo config:    /path/to/the/repo/.mysbx/config.toml (absent — empty layer)
 ## sidecar config: /path/to/the/repo.mysbx/config.toml (loaded)
 ## backend:        bubblewrap
 ## network:        shared (--share-net)

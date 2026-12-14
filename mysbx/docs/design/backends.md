@@ -873,7 +873,8 @@ The spec's shares and selected store disk determine the guest view:
   is what the spike validated, not today's pin-dependent default.
 - **The whole-store share is now OPTIONAL per run (guest-store.md,
   the shipped narrowing).** The `store = "host" | "baked"` config
-  key (either layer, the sidecar wins; when both are silent the
+  key (any layer decides, the later one wins — the three-layer
+  rule of config.md D38; when all layers are silent the
   built-in default resolves `baked` ONLY for `krun`/`microvm-qemu`
   with a NONEMPTY `MYSBX_VM_STORE_DISK`, otherwise `host` —
   `Merged::resolved_store`, mysbx-rs; an explicit choice always
@@ -1108,8 +1109,9 @@ network model is the one bd myconfig-6di.5.5 verified for
   would still have loopback. The bwrap chain additionally
   `--unshare-net`s, so the launcher has an isolated network namespace
   without an external route: neither VMM nor guest could dial out even if a
-  future libkrun version re-introduced a path. Defense in depth,
-  both layers.
+  future libkrun version re-introduced a path. Defense in depth —
+  the guest's missing vsock and the launcher's isolated netns,
+  independently.
 - **`network = "proxy-only"` replaces the implicit vsock with an
   EXPLICIT one — the C3 lift (bd myconfig-n8kv.2 C3, bd
   myconfig-ild7).** The launcher calls
