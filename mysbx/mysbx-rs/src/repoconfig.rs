@@ -53,9 +53,19 @@ pub(crate) enum RepoConfigState {
     /// accepted", never to acceptance.
     NotAccepted,
     /// Present but not loadable — a parse error or the v1 parent-chain
-    /// refusal — so a run would refuse it. The payload is a short
-    /// one-line reason for the report.
-    Broken(String),
+    /// refusal — so a run would refuse it.
+    Broken(BrokenRepoConfig),
+}
+
+/// A broken in-repo config: the offending file AND a one-line reason
+/// that does not repeat it — the report lines print the path
+/// themselves, so a reason carrying it would render the path twice.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct BrokenRepoConfig {
+    /// The in-repo config file that could not be loaded.
+    pub path: PathBuf,
+    /// A short one-line reason WITHOUT the file path.
+    pub reason: String,
 }
 
 /// Compute [`RepoConfigState`] for the in-repo config of `repo_root`
@@ -76,25 +86,70 @@ pub(crate) fn acceptance_state(
     // face, and a run faces the load refusal before any gate could
     // accept the bytes.
     if let Err(e) = crate::merge::load_repo_layer(&config_path, home, Some(repo_root)) {
-        return RepoConfigState::Broken(short_reason(strip_repo_prefix(
-            &e.to_string(),
-            &config_path,
-        )));
+        return RepoConfigState::Broken(broken_from_load_error(&config_path, &e));
     }
     match (hash_repo_config(&config_path), read_accepted(sidecar_dir)) {
         (Ok(h), Some(a)) if a == h => RepoConfigState::Accepted,
         (Ok(_), Some(_)) => RepoConfigState::Changed,
         (Ok(_), None) => RepoConfigState::NotAccepted,
-        (Err(e), _) => RepoConfigState::Broken(short_reason(&e)),
+        (Err(e), _) => RepoConfigState::Broken(BrokenRepoConfig {
+            path: config_path.clone(),
+            reason: short_reason(&e),
+        }),
     }
 }
 
-/// Repo-layer load errors all lead with `<path> (repo config): ` — a
-/// report line already prints the path, so the reason keeps only what
-/// follows the prefix.
-fn strip_repo_prefix<'a>(text: &'a str, config_path: &Path) -> &'a str {
-    text.strip_prefix(&format!("{} (repo config): ", config_path.display()))
-        .unwrap_or(text)
+/// Build the broken state from the loader's error. The structured
+/// variants carry the offending file as a FIELD, so the reason is
+/// rebuilt from the fields without it — never by parsing the Display
+/// output. `Error::Load` carries prose only; the repo layer's load owns
+/// its `"<file> (repo config): "` shape and, for the single file v1
+/// accepts, that file IS `config_path` — so stripping exactly that
+/// prefix is exact, not prose-guessing.
+fn broken_from_load_error(config_path: &Path, e: &crate::merge::Error) -> BrokenRepoConfig {
+    // A chain ancestor (v1 refuses chains, but their load errors can
+    // fire first) names its own file in the reason; the accepted file
+    // itself never appears.
+    let writer = |file: &Path| {
+        if file == config_path {
+            String::new()
+        } else {
+            format!("{}: ", file.display())
+        }
+    };
+    let reason = match e {
+        crate::merge::Error::Canonicalize {
+            file,
+            key,
+            raw,
+            source,
+            ..
+        } => format!(
+            "{}`{key}`: `{raw}` cannot be canonicalized: {source}",
+            writer(file)
+        ),
+        crate::merge::Error::DenyPathOutsideMount {
+            file,
+            raw,
+            mount,
+            resolved,
+            ..
+        } => format!(
+            "{}deny-paths `{raw}` resolves to {}, outside the mount source {}",
+            writer(file),
+            resolved.display(),
+            mount.display()
+        ),
+        crate::merge::Error::Load(m) => m
+            .strip_prefix(&format!("{} (repo config): ", config_path.display()))
+            .unwrap_or(m)
+            .to_owned(),
+        other => other.to_string(),
+    };
+    BrokenRepoConfig {
+        path: config_path.to_path_buf(),
+        reason: short_reason(&reason),
+    }
 }
 
 /// A one-line, length-capped shortening of a load error, for report
@@ -340,22 +395,46 @@ mod tests {
     #[test]
     fn state_broken_on_an_unparseable_config() {
         let (root, sidecar) = scratch_repo_with_config("state-broken", "unknown_key = 1\n");
-        match state_of(&root, &sidecar) {
-            RepoConfigState::Broken(reason) => {
-                assert!(!reason.is_empty(), "the reason must say something");
-                assert!(
-                    reason.lines().count() == 1,
-                    "the reason is one line: {reason}"
-                );
-                // The report line prints the path itself: the reason
-                // must not repeat it.
-                assert!(
-                    !reason.contains(config_path(&root).display().to_string().as_str()),
-                    "{reason}"
-                );
-            }
+        let broken = match state_of(&root, &sidecar) {
+            RepoConfigState::Broken(b) => b,
             other => panic!("expected Broken, got {other:?}"),
-        }
+        };
+        // The report line prints the path itself: the reason must not
+        // repeat it — this is the `(repo config)`-prefixed `Error::Load`
+        // shape (a parse refusal).
+        assert_reason_without_path(&broken, &root);
+        assert!(!broken.reason.is_empty(), "the reason must say something");
+        let _ = std::fs::remove_dir_all(&root);
+        let _ = std::fs::remove_dir_all(&sidecar);
+    }
+
+    #[test]
+    fn state_broken_on_a_dangling_mount_and_git_dirs_without_the_path() {
+        // The `Error::Canonicalize` shape: its Display leads with the
+        // file but NOT with the `(repo config)` prefix, so the reason
+        // must be rebuilt from the error's fields — the report line
+        // prints the path and must not get it twice.
+        let (root, sidecar) = scratch_repo_with_config(
+            "state-broken-canon",
+            "[[mounts]]\npath = \"no-such-dir-xyz\"\ndest = \"/mnt/x\"\n",
+        );
+        let broken = match state_of(&root, &sidecar) {
+            RepoConfigState::Broken(b) => b,
+            other => panic!("expected Broken, got {other:?}"),
+        };
+        assert_reason_without_path(&broken, &root);
+        assert!(broken.reason.contains("mounts"), "{}", broken.reason);
+        let _ = std::fs::remove_dir_all(&root);
+        let _ = std::fs::remove_dir_all(&sidecar);
+
+        let (root, sidecar) =
+            scratch_repo_with_config("state-broken-gitdirs", "git-dirs = [\"no-such-dir-xyz\"]\n");
+        let broken = match state_of(&root, &sidecar) {
+            RepoConfigState::Broken(b) => b,
+            other => panic!("expected Broken, got {other:?}"),
+        };
+        assert_reason_without_path(&broken, &root);
+        assert!(broken.reason.contains("git-dirs"), "{}", broken.reason);
         let _ = std::fs::remove_dir_all(&root);
         let _ = std::fs::remove_dir_all(&sidecar);
     }
@@ -381,11 +460,33 @@ mod tests {
             ),
         )
         .unwrap();
-        match state_of(&root, &base.join("sidecar")) {
-            RepoConfigState::Broken(reason) => assert!(reason.contains("parent"), "{reason}"),
+        let broken = match state_of(&root, &base.join("sidecar")) {
+            RepoConfigState::Broken(b) => b,
             other => panic!("expected Broken, got {other:?}"),
-        }
+        };
+        // The parent-chain refusal: the `(repo config)`-prefixed
+        // `Error::Load` shape.
+        assert_reason_without_path(&broken, &root);
+        assert!(broken.reason.contains("parent"), "{}", broken.reason);
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// The invariant every Broken reason shares: one line, and no
+    /// repetition of the config's own path (the report line prints it).
+    fn assert_reason_without_path(broken: &BrokenRepoConfig, root: &Path) {
+        let path = config_path(root).display().to_string();
+        assert!(
+            !broken.reason.contains(&path),
+            "the reason must not repeat the path ({path}): {}",
+            broken.reason
+        );
+        assert_eq!(
+            broken.reason.lines().count(),
+            1,
+            "the reason is one line: {}",
+            broken.reason
+        );
+        assert_eq!(broken.path, config_path(root));
     }
 
     #[test]

@@ -208,8 +208,13 @@ pub fn run(args: &[String], dry_run: bool) -> i32 {
             "changed — a run would re-ask or refuse".to_owned()
         }
         crate::repoconfig::RepoConfigState::NotAccepted => "not accepted".to_owned(),
-        crate::repoconfig::RepoConfigState::Broken(reason) => {
-            format!("broken: {reason} — excluded from the merge; a run would refuse")
+        // The reason never repeats the path: the `repo config:` line
+        // prints it itself.
+        crate::repoconfig::RepoConfigState::Broken(b) => {
+            format!(
+                "broken: {} — excluded from the merge; a run would refuse",
+                b.reason
+            )
         }
     };
     p(format!(
