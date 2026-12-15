@@ -3409,7 +3409,7 @@ fn sandbox_pipeline(
             None => merged.default_agent.clone(),
         };
         match selected {
-            Some(kind) => match resolve_agent(&kind) {
+            Some(kind) => match resolve_agent(&kind, None) {
                 Ok(agent) => Some(agent),
                 Err(msg) => {
                     return crate::hints::refuse(msg, crate::hints::AGENT_UNKNOWN);
@@ -8463,7 +8463,7 @@ fn pinned_agent_names() -> Vec<String> {
 /// spelled by a flag or a layer, and the agent it names is not part
 /// of this build: never a fallback to a shell, for the same reason a
 /// missing multiplexer pin is a refused run.
-fn resolve_agent(kind: &str) -> Result<bwrap::Agent, String> {
+fn resolve_agent(kind: &str, prompt: Option<&str>) -> Result<bwrap::Agent, String> {
     let names = pinned_agent_names();
     if names.is_empty() {
         return Err(format!(
@@ -8499,21 +8499,34 @@ fn resolve_agent(kind: &str) -> Result<bwrap::Agent, String> {
             format!("the agent `{kind}` cannot start: `[{kind}]` has no `command` string")
         })?
         .to_owned();
-    let args = match entry.get("args") {
-        Some(value) => value
+    let strings = |key: &str| -> Result<Vec<String>, String> {
+        let Some(value) = entry.get(key) else {
+            return Ok(Vec::new());
+        };
+        value
             .as_array()
             .ok_or_else(|| {
-                format!("the agent `{kind}` cannot start: `[{kind}]` args must be an array")
+                format!("the agent `{kind}` cannot start: `[{kind}]` {key} must be an array")
             })?
             .iter()
             .map(|v| {
                 v.as_str().map(str::to_owned).ok_or_else(|| {
-                    format!("the agent `{kind}` cannot start: `[{kind}]` args must be strings")
+                    format!("the agent `{kind}` cannot start: `[{kind}]` {key} must be strings")
                 })
             })
-            .collect::<Result<Vec<_>, _>>()?,
-        None => Vec::new(),
+            .collect()
     };
+    let mut args = strings("args")?;
+    if let Some(message) = prompt {
+        let headless = strings("prompt-args")?;
+        if headless.is_empty() {
+            return Err(format!(
+                "agent `{kind}` has no headless prompt-args in {file}"
+            ));
+        }
+        args.extend(headless);
+        args.push(message.to_owned());
+    }
     Ok(bwrap::Agent {
         kind: kind.to_owned(),
         command,

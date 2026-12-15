@@ -1653,6 +1653,11 @@ in
       # against this command. The bare name resolves from the sandbox
       # PATH (`extraTools` above carries the package).
       agents.pi.command = lib.mkDefault "pi";
+      agents.pi.promptArgs = lib.mkDefault [
+        "-p"
+        "--no-session"
+        "--"
+      ];
       defaultAgent = lib.mkDefault "pi";
       config.mounts = mysbxPiMounts;
       config.env.PI_JAIL_MARKER = "1";

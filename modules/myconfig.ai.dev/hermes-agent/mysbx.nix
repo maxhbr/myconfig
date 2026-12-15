@@ -103,6 +103,10 @@ in
       # exec), NOT `bin/hermes-acp` — an interactive session starts
       # the plain CLI.
       agents.hermes.command = "hermes";
+      agents.hermes.promptArgs = [
+        "chat"
+        "-q"
+      ];
 
       # The podman backends run the image's own `/bin`, so the launcher has
       # to be baked in rather than added to the sandbox PATH.
