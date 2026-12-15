@@ -47,6 +47,9 @@ impl Options {
     }
 }
 
+pub(super) const ONLY_BACKEND: &str = "bubblewrap";
+pub(super) const MAX_TIMEOUT: u64 = u32::MAX as u64;
+
 fn infrastructure(error: impl std::fmt::Display) -> i32 {
     hints::refuse(format_args!("task: {error}"), hints::INFRASTRUCTURE)
 }
@@ -83,14 +86,14 @@ pub(crate) fn command(flags: Flags, args: &[String]) -> i32 {
         || flags.accept_repo_config
         || flags.detach
         || flags.detachable
-        || flags.timeout.is_some_and(|t| t > u32::MAX as u64)
+        || flags.timeout.is_some_and(|t| t > MAX_TIMEOUT)
     {
         return usage();
     }
-    if flags.backend.as_deref().is_some_and(|b| b != "bubblewrap") {
+    if flags.backend.as_deref().is_some_and(|b| b != ONLY_BACKEND) {
         return hints::refuse("task supports only bubblewrap", hints::BACKEND_UNKNOWN);
     }
-    flags.backend = Some("bubblewrap".into());
+    flags.backend = Some(ONLY_BACKEND.into());
     let Some(dir) = options.dir else {
         return usage();
     };

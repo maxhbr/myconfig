@@ -4,6 +4,7 @@
 
 mod background;
 mod command;
+mod description;
 pub(crate) use command::{command, Options, Request};
 
 use crate::result::{epoch_secs, iso8601, quote, State};
