@@ -50,6 +50,7 @@ pub mod session;
 pub mod sessionverbs;
 pub mod sha256;
 pub mod status;
+pub mod task;
 
 use std::path::Path;
 pub mod toml;
