@@ -2973,6 +2973,9 @@ in
         fish --no-execute ${pkg}/share/fish/vendor_completions.d/mysbx-task.fish
         ${pkg}/bin/mysbx-task status "$TMPDIR" 2>task-error && fail "unexpected task status"
         grep -q 'task:' task-error || fail "mysbx-task did not dispatch the task verb"
+        grep -q -- '-l toml' "$installed" || fail "no completion for --toml"
+        grep -q -- "__mysbx_in_task_options" "$installed" \
+          || fail "task options are not disabled for the exclusive --toml form"
 
         # the installed files are the maintained sources, byte for byte
         cmp ${completion} "$installed" || fail "installed completion differs from ${completion}"
