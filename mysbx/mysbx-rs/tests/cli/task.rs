@@ -436,3 +436,135 @@ fn waited_task_records_failure_and_logs_both_streams() {
         .join("repo.mysbx")
         .exists());
 }
+
+fn fixture_toml(name: &str, script: &str) -> (Invocation, PathBuf, PathBuf) {
+    let (inv, dir) = fixture_task(name, script);
+    let base = inv.cwd.parent().unwrap().to_path_buf();
+    let bundle = base.join("bundle");
+    fs::create_dir_all(bundle.join("inputs")).unwrap();
+    fs::create_dir(&bundle.join("output")).unwrap();
+    fs::write(bundle.join("instructions.md"), "Complete the task.").unwrap();
+    let toml = bundle.join("task.toml");
+    fs::write(
+        &toml,
+        r#"agent = "pi"
+dir = "output"
+ro = ["inputs"]
+prompt-file = "instructions.md"
+"#,
+    )
+    .unwrap();
+    (inv, dir, toml)
+}
+
+fn toml_cmd(inv: &Invocation, toml: &Path) -> Command {
+    let base = inv.cwd.parent().unwrap();
+    let mut cmd = spawn_with_args(inv, &["task", "--toml", toml.to_str().unwrap()]);
+    cmd.env("MYSBX_BWRAP", base.join("bwrap"))
+        .env("MYSBX_AGENT_NAMES", "pi other")
+        .env("MYSBX_AGENTS_FILE", base.join("agents.toml"))
+        .env("MYSBX_SSH_KEYGEN", fake_ssh_keygen(base));
+    cmd
+}
+
+#[test]
+fn toml_task_runs_from_a_relocated_bundle_against_the_checkout() {
+    let (inv, _dir, toml) = fixture_toml("toml-relocate", "exit 0");
+    let base = inv.cwd.parent().unwrap();
+    let moved = base.join("moved-bundle");
+    fs::rename(base.join("bundle"), &moved).unwrap();
+    let (code, out, err) = run_command(toml_cmd(&inv, &moved.join("task.toml")));
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(
+        out.trim(),
+        moved.join("output/status.json").to_str().unwrap()
+    );
+    for _ in 0..100 {
+        if mysbx::task::status(&moved.join("output")).unwrap() != "running" {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    assert_eq!(
+        mysbx::task::status(&moved.join("output")).unwrap(),
+        "completed"
+    );
+    assert!(!base.join("bundle").exists());
+}
+
+#[test]
+fn toml_task_rejects_any_cli_parameters() {
+    let (inv, _dir, toml) = fixture_toml("toml-exclusive", "exit 0");
+    let path = toml.to_str().unwrap();
+    for args in [
+        vec!["task", "--toml", path, "--wait"],
+        vec!["task", "--wait", "--toml", path],
+        vec!["task", "--toml", path, "--agent", "other"],
+        vec!["--verbose", "task", "--toml", path],
+        vec!["task", "--toml", path, "--dry-run"],
+    ] {
+        let mut cmd = spawn_with_args(&inv, &args);
+        let base = inv.cwd.parent().unwrap();
+        cmd.env("MYSBX_BWRAP", base.join("bwrap"));
+        let (code, _, _) = run_command(cmd);
+        assert_eq!(code, 2, "{args:?}");
+    }
+}
+
+#[test]
+fn toml_dry_run_prints_resolved_argv_without_creating_files() {
+    let (inv, _dir, toml) = fixture_toml("toml-dry", "exit 0");
+    let out = fs::read_to_string(&toml)
+        .unwrap()
+        .replace("dir = \"output\"", "dir = \"output\"\ndry-run = true");
+    fs::write(&toml, out).unwrap();
+    let (code, out, err) = run_command(toml_cmd(&inv, &toml));
+    assert_eq!(code, 0, "{err}");
+    let bundle = toml.parent().unwrap();
+    assert!(out.contains(&format!(
+        "--ro-bind\n{0}\n{0}\n",
+        bundle.join("inputs").display()
+    )));
+    assert!(out.contains(&format!(
+        "--bind\n{0}\n{0}\n",
+        bundle.join("output").display()
+    )));
+    assert!(out.contains("Complete the task."));
+    assert_eq!(fs::read_dir(bundle.join("output")).unwrap().count(), 0);
+}
+
+#[test]
+fn toml_supervisor_refuses_a_digest_mismatch() {
+    let (inv, _dir, toml) = fixture_toml("toml-digest", "exit 0");
+    let output = toml.parent().unwrap().join("output");
+    let (caller, supervisor) = std::os::unix::net::UnixStream::pair().unwrap();
+    let mut cmd = toml_cmd(&inv, &toml);
+    cmd.env("MYSBX_TASK_DIR", output.to_str().unwrap())
+        .env("MYSBX_TASK_DIGEST", "stale")
+        .stdin(std::os::fd::OwnedFd::from(supervisor))
+        .stderr(std::process::Stdio::piped());
+    let out = cmd.output().unwrap();
+    drop(caller);
+    assert_eq!(out.status.code(), Some(70));
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        err.contains("task description changed during startup"),
+        "{err}"
+    );
+}
+
+#[test]
+fn toml_rejects_invalid_schema_with_usage_exit() {
+    let (inv, _dir, toml) = fixture_toml("toml-schema", "exit 0");
+    let output = toml.parent().unwrap().join("output");
+    for content in [
+        "dir = \"output\"\nprompt = \"x\"\nwrong = 1\n",
+        "dir = \"../escape\"\nprompt = \"x\"\n",
+        "dir = \"\"\nprompt = \"x\"\n",
+    ] {
+        fs::write(&toml, content).unwrap();
+        let (code, _, err) = run_command(toml_cmd(&inv, &toml));
+        assert_eq!(code, 2, "{content}: {err}");
+        assert_eq!(fs::read_dir(&output).unwrap().count(), 0);
+    }
+}

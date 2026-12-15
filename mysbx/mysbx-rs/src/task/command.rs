@@ -139,7 +139,11 @@ pub(crate) fn toml_command(flags: Flags, args: &[String]) -> i32 {
     };
     let loaded = match description::Description::load(Path::new(file), Path::new(&home)) {
         Ok(loaded) => loaded,
-        Err(error) => return infrastructure(error),
+        Err(description::LoadError::Schema(error)) => {
+            diagnostic!("mysbx: {error}");
+            return 2;
+        }
+        Err(description::LoadError::Runtime(error)) => return infrastructure(error),
     };
     let digest = loaded.digest();
     let description = loaded.description;
@@ -170,13 +174,17 @@ pub(crate) fn toml_command(flags: Flags, args: &[String]) -> i32 {
 }
 
 fn handshake(output: &Path, detached: bool, digest: Option<&str>) -> Result<Option<i32>, i32> {
+    let marker = std::env::var_os(background::MARKER);
     if !detached {
+        if digest.is_some() && marker.is_some() {
+            return Err(infrastructure("task execution mode changed at startup"));
+        }
         return Ok(None);
     }
     let Some(path) = output.to_str() else {
         return Err(infrastructure("--dir path must be UTF-8"));
     };
-    match std::env::var_os(background::MARKER) {
+    match marker {
         Some(marker) if marker == path => {
             background::channel()
                 .map_err(|e| infrastructure(format_args!("invalid supervisor socket: {e}")))?;

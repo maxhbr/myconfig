@@ -4,6 +4,7 @@
 use super::command::{MAX_TIMEOUT, ONLY_BACKEND};
 use crate::config::valid_agent_kind;
 use crate::toml::{self, Table, Value};
+use std::fmt;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Component, Path, PathBuf};
 
@@ -39,30 +40,59 @@ fn string_value(value: &Value, key: &str) -> Result<String, String> {
     Ok(value.to_owned())
 }
 
-fn path(value: &Value, key: &str) -> Result<String, String> {
+fn path(value: &Value, key: &str) -> Result<String, LoadError> {
     let value = string_value(value, key)?;
     if value.is_empty() {
-        return Err(format!("`{key}` must be a nonempty path"));
+        return Err(LoadError::Schema(format!(
+            "`{key}` must be a nonempty path"
+        )));
     }
     Ok(value)
 }
 
-fn string(table: &Table, key: &str) -> Result<Option<String>, String> {
+fn string(table: &Table, key: &str) -> Result<Option<String>, LoadError> {
     table
         .get(key)
-        .map(|value| string_value(value, key))
+        .map(|value| string_value(value, key).map_err(LoadError::Schema))
         .transpose()
 }
 
-fn boolean(table: &Table, key: &str) -> Result<bool, String> {
+fn boolean(table: &Table, key: &str) -> Result<bool, LoadError> {
     table
         .get(key)
         .map(|value| {
             value
                 .as_bool()
-                .ok_or_else(|| format!("`{key}` must be a boolean"))
+                .ok_or_else(|| LoadError::Schema(format!("`{key}` must be a boolean")))
         })
         .unwrap_or(Ok(false))
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum LoadError {
+    Schema(String),
+    Runtime(String),
+}
+
+impl fmt::Display for LoadError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Schema(message) | Self::Runtime(message) => f.write_str(message),
+        }
+    }
+}
+
+// Parse validation defaults to Schema; filesystem and mount refusals use Runtime.
+impl From<String> for LoadError {
+    fn from(message: String) -> Self {
+        Self::Schema(message)
+    }
+}
+
+impl From<&str> for LoadError {
+    fn from(message: &str) -> Self {
+        Self::Schema(message.to_owned())
+    }
 }
 
 pub(super) struct Loaded {
@@ -133,7 +163,7 @@ fn display_path(path: &Path) -> Result<String, String> {
         .ok_or_else(|| format!("{}: path must be UTF-8", path.display()))
 }
 
-fn contained(base: &Path, raw: &str, key: &str) -> Result<PathBuf, String> {
+fn contained(base: &Path, raw: &str, key: &str) -> Result<PathBuf, LoadError> {
     let relative = Path::new(raw);
     if relative.is_absolute()
         || raw.starts_with('~')
@@ -141,57 +171,77 @@ fn contained(base: &Path, raw: &str, key: &str) -> Result<PathBuf, String> {
             .components()
             .any(|c| !matches!(c, Component::Normal(_) | Component::CurDir))
     {
-        return Err(format!(
-            "`{key}` must be a relative path inside the task bundle"
-        ));
+        return Err(format!("`{key}` must be a relative path inside the task bundle").into());
     }
     let resolved = base.join(relative);
     let canonical = std::fs::canonicalize(&resolved)
-        .map_err(|e| format!("`{key}`: {}: {e}", resolved.display()))?;
+        .map_err(|e| LoadError::Runtime(format!("`{key}`: {}: {e}", resolved.display())))?;
     if !canonical.starts_with(base) {
-        return Err(format!("`{key}` must resolve inside the task bundle"));
+        return Err(LoadError::Runtime(format!(
+            "`{key}` must resolve inside the task bundle"
+        )));
     }
     Ok(canonical)
 }
 
 impl Description {
-    pub(super) fn load(file: &Path, home: &Path) -> Result<Loaded, String> {
-        let file = std::fs::canonicalize(file).map_err(|e| format!("{}: {e}", file.display()))?;
-        let text = read_regular(&file, "task description", 131072)?;
-        let mut description = Self::parse(&text).map_err(|e| format!("{}: {e}", file.display()))?;
+    pub(super) fn load(file: &Path, home: &Path) -> Result<Loaded, LoadError> {
+        let file = std::fs::canonicalize(file)
+            .map_err(|e| LoadError::Runtime(format!("{}: {e}", file.display())))?;
+        let text = read_regular(&file, "task description", 131072).map_err(LoadError::Runtime)?;
+        let mut description = Self::parse(&text).map_err(|e| match e {
+            LoadError::Schema(message) => {
+                LoadError::Schema(format!("{}: {message}", file.display()))
+            }
+            error => error,
+        })?;
         let base = file
             .parent()
-            .ok_or("task description has no parent directory")?;
+            .ok_or_else(|| LoadError::Runtime("task description has no parent directory".into()))?;
         let dir = contained(base, &description.dir, "dir")?;
-        if dir == base || !dir.is_dir() {
-            return Err(
-                "`dir` must be an existing directory inside the task bundle, not its root".into(),
-            );
+        if dir == base {
+            return Err(LoadError::Schema(
+                "`dir` must not be the task bundle root".into(),
+            ));
         }
-        crate::merge::resolve_cli_path(&display_path(&dir)?, "dir", home, base)
-            .map_err(|e| e.to_string())?;
-        description.dir = display_path(&dir)?;
+        if !dir.is_dir() {
+            return Err(LoadError::Runtime(
+                "`dir` must name an existing directory".into(),
+            ));
+        }
+        let dir_text = display_path(&dir).map_err(LoadError::Runtime)?;
+        crate::merge::resolve_cli_path(&dir_text, "dir", home, base)
+            .map_err(|e| LoadError::Runtime(e.to_string()))?;
+        description.dir = dir_text;
         let mut ro = Vec::with_capacity(description.ro.len());
         for (i, raw) in description.ro.iter().enumerate() {
             let key = format!("ro[{i}]");
             let path = contained(base, raw, &key)?;
-            crate::merge::resolve_cli_path(&display_path(&path)?, &key, home, base)
-                .map_err(|e| e.to_string())?;
+            let path_text = display_path(&path).map_err(LoadError::Runtime)?;
+            crate::merge::resolve_cli_path(&path_text, &key, home, base)
+                .map_err(|e| LoadError::Runtime(e.to_string()))?;
             if path.starts_with(&dir) || dir.starts_with(&path) {
-                return Err(format!("`{key}` and `dir` must not overlap"));
+                return Err(LoadError::Runtime(format!(
+                    "`{key}` and `dir` must not overlap"
+                )));
             }
-            ro.push(display_path(&path)?);
+            ro.push(path_text);
         }
         description.ro = ro;
         let (prompt, prompt_file) = match description.prompt {
             Prompt::Text(ref text) => (text.clone(), None),
             Prompt::File(ref raw) => {
                 let path = contained(base, raw, "prompt-file")?;
-                (read_regular(&path, "prompt-file", 131072)?, Some(path))
+                (
+                    read_regular(&path, "prompt-file", 131072).map_err(LoadError::Runtime)?,
+                    Some(path),
+                )
             }
         };
         if prompt.trim().is_empty() || prompt.len() >= 131072 {
-            return Err("task prompt must be nonempty and fit in one Linux argument".into());
+            return Err(LoadError::Schema(
+                "task prompt must be nonempty and fit in one Linux argument".into(),
+            ));
         }
         description.prompt = Prompt::Text(prompt.clone());
         Ok(Loaded {
@@ -203,8 +253,8 @@ impl Description {
         })
     }
 
-    pub(super) fn parse(text: &str) -> Result<Self, String> {
-        let table = toml::parse(text).map_err(|e| e.to_string())?;
+    pub(super) fn parse(text: &str) -> Result<Self, LoadError> {
+        let table = toml::parse(text).map_err(|e| LoadError::Schema(e.to_string()))?;
         for key in table.keys() {
             if !matches!(
                 key.as_str(),
@@ -219,7 +269,7 @@ impl Description {
                     | "verbose"
                     | "backend"
             ) {
-                return Err(format!("unknown task key `{key}`"));
+                return Err(format!("unknown task key `{key}`").into());
             }
         }
         let dir = path(table.get("dir").ok_or("missing required key `dir`")?, "dir")?;
@@ -239,7 +289,7 @@ impl Description {
         let agent = string(&table, "agent")?;
         if let Some(agent) = &agent {
             if !valid_agent_kind(agent) {
-                return Err(format!("invalid agent kind `{agent}`"));
+                return Err(format!("invalid agent kind `{agent}`").into());
             }
         }
         let prompt = match (table.get("prompt"), table.get("prompt-file")) {
@@ -261,7 +311,9 @@ impl Description {
                     .filter(|&seconds| (1..=MAX_TIMEOUT as i64).contains(&seconds))
                     .map(|seconds| seconds as u64)
                     .ok_or_else(|| {
-                        format!("`timeout` must be an integer between 1 and {MAX_TIMEOUT}")
+                        LoadError::Schema(format!(
+                            "`timeout` must be an integer between 1 and {MAX_TIMEOUT}"
+                        ))
                     })
             })
             .transpose()?;
@@ -270,7 +322,7 @@ impl Description {
             .as_deref()
             .is_some_and(|backend| backend != ONLY_BACKEND)
         {
-            return Err("task supports only bubblewrap".into());
+            return Err(LoadError::Runtime("task supports only bubblewrap".into()));
         }
         Ok(Self {
             agent,
