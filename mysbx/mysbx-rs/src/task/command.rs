@@ -120,7 +120,7 @@ pub(crate) fn command(flags: Flags, args: &[String]) -> i32 {
         Ok(request) => request,
         Err(e) => return hints::refuse(e, hints::MOUNT_INVALID),
     };
-    match handshake(&output, detached) {
+    match handshake(&output, detached, None) {
         Ok(Some(code)) => return code,
         Ok(None) => {}
         Err(code) => return code,
@@ -141,6 +141,7 @@ pub(crate) fn toml_command(flags: Flags, args: &[String]) -> i32 {
         Ok(loaded) => loaded,
         Err(error) => return infrastructure(error),
     };
+    let digest = loaded.digest();
     let description = loaded.description;
     let mut flags = Flags::default();
     flags.dry_run = description.dry_run;
@@ -160,7 +161,7 @@ pub(crate) fn toml_command(flags: Flags, args: &[String]) -> i32 {
         Ok(request) => request,
         Err(e) => return hints::refuse(e, hints::MOUNT_INVALID),
     };
-    match handshake(output, detached) {
+    match handshake(output, detached, Some(&digest)) {
         Ok(Some(code)) => return code,
         Ok(None) => {}
         Err(code) => return code,
@@ -168,7 +169,7 @@ pub(crate) fn toml_command(flags: Flags, args: &[String]) -> i32 {
     crate::sandbox(flags, Payload::Command(Vec::new()), RunMode::Task(&request))
 }
 
-fn handshake(output: &Path, detached: bool) -> Result<Option<i32>, i32> {
+fn handshake(output: &Path, detached: bool, digest: Option<&str>) -> Result<Option<i32>, i32> {
     if !detached {
         return Ok(None);
     }
@@ -176,12 +177,25 @@ fn handshake(output: &Path, detached: bool) -> Result<Option<i32>, i32> {
         return Err(infrastructure("--dir path must be UTF-8"));
     };
     match std::env::var_os(background::MARKER) {
-        None => background::launch(path).map(Some).map_err(infrastructure),
-        Some(marker) if marker == path => background::channel()
-            .map(|_| None)
-            .map_err(|e| infrastructure(format_args!("invalid supervisor socket: {e}"))),
-        Some(_) => Err(infrastructure("task directory changed at startup")),
+        Some(marker) if marker == path => {
+            background::channel()
+                .map_err(|e| infrastructure(format_args!("invalid supervisor socket: {e}")))?;
+            if digest.is_some_and(|expected| {
+                std::env::var(background::DIGEST).ok().as_deref() != Some(expected)
+            }) {
+                return Err(infrastructure(
+                    "task description changed during startup; refusing to execute",
+                ));
+            }
+        }
+        Some(_) => return Err(infrastructure("task directory changed at startup")),
+        None => {
+            return background::launch(path, digest)
+                .map(Some)
+                .map_err(infrastructure);
+        }
     }
+    Ok(None)
 }
 
 #[derive(Debug, PartialEq, Eq)]

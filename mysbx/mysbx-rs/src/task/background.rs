@@ -11,8 +11,9 @@ use std::os::unix::process::CommandExt;
 use std::process::Command;
 
 pub(super) const MARKER: &str = "MYSBX_TASK_DIR";
+pub(super) const DIGEST: &str = "MYSBX_TASK_DIGEST";
 
-pub(super) fn launch(dir: &str) -> io::Result<i32> {
+pub(super) fn launch(dir: &str, digest: Option<&str>) -> io::Result<i32> {
     // Give the headless supervisor a private acknowledgement socket on
     // stdin. Neither the backend nor the broker inherits this descriptor.
     let (mut caller, supervisor) = UnixStream::pair()?;
@@ -23,6 +24,11 @@ pub(super) fn launch(dir: &str) -> io::Result<i32> {
         .env(MARKER, dir)
         .stdout(io::stderr().as_fd().try_clone_to_owned()?)
         .stdin(OwnedFd::from(supervisor));
+    if let Some(digest) = digest {
+        command.env(DIGEST, digest);
+    } else {
+        command.env_remove(DIGEST);
+    }
     // SAFETY: setsid is async-signal-safe; no allocation in the child.
     unsafe {
         command.pre_exec(|| {

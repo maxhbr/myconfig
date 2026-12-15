@@ -8467,13 +8467,10 @@ fn collect_host_env(merged: &merge::Merged) -> bwrap::HostEnv {
     let dropped: Vec<String> = dropped_forward_env(merged);
     let mut env = bwrap::HostEnv::new();
     for name in forwarded_env_vars(merged) {
-        // The detached-run marker (docs/design/detach.md B8) is never
-        // forwarded into the sandbox — a `forward-env` entry naming
-        // it must not smuggle the inner's own marker past the
-        // `--clearenv`/`--setenv` discipline. The value alone is
-        // inert without a mount, but the marker is host-side
-        // plumbing, not payload configuration.
-        if name == "MYSBX_DETACHED" || name == "MYSBX_TASK_DIR" {
+        // Detached and task supervisor plumbing is never forwarded into
+        // the sandbox — a `forward-env` entry naming it must not smuggle
+        // host-side markers or digests past `--clearenv`/`--setenv`.
+        if name == "MYSBX_DETACHED" || name == "MYSBX_TASK_DIR" || name == "MYSBX_TASK_DIGEST" {
             continue;
         }
         if dropped.iter().any(|d| d == &name) {

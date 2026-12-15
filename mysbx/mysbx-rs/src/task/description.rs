@@ -4,6 +4,7 @@
 use super::command::{MAX_TIMEOUT, ONLY_BACKEND};
 use crate::config::valid_agent_kind;
 use crate::toml::{self, Table, Value};
+use std::os::unix::ffi::OsStrExt;
 use std::path::{Component, Path, PathBuf};
 
 #[cfg(test)]
@@ -69,12 +70,43 @@ pub(super) struct Loaded {
     pub file: PathBuf,
     pub text: String,
     pub prompt: String,
+    pub prompt_file: Option<PathBuf>,
 }
 
-fn read_regular(path: &Path, key: &str) -> Result<String, String> {
+impl Loaded {
+    pub(super) fn digest(&self) -> String {
+        fn field(buffer: &mut Vec<u8>, bytes: &[u8]) {
+            buffer.extend_from_slice(&(bytes.len() as u64).to_be_bytes());
+            buffer.extend_from_slice(bytes);
+        }
+        let mut buffer = Vec::new();
+        field(&mut buffer, b"mysbx-task-description-v1");
+        field(&mut buffer, self.text.as_bytes());
+        field(&mut buffer, self.file.as_os_str().as_bytes());
+        field(&mut buffer, self.description.dir.as_bytes());
+        field(
+            &mut buffer,
+            &(self.description.ro.len() as u64).to_be_bytes(),
+        );
+        for input in &self.description.ro {
+            field(&mut buffer, input.as_bytes());
+        }
+        match &self.prompt_file {
+            Some(path) => {
+                field(&mut buffer, b"prompt-file");
+                field(&mut buffer, path.as_os_str().as_bytes());
+            }
+            None => field(&mut buffer, b"prompt"),
+        }
+        field(&mut buffer, self.prompt.as_bytes());
+        crate::sha256::sha256_hex(&buffer)
+    }
+}
+
+fn read_regular(path: &Path, key: &str, limit: usize) -> Result<String, String> {
     use std::io::Read;
     use std::os::unix::fs::OpenOptionsExt;
-    let mut file = std::fs::File::options()
+    let file = std::fs::File::options()
         .read(true)
         .custom_flags(0o400000 | 0o4000) // Linux O_NOFOLLOW | O_NONBLOCK
         .open(path)
@@ -83,9 +115,12 @@ fn read_regular(path: &Path, key: &str) -> Result<String, String> {
         return Err(format!("`{key}` must name a regular file"));
     }
     let mut text = String::new();
-    file.take(131072)
+    file.take(limit as u64 + 1)
         .read_to_string(&mut text)
         .map_err(|e| format!("`{key}`: {}: {e}", path.display()))?;
+    if text.len() > limit {
+        return Err(format!("`{key}` exceeds {limit} bytes"));
+    }
     if text.contains('\0') {
         return Err(format!("`{key}` must not contain NUL bytes"));
     }
@@ -122,7 +157,7 @@ fn contained(base: &Path, raw: &str, key: &str) -> Result<PathBuf, String> {
 impl Description {
     pub(super) fn load(file: &Path, home: &Path) -> Result<Loaded, String> {
         let file = std::fs::canonicalize(file).map_err(|e| format!("{}: {e}", file.display()))?;
-        let text = read_regular(&file, "task description")?;
+        let text = read_regular(&file, "task description", 131072)?;
         let mut description = Self::parse(&text).map_err(|e| format!("{}: {e}", file.display()))?;
         let base = file
             .parent()
@@ -148,11 +183,11 @@ impl Description {
             ro.push(display_path(&path)?);
         }
         description.ro = ro;
-        let prompt = match description.prompt {
-            Prompt::Text(ref text) => text.clone(),
+        let (prompt, prompt_file) = match description.prompt {
+            Prompt::Text(ref text) => (text.clone(), None),
             Prompt::File(ref raw) => {
                 let path = contained(base, raw, "prompt-file")?;
-                read_regular(&path, "prompt-file")?
+                (read_regular(&path, "prompt-file", 131072)?, Some(path))
             }
         };
         if prompt.trim().is_empty() || prompt.len() >= 131072 {
@@ -164,6 +199,7 @@ impl Description {
             file,
             text,
             prompt,
+            prompt_file,
         })
     }
 
@@ -394,6 +430,29 @@ mod tests {
             "dir = 'output'\nprompt = 'x'\nagent = 'abcdefghijklmnopqrstuvwxyz0123456'"
         )
         .is_err());
+    }
+
+    #[test]
+    fn digest_covers_description_paths_and_prompt_content() {
+        let base = bundle("digest");
+        let file = base.join("bundle/task.toml");
+        fs::write(&file, "dir = 'output'\nprompt-file = 'instructions.md'\n").unwrap();
+        let home = base.join("home");
+        fs::create_dir(&home).unwrap();
+        let digest = Description::load(&file, &home).unwrap().digest();
+        assert_eq!(digest.len(), 64);
+        fs::write(base.join("bundle/instructions.md"), "changed").unwrap();
+        assert_ne!(Description::load(&file, &home).unwrap().digest(), digest);
+        fs::write(base.join("bundle/instructions.md"), "Review the change.").unwrap();
+        let moved = base.join("other");
+        fs::rename(base.join("bundle"), &moved).unwrap();
+        assert_ne!(
+            Description::load(&moved.join("task.toml"), &home)
+                .unwrap()
+                .digest(),
+            digest
+        );
+        fs::remove_dir_all(base).unwrap();
     }
 
     #[test]
