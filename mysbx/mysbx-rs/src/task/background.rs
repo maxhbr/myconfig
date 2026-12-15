@@ -40,7 +40,7 @@ pub(super) fn launch(dir: &str) -> io::Result<i32> {
         return Ok(0);
     }
     let exit = child.wait()?;
-    eprintln!("mysbx task: startup failed; check {dir}/log.txt if created");
+    diagnostic!("mysbx task: startup failed; check {dir}/log.txt if created");
     Ok(if exit.code() == Some(2) {
         2
     } else {

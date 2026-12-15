@@ -23,6 +23,23 @@
 //! overrides the merged `multiplexer` of the layers for THIS run —
 //! per D6's precedence, a flag wins over the configuration.
 
+// A diagnostic must not unwind past cleanup if the terminal has gone away.
+// Keep command output (e.g. the dry-run argv) separate from these notices.
+macro_rules! diagnostic {
+    ($($arg:tt)*) => {{
+        use std::io::Write as _;
+        let _ = writeln!(std::io::stderr(), $($arg)*);
+    }};
+}
+pub(crate) use diagnostic;
+
+macro_rules! notice {
+    ($($arg:tt)*) => {{
+        use std::io::Write as _;
+        let _ = writeln!(std::io::stdout(), $($arg)*);
+    }};
+}
+
 pub mod backends;
 pub mod bwrap;
 pub mod check;
@@ -2867,6 +2884,9 @@ fn sandbox(flags: Flags, payload: bwrap::Payload, mode: RunMode) -> i32 {
     // starting. Catch HUP before publishing `starting`, through teardown.
     let waited_task = matches!(mode, RunMode::Task(request) if !request.detached);
     if matches!(mode, RunMode::Task(_)) {
+        // Keep EPIPE nonfatal through Rust's final stdout flush on exit.
+        // A caught handler, unlike SIG_IGN, resets on exec of the backend.
+        unsafe { libc_signal_catch(SIGPIPE) };
         CANCELLED.store(0, std::sync::atomic::Ordering::SeqCst);
         if waited_task {
             unsafe { libc_signal_catch(SIGHUP) };
@@ -2882,7 +2902,7 @@ fn sandbox(flags: Flags, payload: bwrap::Payload, mode: RunMode) -> i32 {
     // payload work, removed unconditionally).
     if !kept && temp.root.exists() {
         if let Err(e) = std::fs::remove_dir_all(&temp.root) {
-            eprintln!(
+            diagnostic!(
                 "mysbx-once: cannot remove the temp root {}: {e}",
                 temp.root.display()
             );
@@ -3003,6 +3023,8 @@ fn sandbox_pipeline(
     mut once: Option<once::TempRoot>,
     once_kept: &mut bool,
 ) -> i32 {
+    // Every refusal path in this pipeline must reach the lifecycle wrapper.
+    use crate::diagnostic as eprintln;
     let dry_run = flags.dry_run;
     // The outer mysbx of `--detach`/`--detachable` (docs/design/
     // detach.md B4) runs the same pipeline a dry run runs — every
@@ -6357,7 +6379,7 @@ fn sandbox_pipeline(
                 Vec::new()
             },
         }) {
-            println!("{line}");
+            notice!("{line}");
         }
     }
 
@@ -6553,9 +6575,9 @@ fn sandbox_pipeline(
     // `## exec` block for it — the inner under dtach reports its own
     // argv when it runs verbose.
     if flags.verbose && !matches!(mode, RunMode::Detached | RunMode::Detachable) {
-        println!("## exec: {backend_program}");
+        notice!("## exec: {backend_program}");
         for arg in &argv {
-            println!("## arg:  {arg}");
+            notice!("## arg:  {arg}");
         }
     }
 
@@ -6885,9 +6907,7 @@ fn hygiene_absent_entries(merged: &merge::Merged, root: &std::path::Path) -> Vec
 fn warn_hygiene_appeared(root: &std::path::Path, absent: &[String], when: &str) {
     for rel in absent {
         if std::fs::symlink_metadata(root.join(rel)).is_ok() {
-            use std::io::Write;
-            let _ = writeln!(
-                std::io::stderr(),
+            diagnostic!(
                 "mysbx: warning: {} did not exist when {when} started and exists now — \
                  masked/protected entries absent at launch are not protected against \
                  creation (config.md D37); review it before a host tool trusts it",
@@ -6915,7 +6935,7 @@ fn hygiene_absent_launch_check(merged: &merge::Merged, repo: &repo::Repo) -> Vec
     if repo.sidecar.is_dir() {
         let body: String = absent.iter().map(|e| format!("{e}\n")).collect();
         if let Err(e) = write_atomically(&record, &body) {
-            eprintln!("mysbx: {e}");
+            diagnostic!("mysbx: {e}");
         }
     }
     absent
@@ -7486,10 +7506,11 @@ const SIGALRM: i32 = 14;
 const SIGTERM: i32 = 15;
 const SIGKILL: i32 = 9;
 
-/// The one handler for all caught signals: record the number,
-/// return. Everything else is the wait loop's business.
+/// Broken diagnostic pipes are not cancellations.
 unsafe extern "C" fn on_signal(signum: i32) {
-    CANCELLED.store(signum, std::sync::atomic::Ordering::SeqCst);
+    if signum != SIGPIPE {
+        CANCELLED.store(signum, std::sync::atomic::Ordering::SeqCst);
+    }
 }
 
 /// Install [`on_signal`] for the given signal — `signal(2)` via the
@@ -8102,8 +8123,8 @@ pub fn resolve_egress(
     let etc_dir = env_opt("MYSBX_EGRESS_ETC");
     let broker_bin = env_opt("MYSBX_EGRESS_BROKER");
     let complain = |message: &str| {
-        eprintln!("mysbx: {message}");
-        eprintln!(
+        diagnostic!("mysbx: {message}");
+        diagnostic!(
             "  rebuild mysbx from a host config that runs LiteLLM so the wrapper \
              pins the per-run egress broker and its socket name, or set \
              network = \"shared\"/\"none\" (docs/design/config.md D20)"
@@ -9025,7 +9046,7 @@ fn ensure_state_dirs(repo: &repo::Repo, state_dirs: &[String]) -> Result<(), Str
             created |= ensure_plain_dir(&dir)?;
         }
         if created {
-            println!("## created: {}/", dir.display());
+            notice!("## created: {}/", dir.display());
         }
     }
     Ok(())
@@ -9135,7 +9156,7 @@ fn ensure_ssh_key(
                     .map_err(|e| format!("cannot write {}: {e}", public.display()))?;
                 std::fs::set_permissions(&public, std::fs::Permissions::from_mode(0o644))
                     .map_err(|e| format!("cannot chmod {}: {e}", public.display()))?;
-                println!("## created: {} (re-derived)", public.display());
+                notice!("## created: {} (re-derived)", public.display());
                 return Ok(SshKeyOutcome::Created);
             }
         }
@@ -9180,7 +9201,7 @@ fn ensure_ssh_key(
     std::fs::set_permissions(&private, std::fs::Permissions::from_mode(0o600))
         .map_err(|e| format!("cannot chmod {}: {e}", private.display()))?;
     let _ = std::fs::set_permissions(&public, std::fs::Permissions::from_mode(0o644));
-    println!(
+    notice!(
         "## created: {}/ (the sandbox's own ssh keypair, ed25519)",
         dir.display()
     );
@@ -9188,7 +9209,7 @@ fn ensure_ssh_key(
         // The one value the operator needs to paste into a GitHub
         // deploy-key form / a gitolite keydir entry: printed once, on
         // creation, never the private half.
-        println!("## ssh public key: {}", key.trim_end());
+        notice!("## ssh public key: {}", key.trim_end());
     }
     Ok(SshKeyOutcome::Created)
 }
@@ -9318,7 +9339,7 @@ fn sweep_pid_dirs(root: &std::path::Path) {
                 Ok(()) => {
                     let _ = std::fs::remove_dir_all(&dir);
                 }
-                Err(e) => eprintln!("mysbx: {e}"),
+                Err(e) => diagnostic!("mysbx: {e}"),
             }
         }
     }

@@ -326,7 +326,7 @@ static COLLECTED: Mutex<Option<Collected>> = Mutex::new(None);
 /// at a call site is a compile error, and the ID is always a
 /// registry row.
 pub fn print(id: &'static str) {
-    eprintln!("mysbx: hint: {id}");
+    diagnostic!("mysbx: hint: {id}");
     record(id);
 }
 
@@ -340,7 +340,7 @@ pub fn print(id: &'static str) {
 /// hint keep their own `eprintln!`s before the call — the helper
 /// owns the lockstep, not the whole text.
 pub fn refuse(msg: impl std::fmt::Display, id: &'static str) -> i32 {
-    eprintln!("mysbx: {msg}");
+    diagnostic!("mysbx: {msg}");
     print(id);
     crate::EXIT_INFRASTRUCTURE
 }

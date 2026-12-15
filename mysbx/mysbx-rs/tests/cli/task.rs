@@ -206,17 +206,60 @@ fn check_cancellation(name: &str, signal: i32) {
 fn hangup_during_task_setup_does_not_launch_the_backend() {
     let (inv, dir) = fixture_task("task-setup-hup", ": > ../launched");
     let base = inv.cwd.parent().unwrap();
-    let mut cmd = task_cmd(&inv, &["--wait", "--prompt", "test"]);
+    let mut cmd = task_cmd(&inv, &["--wait", "--verbose", "--prompt", "test"]);
     let keygen = doctor_stub(
         base,
         "hangup-keygen",
         r#"kill -HUP "$PPID"; exec ../fake-keygen/ssh-keygen "$@""#,
     );
-    cmd.env("MYSBX_SSH_KEYGEN", keygen);
-    let (code, _, err) = run_command(cmd);
-    assert_eq!(code, 129, "{err}");
+    // The terminal is gone, not just the signal delivered. Force write
+    // errors even when the test runner still has a working terminal.
+    let full = fs::OpenOptions::new()
+        .write(true)
+        .open("/dev/full")
+        .unwrap();
+    cmd.env("MYSBX_SSH_KEYGEN", keygen)
+        .env("XDG_RUNTIME_DIR", base)
+        .stdout(full.try_clone().unwrap())
+        .stderr(full);
+    assert_eq!(cmd.status().unwrap().code(), Some(129));
     assert_eq!(mysbx::task::status(&dir).unwrap(), "cancelled");
     assert!(!base.join("launched").exists());
+    assert_eq!(fs::read_dir(base.join("mysbx-once")).unwrap().count(), 0);
+}
+
+#[test]
+fn task_refusal_with_unwritable_stderr_still_cleans_up() {
+    let (inv, dir) = fixture_task("task-no-egress", "exit 0");
+    fs::write(
+        inv.xdg.join("mysbx/config.toml"),
+        "default-agent = \"pi\"\nnetwork = \"proxy-only\"\n",
+    )
+    .unwrap();
+    let status = task_cmd(&inv, &["--wait", "--prompt", "test"])
+        .env("XDG_RUNTIME_DIR", &inv.home)
+        .stderr(fs::File::open("/dev/null").unwrap())
+        .status()
+        .unwrap();
+    assert_eq!(status.code(), Some(70));
+    assert_eq!(
+        fs::read_dir(inv.home.join("mysbx-once")).unwrap().count(),
+        0
+    );
+    assert!(!dir.join("status.json").exists());
+}
+
+#[test]
+fn waited_task_survives_a_closed_diagnostic_pipe() {
+    let (inv, dir) = fixture_task("task-closed-pipe", "exit 0");
+    let (reader, writer) = std::io::pipe().unwrap();
+    drop(reader);
+    let status = task_cmd(&inv, &["--wait", "--prompt", "test"])
+        .stdout(writer)
+        .status()
+        .unwrap();
+    assert_eq!(status.code(), Some(0));
+    assert_eq!(mysbx::task::status(&dir).unwrap(), "completed");
 }
 
 #[test]

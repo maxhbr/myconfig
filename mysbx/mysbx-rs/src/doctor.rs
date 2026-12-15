@@ -78,8 +78,8 @@ pub fn enabled_backends() -> Vec<&'static str> {
 /// Refuse a backend this host opted out of — the shared refusal of the
 /// run pipeline and doctor. Prints the message, returns the exit code.
 pub fn refuse_disabled(backend: &str) -> i32 {
-    eprintln!("mysbx: backend `{backend}` is disabled on this host");
-    eprintln!(
+    diagnostic!("mysbx: backend `{backend}` is disabled on this host");
+    diagnostic!(
         "  enable it with {} and rebuild, or pick one of: {}",
         enable_option(backend).unwrap_or("(no option)"),
         enabled_backends().join(", ")

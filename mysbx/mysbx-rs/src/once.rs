@@ -289,9 +289,6 @@ impl TempRoot {
 /// the caller can say so with the exit code unchanged — the run's
 /// outcome is the payload's, not the teardown's.
 pub fn teardown(root: &TempRoot, repo: &Repo) -> bool {
-    // A hung-up terminal can return EIO. Diagnostics must not abort repair.
-    use std::io::Write;
-
     // The guard: uncommitted changes in a linked worktree would be
     // DELETED with the root. Commits are safe — a worktree's branch
     // lives in the host repo's git dir — but the working tree is
@@ -301,8 +298,7 @@ pub fn teardown(root: &TempRoot, repo: &Repo) -> bool {
     if let Some(entries) = read_worktree_dirs(&root.worktrees) {
         for wt in entries {
             if worktree_dirty(&wt) {
-                let _ = writeln!(
-                    std::io::stdout(),
+                notice!(
                     "## mysbx-once: kept {}: uncommitted changes in {}",
                     root.root.display(),
                     wt.display()
@@ -333,8 +329,7 @@ pub fn teardown(root: &TempRoot, repo: &Repo) -> bool {
             // check skips the repair: the debris stays visible to
             // the operator (`git worktree list`), no work is lost.
             if !worktree_pointer_is_ours(wt, root) {
-                let _ = writeln!(
-                    std::io::stderr(),
+                diagnostic!(
                     "mysbx-once: kept {}: its .git pointer names a registration this repo does not own — not repaired",
                     wt.display()
                 );
@@ -370,8 +365,7 @@ pub fn teardown(root: &TempRoot, repo: &Repo) -> bool {
     // repo-global reach.
     let admins = admin_dirs_of(&root.worktrees, root);
     if let Err(e) = std::fs::remove_dir_all(&root.root) {
-        let _ = writeln!(
-            std::io::stderr(),
+        diagnostic!(
             "mysbx-once: cannot remove the temp root {}: {e}",
             root.root.display()
         );
