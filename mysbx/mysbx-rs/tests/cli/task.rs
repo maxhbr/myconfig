@@ -4,9 +4,10 @@ use super::*;
 use std::fs;
 
 fn fixture_task(name: &str, script: &str) -> (Invocation, PathBuf) {
-    let (inv, repo, sidecar) = fixture_uninited(name, &[]);
+    let (inv, repo, sidecar) = fixture_at(target_tmpdir(name), &[]);
     fs::remove_dir(sidecar).unwrap();
     let base = repo.parent().unwrap();
+    fs::create_dir(repo.join(".git")).unwrap();
     fs::create_dir_all(inv.xdg.join("mysbx")).unwrap();
     fs::write(
         inv.xdg.join("mysbx/config.toml"),

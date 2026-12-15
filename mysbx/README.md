@@ -84,12 +84,15 @@ both the sidecar and the in-repo configuration. Tasks use Bubblewrap only.
 For example, give Pi read-only access to a directory of notes:
 
 ```sh
-out=$(mktemp -d)
+out=$(mktemp -d "$HOME/mysbx-task.XXXXXX")
 mysbx-task --agent pi --ro "$HOME/notes" --dir "$out" \
   --prompt 'Compare the notes and save a summary in report.md.'
 mysbx-task status "$out"
 tail -f "$out/log.txt"
 ```
+
+Do not use `/tmp` for task directories or read-only inputs. The sandbox
+uses its own `/tmp` and refuses host mounts there.
 
 Use a fresh output directory for each task. `--dir` sets the writable
 working directory. Repeat `--ro` for more inputs. Keep inputs separate

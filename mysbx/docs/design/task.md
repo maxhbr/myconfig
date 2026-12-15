@@ -26,8 +26,10 @@ tear down the temporary state after the run. The repo is **still writable**,
 as are writable user grants. Use a disposable checkout for untrusted work.
 `--dir` names an existing directory, the only additional writable grant
 and the sandbox cwd. `--ro` grants inputs. Apply D16 path and policy
-checks unchanged, including the home guard. Reject overlapping input
-and output trees. Use a fresh directory per task.
+checks unchanged, including the home guard and the protected-destination
+check. Host paths below `/tmp` cannot be mounted because the sandbox uses
+its own `/tmp` tmpfs. Reject overlapping input and output trees. Use a
+fresh directory per task.
 
 ### T3: prompt delivery
 
