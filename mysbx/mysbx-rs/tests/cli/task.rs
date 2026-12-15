@@ -71,8 +71,80 @@ fn detached_task_fails_synchronously_on_spawn_error() {
 }
 
 #[test]
+fn task_runs_the_literal_agent_message_in_the_workdir() {
+    // Emulate only the backend's environment, cwd and exec, not mount isolation.
+    let (inv, dir) = fixture_task(
+        "task-exec",
+        r#"
+        set -eu
+        while [ "$1" != -- ]; do
+            case "$1" in
+                --chdir) cd "$2"; shift 2;;
+                --setenv) export "$2=$3"; shift 3;;
+                *) shift;;
+            esac
+        done
+        shift
+        exec "$@"
+    "#,
+    );
+    let base = inv.cwd.parent().unwrap();
+    let agent = doctor_stub(
+        base,
+        "agent",
+        r#"
+        set -eu
+        test "$#" = 3
+        test "$1" = --offline
+        test "$2" = -p
+        test "$MYSBX_TASK_PROMPT_FILE" = "$PWD/prompt.md"
+        test -z "${MYSBX_TASK_DIR:-}"
+        if read -r line; then exit 9; fi
+        printf '%s' "$3" > answer
+    "#,
+    );
+    fs::write(
+        base.join("agents.toml"),
+        format!(
+            "[pi]\ncommand = '{}'\nargs = ['--offline']\nprompt-args = ['-p']\n",
+            agent.display()
+        ),
+    )
+    .unwrap();
+    let prompt = "--flag 'two words'\n$(exit 7) *";
+    let (code, _, err) = run_command(task_cmd(&inv, &["--wait", "--prompt", prompt]));
+    assert_eq!(code, 0, "{err}");
+    let message = fs::read_to_string(dir.join("answer")).unwrap();
+    assert!(message.ends_with(prompt));
+    assert_eq!(message, fs::read_to_string(dir.join("prompt.md")).unwrap());
+    assert!(fs::read_to_string(dir.join("status.json"))
+        .unwrap()
+        .contains("\"exitCode\":0"));
+}
+
+#[test]
+fn task_records_cancellation() {
+    let Some(sleep) = sandbox_sleep() else { return };
+    let (inv, dir) = fixture_task("task-cancel", &format!("exec {} 10", sleep.display()));
+    let mut child = task_cmd(&inv, &["--wait", "--prompt", "test"])
+        .spawn()
+        .unwrap();
+    for _ in 0..200 {
+        if mysbx::task::status(&dir).as_deref().ok() == Some("running") {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert_eq!(mysbx::task::status(&dir).unwrap(), "running");
+    unsafe { libc_kill(child.id(), 15) };
+    assert_eq!(child.wait().unwrap().code(), Some(143));
+    assert_eq!(mysbx::task::status(&dir).unwrap(), "cancelled");
+}
+
+#[test]
 fn waited_task_times_out() {
-    let (inv, dir) = fixture_task("task-timeout", "while :; do :; done");
+    let Some(sleep) = sandbox_sleep() else { return };
+    let (inv, dir) = fixture_task("task-timeout", &format!("exec {} 10", sleep.display()));
     let (code, _, err) = run_command(task_cmd(
         &inv,
         &["--wait", "--prompt", "test", "--timeout", "1"],
