@@ -372,6 +372,7 @@ pub fn run(args: Vec<String>) -> i32 {
             eprintln!("try `mysbx --help`");
             2
         }
+        Some("task") => task::command(flags, &rest[1..]),
         Some("run") => run_command(flags, &selections, &rest[1..]),
         Some("gui") => {
             // cli.md D15: `mysbx gui ARG...` re-invokes `mysbx` — the SAME
@@ -1108,15 +1109,25 @@ struct Selections {
 }
 
 fn split_global_flags_traced(args: &[String]) -> Result<(Flags, Selections, &[String]), i32> {
-    let mut flags = Flags::default();
-    // The flag spellings that made the two selections — the conflict
-    // message of `set_backend`/`set_multiplexer` names the earlier
-    // one as typed, long form or shorthand (bd myconfig-6tt).
-    let mut backend_set_by: Option<String> = None;
-    let mut mux_set_by: Option<String> = None;
-    let mut agent_set_by: Option<String> = None;
+    split_flags(args, Flags::default(), None)
+}
+
+fn split_flags<'a>(
+    args: &'a [String],
+    mut flags: Flags,
+    mut task: Option<&mut task::Options>,
+) -> Result<(Flags, Selections, &'a [String]), i32> {
+    let mut backend_set_by = flags.backend.as_ref().map(|_| "--backend".to_owned());
+    let mut mux_set_by = flags.multiplexer.map(|_| "--multiplexer".to_owned());
+    let mut agent_set_by = flags.agent.as_ref().map(|_| "--agent".to_owned());
     let mut rest = args;
     while let Some((first, tail)) = rest.split_first() {
+        if let Some(options) = task.as_deref_mut() {
+            if let Some(next) = options.consume(first, tail)? {
+                rest = next;
+                continue;
+            }
+        }
         match first.as_str() {
             "--dry-run" => {
                 if flags.dry_run {
@@ -1961,7 +1972,8 @@ const RUN_USAGE: &str =
 /// How a sandbox run hands the terminal — and the exit code — over
 /// (cli.md D8/D17): exec, or wait-and-record.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum RunMode {
+enum RunMode<'a> {
+    Task(&'a task::Request),
     /// The default: `exec` the backend argv, the payload's own exit
     /// code propagates unchanged.
     Exec,
@@ -2796,7 +2808,7 @@ fn sandbox(flags: Flags, payload: bwrap::Payload, mode: RunMode) -> i32 {
     // before that lands HERE, where a root that a payload never
     // populated is removed unconditionally (the dirty-worktree
     // guard could not find work to lose — nothing ran).
-    if !matches!(mode, RunMode::Once) {
+    if !matches!(mode, RunMode::Once | RunMode::Task(_)) {
         // PR-119 finding 11 (round-2 E): a `--result` run's exit-70
         // refusals are the run's OUTCOME, not a vanished run — a
         // batch driver polling `result.json` needs the refusal
@@ -3140,7 +3152,7 @@ fn sandbox_pipeline(
     // own ephemeral config (created above), and a once `--dry-run`
     // skips the check — the argv it prints is the argv of a run that
     // needs no host sidecar at all.
-    if !matches!(mode, RunMode::Once) {
+    if once.is_none() {
         if let Err(msg) = require_initialized_sidecar(&repo) {
             return crate::hints::refuse(msg, crate::hints::INIT_REQUIRED);
         }
@@ -3159,7 +3171,7 @@ fn sandbox_pipeline(
     // gate, no in-repo layer at all — `--accept-repo-config` was
     // already refused before the pipeline.
     let repo_config_path = repoconfig::config_path(&repo.root);
-    let accepted_repo_config_hash = if matches!(mode, RunMode::Once) {
+    let accepted_repo_config_hash = if once.is_some() {
         None
     } else {
         match gate_repo_config(
@@ -3402,23 +3414,40 @@ fn sandbox_pipeline(
     // `--dry-run` resolves too, so the report shows what WOULD
     // start; `None` (no flag, no key, or `--no-agent`) starts none
     // — byte-identical to the pre-D32 argv.
-    let agent: Option<bwrap::Agent> = if let bwrap::Payload::Shell = payload {
+    let task = match mode {
+        RunMode::Task(request) => {
+            merged.display = config::Display::Off;
+            Some(request)
+        }
+        _ => None,
+    };
+    let agent = if task.is_some() || matches!(payload, bwrap::Payload::Shell) {
         let selected = match &flags.agent {
             Some(AgentSelection::Kind(kind)) => Some(kind.clone()),
             Some(AgentSelection::None) => None,
             None => merged.default_agent.clone(),
         };
         match selected {
-            Some(kind) => match resolve_agent(&kind, None) {
+            Some(kind) => match resolve_agent(&kind, task.map(|t| t.message.as_str())) {
                 Ok(agent) => Some(agent),
                 Err(msg) => {
                     return crate::hints::refuse(msg, crate::hints::AGENT_UNKNOWN);
                 }
             },
+            None if task.is_some() => {
+                return hints::refuse("task needs --agent or default-agent", hints::AGENT_UNKNOWN)
+            }
             None => None,
         }
     } else {
         None
+    };
+    let (payload, task_kind, agent) = match (task, agent) {
+        (Some(_), Some(agent)) => {
+            let argv = std::iter::once(agent.command).chain(agent.args).collect();
+            (bwrap::Payload::Command(argv), Some(agent.kind), None)
+        }
+        (_, agent) => (payload, None, agent),
     };
 
     // 3aa. the `--ro`/`--rw` additions (cli.md D16): appended to the
@@ -4718,7 +4747,7 @@ fn sandbox_pipeline(
     // guarded on its own (D7). Once mode reads no repo config, so the
     // record is irrelevant there.
     let acceptance_record_path = repoconfig::record_path(&repo.sidecar);
-    let acceptance_record_guard = (!matches!(mode, RunMode::Once)).then(|| {
+    let acceptance_record_guard = once.is_none().then(|| {
         (
             acceptance_record_path.exists(),
             acceptance_record_path.as_path(),
@@ -5010,7 +5039,14 @@ fn sandbox_pipeline(
                 inner: None,
                 egress: egress_params.clone(),
             };
-            let argv = match bwrap::bwrap_argv(&merged, &repo, &payload, &host_env, &params) {
+            let argv = match bwrap::build_argv(
+                &merged,
+                &repo,
+                &payload,
+                &host_env,
+                &params,
+                task.map(|t| t.dir.as_str()),
+            ) {
                 Ok(a) => a,
                 Err(e) => {
                     eprintln!("mysbx: {e}");
@@ -6271,7 +6307,7 @@ fn sandbox_pipeline(
             },
             repo_config: report::RepoConfigView {
                 path: &repo_config_path,
-                state: if matches!(mode, RunMode::Once) {
+                state: if once.is_some() {
                     // cli.md D22/D38: once mode reads no in-repo layer,
                     // so the report must not claim a file it never opened.
                     report::RepoConfigLine::NotRead
@@ -6738,7 +6774,7 @@ fn sandbox_pipeline(
             crate::hints::print(crate::hints::INFRASTRUCTURE);
             EXIT_INFRASTRUCTURE
         }
-        RunMode::Once => {
+        RunMode::Once | RunMode::Task(_) => {
             // cli.md D22: mysbx-once stays the PARENT — no exec — so
             // the temp root can be torn down after the payload. The
             // wait reuses the `--result` signal dance (SIGINT/SIGTERM
@@ -6749,7 +6785,14 @@ fn sandbox_pipeline(
             // worktrees' repair, the surgical removal of THIS run's
             // registrations and the temp-root removal. The exit code
             // is the payload's own (D8 unchanged).
-            let exit = once_run_wait(cmd);
+            let exit = match task {
+                Some(request) => request.execute(
+                    cmd,
+                    task_kind.as_deref().expect("task resolved an agent"),
+                    flags.timeout,
+                ),
+                None => once_run_wait(cmd),
+            };
             cleanup_per_run_state(
                 waypipe_child,
                 merged

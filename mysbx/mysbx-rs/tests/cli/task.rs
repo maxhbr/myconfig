@@ -1,0 +1,103 @@
+// Copyright 2026 Maximilian Huber <oss@maximilian-huber.de>
+// SPDX-License-Identifier: MIT
+use super::*;
+use std::fs;
+
+fn fixture_task(name: &str, script: &str) -> (Invocation, PathBuf) {
+    let (inv, repo, sidecar) = fixture_uninited(name, &[]);
+    fs::remove_dir(sidecar).unwrap();
+    let base = repo.parent().unwrap();
+    fs::create_dir_all(inv.xdg.join("mysbx")).unwrap();
+    fs::write(
+        inv.xdg.join("mysbx/config.toml"),
+        "default-agent = \"pi\"\n",
+    )
+    .unwrap();
+    fs::write(base.join("agents.toml"), "[pi]\ncommand = \"pi\"\nargs = [\"--offline\"]\nprompt-args = [\"-p\"]\n[other]\ncommand = \"other\"\n").unwrap();
+    fs::create_dir(repo.join(".mysbx")).unwrap();
+    fs::write(repo.join(".mysbx/config.toml"), "invalid").unwrap();
+    doctor_stub(base, "bwrap", script);
+    let dir = inv.home.join("work here");
+    fs::create_dir(&dir).unwrap();
+    fs::create_dir(base.join("inputs")).unwrap();
+    (inv, dir)
+}
+
+fn task_cmd(inv: &Invocation, args: &[&str]) -> Command {
+    let base = inv.cwd.parent().unwrap();
+    let mut cmd = spawn_with_args(inv, &["task", "--dir", "~/work here", "--ro", "../inputs"]);
+    cmd.args(args)
+        .env("MYSBX_BWRAP", base.join("bwrap"))
+        .env("MYSBX_AGENT_NAMES", "pi other")
+        .env("MYSBX_AGENTS_FILE", base.join("agents.toml"))
+        .env("MYSBX_SSH_KEYGEN", fake_ssh_keygen(base));
+    cmd
+}
+
+#[test]
+fn task_argv_and_dry_run() {
+    let (inv, dir) = fixture_task("task-argv", "exit 1");
+    let (code, out, err) = run_command(task_cmd(
+        &inv,
+        &["--wait", "--dry-run", "--pi", "--prompt", "--hi $(false)"],
+    ));
+    assert_eq!(code, 0, "{err}");
+    let input = inv.cwd.parent().unwrap().join("inputs");
+    assert!(
+        out.contains(&format!("--ro-bind\n{0}\n{0}\n", input.display())),
+        "{out}"
+    );
+    assert!(
+        out.contains(&format!("--bind\n{0}\n{0}\n", dir.display())),
+        "{out}"
+    );
+    assert!(
+        out.contains(&format!(
+            "MYSBX_TASK_PROMPT_FILE\n{0}/prompt.md\n--chdir\n{0}\n--\npi\n--offline\n-p\nComplete",
+            dir.display()
+        )),
+        "{out}"
+    );
+    assert!(out.ends_with("--hi $(false)\n"));
+    assert_eq!(fs::read_dir(dir).unwrap().count(), 0);
+}
+
+#[test]
+fn task_refusals_leave_no_files() {
+    let (inv, dir) = fixture_task("task-refusals", "exit 0");
+    for (flag, value, expected) in [
+        ("--rw", "../inputs", 2),
+        ("--ro", "~/work here", 70),
+        ("--agent", "other", 70),
+        ("--prompt-file", "text", 2),
+        ("--backend", "krun", 70),
+    ] {
+        let (code, _, err) =
+            run_command(task_cmd(&inv, &["--wait", "--prompt", "test", flag, value]));
+        assert_eq!(code, expected, "{flag}: {err}");
+    }
+    assert_eq!(fs::read_dir(dir).unwrap().count(), 0);
+}
+
+#[test]
+fn waited_task_records_failure_and_logs_both_streams() {
+    let (inv, dir) = fixture_task("task-wait", "echo out; echo err >&2; exit 9");
+    fs::write(inv.cwd.join("prompt"), "line 1\nline 2").unwrap();
+    let (code, _, err) = run_command(task_cmd(&inv, &["--wait", "--prompt-file", "prompt"]));
+    assert_eq!(code, 1, "{err}");
+    assert_eq!(mysbx::task::status(&dir).unwrap(), "failed");
+    assert_eq!(
+        fs::read_to_string(dir.join("log.txt")).unwrap(),
+        "out\nerr\n"
+    );
+    assert!(fs::read_to_string(dir.join("prompt.md"))
+        .unwrap()
+        .ends_with("line 1\nline 2"));
+    assert!(!dir
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .join("repo.mysbx")
+        .exists());
+}

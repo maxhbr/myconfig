@@ -83,6 +83,7 @@ pub fn active() -> bool {
 pub const REFUSED: &[&str] = &[
     "init",
     "edit",
+    "task",
     "status",
     "check",
     "session",

@@ -401,6 +401,9 @@ fn is_ssh_keygen_available() -> bool {
     ok
 }
 
+#[path = "cli/task.rs"]
+mod task;
+
 // ---- the core acceptance: --dry-run prints the argv ------------------------
 
 #[test]

@@ -622,6 +622,17 @@ pub fn bwrap_argv(
     host_env: &HostEnv,
     params: &Params<'_>,
 ) -> Result<Vec<String>, Error> {
+    build_argv(cfg, repo, payload, host_env, params, None)
+}
+
+pub(crate) fn build_argv(
+    cfg: &Merged,
+    repo: &Repo,
+    payload: &Payload,
+    host_env: &HostEnv,
+    params: &Params<'_>,
+    task_dir: Option<&str>,
+) -> Result<Vec<String>, Error> {
     let root = repo.root.to_string_lossy().into_owned();
     // The state entries a run actually binds (docs/design/config.md
     // D22): the declared `state-dirs` plus the implicit `.ssh` of the
@@ -1689,9 +1700,13 @@ pub fn bwrap_argv(
         }
     }
 
-    // 7. work in the repo.
+    if let Some(dir) = task_dir {
+        argv.push("--setenv".into());
+        argv.push("MYSBX_TASK_PROMPT_FILE".into());
+        argv.push(format!("{dir}/prompt.md"));
+    }
     argv.push("--chdir".into());
-    argv.push(root.clone());
+    argv.push(task_dir.unwrap_or(&root).to_owned());
 
     // 8. the payload, verbatim.
     argv.push("--".into());

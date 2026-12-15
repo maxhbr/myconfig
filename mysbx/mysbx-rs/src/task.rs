@@ -2,6 +2,9 @@
 // SPDX-License-Identifier: MIT
 //! Headless tasks (docs/design/task.md).
 
+mod command;
+pub(crate) use command::{command, Options, Request};
+
 use crate::result::{epoch_secs, iso8601, quote, State};
 use std::fs::{self, File, TryLockError};
 use std::io::{self, Read, Write};
