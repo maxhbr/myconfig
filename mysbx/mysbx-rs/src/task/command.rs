@@ -157,16 +157,32 @@ impl Request {
         prompt: &str,
         detached: bool,
     ) -> Result<Self, String> {
-        if !dir.is_dir() {
-            return Err("--dir must name a directory".into());
-        }
-        let mut message = String::from("Complete the following task autonomously. Use tools and iterate as needed until you are satisfied. Verify your work and write the result in the current working directory. Leave prompt.md, log.txt and status.json alone.\n");
-        for input in &mut flags.ro {
+        let mut inputs = Vec::with_capacity(flags.ro.len());
+        for input in &flags.ro {
             let path = resolve(input, "--ro")?;
             if path.starts_with(dir) || dir.starts_with(&path) {
                 return Err("--ro and --dir must not overlap".into());
             }
-            *input = path.to_str().ok_or("--ro path must be UTF-8")?.to_owned();
+            inputs.push(path.to_str().ok_or("--ro path must be UTF-8")?.to_owned());
+        }
+        Self::from_resolved(flags, dir, inputs, prompt, detached)
+    }
+
+    pub(super) fn from_resolved(
+        flags: &mut Flags,
+        dir: &Path,
+        inputs: Vec<String>,
+        prompt: &str,
+        detached: bool,
+    ) -> Result<Self, String> {
+        if !dir.is_dir() {
+            return Err("--dir must name a directory".into());
+        }
+        let mut message = String::from("Complete the following task autonomously. Use tools and iterate as needed until you are satisfied. Verify your work and write the result in the current working directory. Leave prompt.md, log.txt and status.json alone.\n");
+        for input in &inputs {
+            if Path::new(input).starts_with(dir) || dir.starts_with(input) {
+                return Err("--ro and --dir must not overlap".into());
+            }
             message.push_str(&format!("Read-only input: {input:?}\n"));
         }
         message.push('\n');
@@ -175,6 +191,7 @@ impl Request {
             return Err("task message exceeds the Linux single-argument limit".into());
         }
         let dir = dir.to_str().ok_or("--dir path must be UTF-8")?.to_owned();
+        flags.ro = inputs;
         flags.rw.push(dir.clone());
         Ok(Self {
             dir,
