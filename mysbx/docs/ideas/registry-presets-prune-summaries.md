@@ -94,8 +94,7 @@ Each is small, doctrine-compatible, and independently valuable:
    podman-krun).*
 5. **Tightening repo policy — open decision, not scheduled** (L) —
    the one repo-shipped-config idea compatible with D3 ("config
-   inside the repo is untrusted"): extend the `.mysbx/
-   config.toml.template` mechanism (D36) so a template may carry
+   inside the repo is untrusted"): let a committed file carry
    only *narrowing* keys, imported after the operator approves its
    committed content hash (cplt's trust flow, hash-approved and
    re-approve-on-change; agents-sandbox's gate is the same shape).

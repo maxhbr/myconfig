@@ -230,9 +230,7 @@ per-backend validation matrix is in
 [`docs/detach-validation-log.md`](./docs/detach-validation-log.md).
 
 `mysbx edit` opens the repo's sidecar `config.toml` in `$EDITOR` (or
-`$VISUAL`), creating the commented template first when it is missing —
-or the repo's own `.mysbx/config.toml.template`, when the checkout
-carries one (`docs/design/config.md` D36) —
+`$VISUAL`), creating the commented template first when it is missing
 (the second, equally explicit way to initialize a repo) —
 the quickest way from "this sandbox needs one more directory" to the
 file that says so (`docs/design/cli.md` D12). It edits the *sidecar*,

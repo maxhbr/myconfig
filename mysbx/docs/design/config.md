@@ -2407,41 +2407,6 @@ alone: `--ro <path>` additions remain legal next to a session
 (workspace.md D4 allows `--ro`, refuses `--rw`), and no other
 flag composes a live-repo mount away.
 
-### D36: the repo may ship `.mysbx/config.toml.template`
-
-A repository whose authors already know its policy can carry the initial
-config inside the checkout: `.mysbx/config.toml.template`, a file in the
-`.mysbx` **directory inside the repo** (the sidecar `<repo>.mysbx` stays a
-sibling outside it, D2). When it exists, `mysbx init` (and `mysbx edit`,
-which writes the same fresh file, cli.md D12) takes its text **verbatim**
-as the body of the fresh sidecar `config.toml` — active keys included —
-instead of the built-in template. The repo's sandboxing defaults then
-travel with every clone, and the operator reviews a file the repository
-author wrote rather than a generic one.
-
-The recorded keys still ride along: the `multiplexer` value recorded from
-the user layer (D17) and the `default-agent` (D32) are spliced in at the
-root-table insertion point (`toml::layout`) — before the first table
-header, above its documenting comments — because a root key appended
-after `[env]` would silently belong to that table. A key the template
-already decides ACTIVELY is not recorded at all: writing the user layer's
-value next to the template's own would emit the key twice, a TOML
-duplicate-key error that would make the fresh config unparsable. The
-git-dir approvals of `init` (D13) are appended the same way as before.
-
-**A template that does not parse is refused.** The template is repo
-content, and repo content is untrusted (D3): a syntax error or unknown
-key in it must fail `init`/`edit` loudly, naming the file, rather than
-initialize the repository with a config no run can read — or silently
-fall back to the built-in template, which would strand the repo's own
-defaults. A template that exists but cannot be read (permissions) is the
-same kind of refusal.
-
-**What the template decides is policy, by the operator's review.** The
-file `init` writes is OUTSIDE the repo (D2): the operator reads it before
-the first run, exactly as with the built-in template. Nothing about the
-merge order changes — the sidecar still wins over the user layer (D7).
-
 ### D37: writable-grant hygiene — `[masked]`, `[protected]`, `deny-paths`, deny-scan
 
 The repo bind is rw and wholesale (D13): the payload can read and write
@@ -2759,7 +2724,7 @@ It is repo content (D3), so it enters the merge only after the
 operator accepted its exact bytes — the acceptance is the marking
 that makes untrusted content readable, and it is an operator action,
 like every other trust decision of this file (D13's git-dir
-approvals, D36's template review).
+approvals).
 
 **The record.** The acceptance lives in the sidecar:
 `<sidecar>/accepted-repo-config.txt`, one line in sha256sum style —
