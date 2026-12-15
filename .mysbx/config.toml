@@ -9,6 +9,10 @@ network = "shared"             # none | proxy-only | shared (D20; the bool
 #                                # false/true stay aliases of none/shared); a
 #                                # sidecar may tighten, never widen
 # display = "off"                # off | waypipe, a Wayland channel (D18)
+
+[[mounts]]
+path = "/home/mhuber/myconfig/protected"
+mode = "rw"
 [[mounts]]
 path = "/home/mhuber/myconfig/myphoto"
 mode = "ro"
@@ -20,13 +24,4 @@ path = "/home/mhuber/myconfig/_logs"
 mode = "ro"
 [[mounts]]
 path = "/home/mhuber/myconfig/_results"
-mode = "ro"
-[[mounts]]
-path = "/home/mhuber/myconfig/gitolite-admin-thing/"
-mode = "ro"
-[[mounts]]
-path = "/home/mhuber/myconfig/gitolite-admin-vserver/"
-mode = "ro"
-[[mounts]]
-path = "/home/mhuber/mybrain/mybrain"
 mode = "ro"
