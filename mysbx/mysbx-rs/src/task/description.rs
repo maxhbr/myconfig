@@ -4,6 +4,10 @@
 use super::command::{MAX_TIMEOUT, ONLY_BACKEND};
 use crate::config::valid_agent_kind;
 use crate::toml::{self, Table, Value};
+use std::path::{Component, Path, PathBuf};
+
+#[cfg(test)]
+use std::fs;
 
 #[derive(Debug, PartialEq, Eq)]
 pub(super) struct Description {
@@ -60,7 +64,109 @@ fn boolean(table: &Table, key: &str) -> Result<bool, String> {
         .unwrap_or(Ok(false))
 }
 
+pub(super) struct Loaded {
+    pub description: Description,
+    pub file: PathBuf,
+    pub text: String,
+    pub prompt: String,
+}
+
+fn read_regular(path: &Path, key: &str) -> Result<String, String> {
+    use std::io::Read;
+    use std::os::unix::fs::OpenOptionsExt;
+    let mut file = std::fs::File::options()
+        .read(true)
+        .custom_flags(0o400000 | 0o4000) // Linux O_NOFOLLOW | O_NONBLOCK
+        .open(path)
+        .map_err(|e| format!("`{key}`: {}: {e}", path.display()))?;
+    if !file.metadata().map(|m| m.is_file()).unwrap_or(false) {
+        return Err(format!("`{key}` must name a regular file"));
+    }
+    let mut text = String::new();
+    file.take(131072)
+        .read_to_string(&mut text)
+        .map_err(|e| format!("`{key}`: {}: {e}", path.display()))?;
+    if text.contains('\0') {
+        return Err(format!("`{key}` must not contain NUL bytes"));
+    }
+    Ok(text)
+}
+
+fn display_path(path: &Path) -> Result<String, String> {
+    path.to_str()
+        .map(str::to_owned)
+        .ok_or_else(|| format!("{}: path must be UTF-8", path.display()))
+}
+
+fn contained(base: &Path, raw: &str, key: &str) -> Result<PathBuf, String> {
+    let relative = Path::new(raw);
+    if relative.is_absolute()
+        || raw.starts_with('~')
+        || relative
+            .components()
+            .any(|c| !matches!(c, Component::Normal(_) | Component::CurDir))
+    {
+        return Err(format!(
+            "`{key}` must be a relative path inside the task bundle"
+        ));
+    }
+    let resolved = base.join(relative);
+    let canonical = std::fs::canonicalize(&resolved)
+        .map_err(|e| format!("`{key}`: {}: {e}", resolved.display()))?;
+    if !canonical.starts_with(base) {
+        return Err(format!("`{key}` must resolve inside the task bundle"));
+    }
+    Ok(canonical)
+}
+
 impl Description {
+    pub(super) fn load(file: &Path, home: &Path) -> Result<Loaded, String> {
+        let file = std::fs::canonicalize(file).map_err(|e| format!("{}: {e}", file.display()))?;
+        let text = read_regular(&file, "task description")?;
+        let mut description = Self::parse(&text).map_err(|e| format!("{}: {e}", file.display()))?;
+        let base = file
+            .parent()
+            .ok_or("task description has no parent directory")?;
+        let dir = contained(base, &description.dir, "dir")?;
+        if dir == base || !dir.is_dir() {
+            return Err(
+                "`dir` must be an existing directory inside the task bundle, not its root".into(),
+            );
+        }
+        crate::merge::resolve_cli_path(&display_path(&dir)?, "dir", home, base)
+            .map_err(|e| e.to_string())?;
+        description.dir = display_path(&dir)?;
+        let mut ro = Vec::with_capacity(description.ro.len());
+        for (i, raw) in description.ro.iter().enumerate() {
+            let key = format!("ro[{i}]");
+            let path = contained(base, raw, &key)?;
+            crate::merge::resolve_cli_path(&display_path(&path)?, &key, home, base)
+                .map_err(|e| e.to_string())?;
+            if path.starts_with(&dir) || dir.starts_with(&path) {
+                return Err(format!("`{key}` and `dir` must not overlap"));
+            }
+            ro.push(display_path(&path)?);
+        }
+        description.ro = ro;
+        let prompt = match description.prompt {
+            Prompt::Text(ref text) => text.clone(),
+            Prompt::File(ref raw) => {
+                let path = contained(base, raw, "prompt-file")?;
+                read_regular(&path, "prompt-file")?
+            }
+        };
+        if prompt.trim().is_empty() || prompt.len() >= 131072 {
+            return Err("task prompt must be nonempty and fit in one Linux argument".into());
+        }
+        description.prompt = Prompt::Text(prompt.clone());
+        Ok(Loaded {
+            description,
+            file,
+            text,
+            prompt,
+        })
+    }
+
     pub(super) fn parse(text: &str) -> Result<Self, String> {
         let table = toml::parse(text).map_err(|e| e.to_string())?;
         for key in table.keys() {
@@ -176,6 +282,103 @@ mod tests {
                 backend: Some("bubblewrap".into()),
             }
         );
+    }
+
+    fn bundle(name: &str) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let base =
+            std::env::temp_dir().join(format!("mysbx-description-{}-{name}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(base.join("bundle/inputs")).unwrap();
+        fs::create_dir_all(base.join("bundle/output")).unwrap();
+        fs::write(base.join("bundle/instructions.md"), "Review the change.").unwrap();
+        fs::set_permissions(&base, fs::Permissions::from_mode(0o700)).unwrap();
+        base
+    }
+
+    #[test]
+    fn paths_resolve_within_the_bundle_and_survive_relocation() {
+        let base = bundle("relative");
+        let file = base.join("bundle/task.toml");
+        fs::write(
+            &file,
+            "dir = 'output'\nro = ['inputs']\nprompt-file = 'instructions.md'\n",
+        )
+        .unwrap();
+        let home = base.join("other-home");
+        fs::create_dir(&home).unwrap();
+        let before = Description::load(&file, &home).unwrap();
+        assert_eq!(
+            before.description.dir,
+            base.join("bundle/output").to_str().unwrap()
+        );
+        assert_eq!(
+            before.description.ro,
+            [base.join("bundle/inputs").to_str().unwrap()]
+        );
+        assert_eq!(before.prompt, "Review the change.");
+        assert_eq!(
+            before.description.prompt,
+            Prompt::Text(before.prompt.clone())
+        );
+        let moved = base.join("moved");
+        fs::rename(base.join("bundle"), &moved).unwrap();
+        let after = Description::load(&moved.join("task.toml"), &home).unwrap();
+        assert_eq!(
+            after.description.dir,
+            moved.join("output").to_str().unwrap()
+        );
+        assert_eq!(after.description.prompt, Prompt::Text(after.prompt.clone()));
+        let _ = fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn description_paths_cannot_escape_or_name_special_files() {
+        use std::os::unix::fs::symlink;
+        let base = bundle("containment");
+        let bundle = base.join("bundle");
+        let file = bundle.join("task.toml");
+        let home = base.join("other-home");
+        fs::create_dir(&home).unwrap();
+        let outside = base.join("outside");
+        fs::create_dir(&outside).unwrap();
+        symlink(&outside, bundle.join("escape")).unwrap();
+        let inputs = [
+            "dir",
+            "ro = ['../outside']",
+            "ro = ['/etc']",
+            "ro = ['~/etc']",
+            "ro = ['escape']",
+            "prompt-file = '../outside/x'",
+        ];
+        for line in inputs {
+            let text = if line == "dir" {
+                "dir = 'escape'\nprompt = 'x'"
+            } else {
+                "dir = 'output'\nprompt = 'x'\n"
+            };
+            fs::write(
+                &file,
+                if line == "dir" {
+                    text.into()
+                } else {
+                    format!("{text}{line}")
+                },
+            )
+            .unwrap();
+            assert!(Description::load(&file, &home).is_err(), "{line}");
+        }
+        for line in [
+            "dir = '.'",
+            "dir = 'missing'",
+            "dir = 'instructions.md'",
+            "dir = 'output'\nprompt-file = 'inputs'",
+            "dir = 'output'\nro = ['escape/missing']",
+        ] {
+            fs::write(&file, format!("{line}\nprompt = 'x'\n")).unwrap();
+            assert!(Description::load(&file, &home).is_err(), "{line}");
+        }
+        let _ = fs::remove_dir_all(base);
     }
 
     #[test]
