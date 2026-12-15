@@ -2863,6 +2863,15 @@ fn sandbox(flags: Flags, payload: bwrap::Payload, mode: RunMode) -> i32 {
             return EXIT_INFRASTRUCTURE;
         }
     };
+    // A foreground task can lose its terminal while the broker is still
+    // starting. Catch HUP before publishing `starting`, through teardown.
+    let waited_task = matches!(mode, RunMode::Task(request) if !request.detached);
+    if matches!(mode, RunMode::Task(_)) {
+        CANCELLED.store(0, std::sync::atomic::Ordering::SeqCst);
+        if waited_task {
+            unsafe { libc_signal_catch(SIGHUP) };
+        }
+    }
     let mut kept = false;
     let exit = sandbox_pipeline(flags, payload, mode, Some(temp.clone()), &mut kept);
     // The pipeline's teardown either removed the root (a real run:
@@ -2878,6 +2887,9 @@ fn sandbox(flags: Flags, payload: bwrap::Payload, mode: RunMode) -> i32 {
                 temp.root.display()
             );
         }
+    }
+    if waited_task {
+        unsafe { sig::to_default(SIGHUP) };
     }
     exit
 }
@@ -6788,38 +6800,36 @@ fn sandbox_pipeline(
             EXIT_INFRASTRUCTURE
         }
         RunMode::Once | RunMode::Task(_) => {
-            // cli.md D22: mysbx-once stays the PARENT — no exec — so
-            // the temp root can be torn down after the payload. The
-            // wait reuses the `--result` signal dance (SIGINT/SIGTERM
-            // caught, forwarded to the RUN's own process group, no
-            // timeout, no result file — the temp sidecar dies with
-            // the run), then the per-run state cleanup and the ONCE
-            // teardown run: the dirty-worktree guard, the kept
-            // worktrees' repair, the surgical removal of THIS run's
-            // registrations and the temp-root removal. The exit code
-            // is the payload's own (D8 unchanged).
-            let exit = match task_run {
-                Some((run, detached)) => run.execute(cmd, flags.timeout, detached),
-                None => once_run_wait(cmd),
+            // A task poller may reuse the checkout as soon as the terminal
+            // status appears. Keep worktree repair and removal inside the
+            // task lock, before publishing that status (task.md T6).
+            let teardown = || {
+                cleanup_per_run_state(
+                    waypipe_child,
+                    merged
+                        .display
+                        .is_waypipe()
+                        .then_some(waypipe_socket_dir.as_path()),
+                    git_trust_file.as_deref(),
+                    krun_stage_dir.as_deref(),
+                    krun_gcroot_dir.as_deref(),
+                    krun_scratch_file.as_deref(),
+                    egress_child,
+                    egress_run_dir_path.as_deref(),
+                );
+                warn_hygiene_appeared(&repo.root, &hygiene_absent, "this run");
+                if let Some(temp) = &once {
+                    *once_kept = once::teardown(temp, &repo);
+                }
             };
-            cleanup_per_run_state(
-                waypipe_child,
-                merged
-                    .display
-                    .is_waypipe()
-                    .then_some(waypipe_socket_dir.as_path()),
-                git_trust_file.as_deref(),
-                krun_stage_dir.as_deref(),
-                krun_gcroot_dir.as_deref(),
-                krun_scratch_file.as_deref(),
-                egress_child,
-                egress_run_dir_path.as_deref(),
-            );
-            warn_hygiene_appeared(&repo.root, &hygiene_absent, "this run");
-            if let Some(temp) = &once {
-                *once_kept = once::teardown(temp, &repo);
+            match task_run {
+                Some((run, detached)) => run.execute(cmd, flags.timeout, detached, teardown),
+                None => {
+                    let exit = once_run_wait(cmd);
+                    teardown();
+                    exit
+                }
             }
-            exit
         }
         RunMode::Result => {
             let exit = run_with_result(
@@ -6875,7 +6885,9 @@ fn hygiene_absent_entries(merged: &merge::Merged, root: &std::path::Path) -> Vec
 fn warn_hygiene_appeared(root: &std::path::Path, absent: &[String], when: &str) {
     for rel in absent {
         if std::fs::symlink_metadata(root.join(rel)).is_ok() {
-            eprintln!(
+            use std::io::Write;
+            let _ = writeln!(
+                std::io::stderr(),
                 "mysbx: warning: {} did not exist when {when} started and exists now — \
                  masked/protected entries absent at launch are not protected against \
                  creation (config.md D37); review it before a host tool trusts it",
@@ -7152,6 +7164,7 @@ fn run_with_result(
             crate::hints::BACKEND_CANNOT_START,
         )
     };
+    CANCELLED.store(0, std::sync::atomic::Ordering::SeqCst);
     let (ended, payload_exit, payload_signal) = match wait_backend(cmd, timeout_secs, None) {
         Ok(outcome) => outcome,
         Err(e) => return spawn_failed(e),
@@ -7185,7 +7198,12 @@ fn wait_backend(
     timeout_secs: Option<u64>,
     headless_started: Option<&dyn Fn() -> std::io::Result<()>>,
 ) -> std::io::Result<(result::State, Option<i32>, Option<String>)> {
-    CANCELLED.store(0, std::sync::atomic::Ordering::SeqCst);
+    // The caller clears CANCELLED before installing its first handler.
+    // Do not spawn an agent after a hangup during task startup.
+    let signum = CANCELLED.load(std::sync::atomic::Ordering::SeqCst);
+    if signum != 0 {
+        return Ok((result::State::Cancelled { signum }, None, None));
+    }
     unsafe {
         libc_signal_catch(SIGINT);
         libc_signal_catch(SIGTERM);
@@ -7247,7 +7265,7 @@ fn wait_backend(
     // SIGALRM (the exhausted budget) sets the flag like a
     // cancellation; the loop cannot tell them apart by flag alone, so
     // the handler records WHICH signal arrived and the state comes
-    // from that: SIGALRM → timed-out, SIGINT/SIGTERM → cancelled.
+    // from that: SIGALRM → timed-out, SIGINT/SIGTERM/SIGHUP → cancelled.
     let mut waited: Option<std::process::ExitStatus> = None;
     let mut signum: i32;
     loop {
@@ -7454,7 +7472,7 @@ fn record_result(r: &result::Record, repo: &repo::Repo, session_result: Option<&
     }
 }
 
-/// The flag the SIGINT/SIGTERM/SIGALRM handlers set: `0` no signal,
+/// The flag the cancellation and timeout handlers set: `0` no signal,
 /// otherwise the number of the signal that arrived. A plain atomic
 /// store is all a handler may do (no allocation, no locks — async
 /// signal safety); the wait loop loads it with `SeqCst` and derives
@@ -7468,7 +7486,7 @@ const SIGALRM: i32 = 14;
 const SIGTERM: i32 = 15;
 const SIGKILL: i32 = 9;
 
-/// The one handler for all three caught signals: record the number,
+/// The one handler for all caught signals: record the number,
 /// return. Everything else is the wait loop's business.
 unsafe extern "C" fn on_signal(signum: i32) {
     CANCELLED.store(signum, std::sync::atomic::Ordering::SeqCst);
@@ -7484,7 +7502,7 @@ unsafe fn libc_signal_catch(signum: i32) {
     signal(signum, on_signal as unsafe extern "C" fn(i32) as usize);
 }
 
-/// Restore the default action for the three caught signals — a
+/// Restore the default action for INT, TERM and ALRM — a
 /// leftover handler would eat the NEXT command's Ctrl-C (the same
 /// reason [`run_with_result`] clears the alarm).
 unsafe fn libc_signal_restore() {

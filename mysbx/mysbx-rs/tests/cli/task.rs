@@ -147,22 +147,114 @@ fn task_runs_the_literal_agent_message_in_the_workdir() {
 }
 
 #[test]
+fn task_stays_running_and_locked_through_worktree_teardown() {
+    // A .git pointer makes teardown ask git whether the worktree is dirty.
+    // Poll from that probe so the observation cannot race the teardown.
+    let (inv, dir) = fixture_task(
+        "task-teardown",
+        r#"for wt in ../mysbx-once/*/worktrees; do echo 'gitdir: unused' > "$wt/.git"; done"#,
+    );
+    let base = inv.cwd.parent().unwrap();
+    doctor_stub(
+        base,
+        "git",
+        r#"case "$*" in
+            *"status --porcelain"*) "$TEST_MYSBX" task status "$HOME/work here" > "$HOME/observed";;
+            *) exit 1;;
+        esac"#,
+    );
+    let mut cmd = task_cmd(&inv, &["--wait", "--prompt", "test"]);
+    cmd.env("XDG_RUNTIME_DIR", base)
+        .env("PATH", base)
+        .env("TEST_MYSBX", env!("CARGO_BIN_EXE_mysbx"));
+    let (code, _, err) = run_command(cmd);
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(
+        fs::read_to_string(inv.home.join("observed")).unwrap(),
+        "running\n"
+    );
+    assert_eq!(mysbx::task::status(&dir).unwrap(), "completed");
+}
+
+#[test]
 fn task_records_cancellation() {
+    check_cancellation("task-cancel", mysbx::sig::TERM);
+}
+
+#[test]
+fn waited_task_cleans_up_on_hangup() {
+    check_cancellation("task-hangup", mysbx::sig::HUP);
+}
+
+fn check_cancellation(name: &str, signal: i32) {
     let Some(sleep) = sandbox_sleep() else { return };
-    let (inv, dir) = fixture_task("task-cancel", &format!("exec {} 10", sleep.display()));
+    let (inv, dir) = fixture_task(name, &format!("exec {} 10", sleep.display()));
     let mut child = task_cmd(&inv, &["--wait", "--prompt", "test"])
+        .env("XDG_RUNTIME_DIR", &inv.home)
         .spawn()
         .unwrap();
+    wait_until_running(&dir);
+    let root = inv.home.join("mysbx-once").join(child.id().to_string());
+    assert!(root.is_dir());
+    unsafe { libc_kill(child.id(), signal) };
+    assert_eq!(child.wait().unwrap().code(), Some(128 + signal));
+    assert_eq!(mysbx::task::status(&dir).unwrap(), "cancelled");
+    assert!(!root.exists());
+}
+
+#[test]
+fn hangup_during_task_setup_does_not_launch_the_backend() {
+    let (inv, dir) = fixture_task("task-setup-hup", ": > ../launched");
+    let base = inv.cwd.parent().unwrap();
+    let mut cmd = task_cmd(&inv, &["--wait", "--prompt", "test"]);
+    let keygen = doctor_stub(
+        base,
+        "hangup-keygen",
+        r#"kill -HUP "$PPID"; exec ../fake-keygen/ssh-keygen "$@""#,
+    );
+    cmd.env("MYSBX_SSH_KEYGEN", keygen);
+    let (code, _, err) = run_command(cmd);
+    assert_eq!(code, 129, "{err}");
+    assert_eq!(mysbx::task::status(&dir).unwrap(), "cancelled");
+    assert!(!base.join("launched").exists());
+}
+
+#[test]
+fn closing_the_terminal_keeps_dirty_work_and_records_cancellation() {
+    let Some(sleep) = sandbox_sleep() else { return };
+    let Some((master, _slave)) = open_test_pty() else {
+        return;
+    };
+    // Only the parent may keep the master open across exec (CLOEXEC).
+    let tty = master.try_clone().unwrap();
+    drop(master);
+    let (inv, dir) = fixture_task("task-close-tty", &format!("exec {} 10", sleep.display()));
+    let mut cmd = task_cmd(&inv, &["--wait", "--prompt", "test"]);
+    cmd.env("XDG_RUNTIME_DIR", &inv.home);
+    unsafe { set_session_with_pty(&mut cmd, tty.as_raw_fd()) };
+    let mut child = cmd.spawn().unwrap();
+    wait_until_running(&dir);
+    let wt = inv
+        .home
+        .join("mysbx-once")
+        .join(child.id().to_string())
+        .join("worktrees");
+    // An unreadable registration forces the dirty-worktree guard to keep it.
+    fs::write(wt.join(".git"), "gitdir: missing\n").unwrap();
+    drop(tty);
+    assert_eq!(child.wait().unwrap().code(), Some(129));
+    assert_eq!(mysbx::task::status(&dir).unwrap(), "cancelled");
+    assert!(wt.join(".git").exists());
+}
+
+fn wait_until_running(dir: &Path) {
     for _ in 0..200 {
-        if mysbx::task::status(&dir).as_deref().ok() == Some("running") {
+        if mysbx::task::status(dir).as_deref().ok() == Some("running") {
             break;
         }
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
-    assert_eq!(mysbx::task::status(&dir).unwrap(), "running");
-    unsafe { libc_kill(child.id(), 15) };
-    assert_eq!(child.wait().unwrap().code(), Some(143));
-    assert_eq!(mysbx::task::status(&dir).unwrap(), "cancelled");
+    assert_eq!(mysbx::task::status(dir).unwrap(), "running");
 }
 
 #[test]

@@ -197,7 +197,13 @@ impl Run {
         self.record(State::InfrastructureError, Some(error))
     }
 
-    pub(crate) fn execute(&self, mut cmd: Command, timeout: Option<u64>, detached: bool) -> i32 {
+    pub(crate) fn execute(
+        &self,
+        mut cmd: Command,
+        timeout: Option<u64>,
+        detached: bool,
+        teardown: impl FnOnce(),
+    ) -> i32 {
         let outcome = (|| {
             cmd.stdin(Stdio::null())
                 .stdout(self.log.try_clone()?)
@@ -214,6 +220,7 @@ impl Run {
                 }),
             )
         })();
+        teardown();
         match outcome {
             Ok((state, _, _)) => self.record(state, None),
             Err(e) => self.failed(e.to_string()),

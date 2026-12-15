@@ -66,7 +66,9 @@ stderr to the same log. Logs are uncapped.
 ### T6: status
 
 Atomically replace `DIR/status.json` at `starting`, `running` and the
-terminal transition. Version 1 records state, agent, backend, directory,
+terminal transition. Keep the directory locked and publish the terminal
+state only after worktree teardown finishes, including any repairs to kept
+worktrees. Version 1 records state, agent, backend, directory,
 supervisor PID, start and finish timestamps, interpreted exit code, error
 and hint IDs. `task status DIR` works outside a repo and reports `lost`
 for a nonterminal record with no lock holder. This is a reader verdict,
@@ -76,7 +78,8 @@ including the record, are for monitoring, not authenticated evidence.
 ### T7: outcome
 
 Use the [result contract](./cli.md) (D17) for the supervisor and `--wait`:
-completed (0), failed (1), timed-out (124), cancelled (130/143 for INT/TERM)
-or infrastructure-error (70). Terminate the backend process group on timeout
-or cancellation. Detached success (0) acknowledges startup only. Invalid
+completed (0), failed (1), timed-out (124), cancelled (129/130/143 for
+HUP/INT/TERM) or infrastructure-error (70). A terminal hangup cancels a
+`--wait` task. Terminate the backend process group on timeout or
+cancellation. Detached success (0) acknowledges startup only. Invalid
 syntax exits 2. Refusals before the directory can be safely used write nothing.
