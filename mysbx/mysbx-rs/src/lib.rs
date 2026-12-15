@@ -6617,6 +6617,16 @@ fn sandbox_pipeline(
         }
     }
 
+    // Redirect before the broker inherits stderr: an open copy of the
+    // caller's pipe would make a detached command substitution block.
+    let task_run = match (task, task_kind) {
+        (Some(request), Some(kind)) => match request.start(&kind) {
+            Ok(run) => Some((run, request.detached)),
+            Err(code) => return code,
+        },
+        _ => None,
+    };
+
     // The per-run egress broker (docs/design/egress.md E1/E2, bd
     // myconfig-n8kv.1.3): spawned HERE — after every argv/refusal check
     // above, before the backend — so a broken channel refuses the run and
@@ -6633,6 +6643,9 @@ fn sandbox_pipeline(
             match start_egress_broker(pinned, dir, &repo, &mut egress_child) {
                 Ok(()) => {}
                 Err(msg) => {
+                    if let Some((run, _)) = &task_run {
+                        return run.failed(msg);
+                    }
                     eprintln!("mysbx: {msg}");
                     if matches!(mode, RunMode::DetachedInner) {
                         detach::record_inner_refusal(
@@ -6785,12 +6798,8 @@ fn sandbox_pipeline(
             // worktrees' repair, the surgical removal of THIS run's
             // registrations and the temp-root removal. The exit code
             // is the payload's own (D8 unchanged).
-            let exit = match task {
-                Some(request) => request.execute(
-                    cmd,
-                    task_kind.as_deref().expect("task resolved an agent"),
-                    flags.timeout,
-                ),
+            let exit = match task_run {
+                Some((run, detached)) => run.execute(cmd, flags.timeout, detached),
                 None => once_run_wait(cmd),
             };
             cleanup_per_run_state(
@@ -8444,7 +8453,7 @@ fn collect_host_env(merged: &merge::Merged) -> bwrap::HostEnv {
         // `--clearenv`/`--setenv` discipline. The value alone is
         // inert without a mount, but the marker is host-side
         // plumbing, not payload configuration.
-        if name == "MYSBX_DETACHED" {
+        if name == "MYSBX_DETACHED" || name == "MYSBX_TASK_DIR" {
             continue;
         }
         if dropped.iter().any(|d| d == &name) {

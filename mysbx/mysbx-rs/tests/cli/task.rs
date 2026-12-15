@@ -35,6 +35,53 @@ fn task_cmd(inv: &Invocation, args: &[&str]) -> Command {
 }
 
 #[test]
+fn detached_task_returns_while_running_and_survives_the_launcher() {
+    let (inv, dir) = fixture_task(
+        "task-background",
+        "while [ ! -f ../release ]; do :; done; echo done",
+    );
+    let (code, out, err) = run_command(task_cmd(&inv, &["--prompt", "test", "--timeout", "5"]));
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(out.trim(), dir.join("status.json").to_str().unwrap());
+    let status = || run_binary_with(&inv, &["task", "status", dir.to_str().unwrap()]);
+    assert_eq!(status().1.trim(), "running");
+    let (code, _, _) = run_command(task_cmd(&inv, &["--prompt", "duplicate"]));
+    assert_eq!(code, 70);
+    fs::write(inv.cwd.parent().unwrap().join("release"), "").unwrap();
+    for _ in 0..100 {
+        if mysbx::task::status(&dir).unwrap() != "running" {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    assert_eq!(status().1.trim(), "completed");
+    assert!(fs::read_to_string(dir.join("log.txt"))
+        .unwrap()
+        .contains("done"));
+}
+
+#[test]
+fn detached_task_fails_synchronously_on_spawn_error() {
+    let (inv, dir) = fixture_task("task-no-bwrap", "exit 0");
+    let mut cmd = task_cmd(&inv, &["--prompt", "test"]);
+    cmd.env("MYSBX_BWRAP", "/this/path/is/missing");
+    let (code, _, err) = run_command(cmd);
+    assert_eq!(code, 70, "{err}");
+    assert_eq!(mysbx::task::status(&dir).unwrap(), "infrastructure-error");
+}
+
+#[test]
+fn waited_task_times_out() {
+    let (inv, dir) = fixture_task("task-timeout", "while :; do :; done");
+    let (code, _, err) = run_command(task_cmd(
+        &inv,
+        &["--wait", "--prompt", "test", "--timeout", "1"],
+    ));
+    assert_eq!(code, 124, "{err}");
+    assert_eq!(mysbx::task::status(&dir).unwrap(), "timed-out");
+}
+
+#[test]
 fn task_argv_and_dry_run() {
     let (inv, dir) = fixture_task("task-argv", "exit 1");
     let (code, out, err) = run_command(task_cmd(

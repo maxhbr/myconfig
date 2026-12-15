@@ -1,7 +1,7 @@
 // Copyright 2026 Maximilian Huber <oss@maximilian-huber.de>
 // SPDX-License-Identifier: MIT
 
-use super::{status, Run};
+use super::{background, status, Run};
 use crate::{bwrap::Payload, hints, merge, result::State, AgentSelection, Flags, RunMode};
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -15,7 +15,7 @@ pub(crate) struct Options {
 }
 
 fn usage() -> i32 {
-    eprintln!("usage: mysbx task --wait --dir DIR (--prompt TEXT | --prompt-file FILE) [--agent KIND] [--ro PATH]... [--timeout SECONDS] [--dry-run] [--verbose]\n       mysbx task status DIR");
+    eprintln!("usage: mysbx task [--wait] --dir DIR (--prompt TEXT | --prompt-file FILE) [--agent KIND] [--ro PATH]... [--timeout SECONDS] [--dry-run] [--verbose]\n       mysbx task status DIR");
     2
 }
 
@@ -67,7 +67,6 @@ pub(crate) fn command(flags: Flags, args: &[String]) -> i32 {
         Err(code) => return code,
     };
     if !rest.is_empty()
-        || !options.wait
         || flags.multiplexer.is_some()
         || matches!(flags.agent, Some(AgentSelection::None))
         || !flags.rw.is_empty()
@@ -89,6 +88,21 @@ pub(crate) fn command(flags: Flags, args: &[String]) -> i32 {
     let Some(dir) = options.dir else {
         return usage();
     };
+    let detached = !options.wait && !flags.dry_run;
+    if detached {
+        let output = match resolve(&dir, "--dir") {
+            Ok(path) => path,
+            Err(e) => return hints::refuse(e, hints::MOUNT_INVALID),
+        };
+        let Some(path) = output.to_str() else {
+            return infrastructure("--dir path must be UTF-8");
+        };
+        match std::env::var_os(background::MARKER) {
+            None => return background::launch(path).unwrap_or_else(infrastructure),
+            Some(marker) if marker == output => (),
+            Some(_) => return infrastructure("task directory changed at startup"),
+        }
+    }
     let prompt = match (options.prompt, options.prompt_file) {
         (Some(text), None) => text,
         (None, Some(path)) => match std::fs::read_to_string(&path) {
@@ -100,7 +114,7 @@ pub(crate) fn command(flags: Flags, args: &[String]) -> i32 {
     if prompt.trim().is_empty() || prompt.contains('\0') {
         return usage();
     }
-    let request = match Request::prepare(&mut flags, &dir, &prompt) {
+    let request = match Request::prepare(&mut flags, &dir, &prompt, detached) {
         Ok(request) => request,
         Err(e) => return hints::refuse(e, hints::MOUNT_INVALID),
     };
@@ -111,15 +125,17 @@ pub(crate) fn command(flags: Flags, args: &[String]) -> i32 {
 pub(crate) struct Request {
     pub dir: String,
     pub message: String,
+    pub detached: bool,
+}
+
+fn resolve(path: &str, flag: &str) -> Result<std::path::PathBuf, String> {
+    let home = std::env::var_os("HOME").ok_or("HOME is unset")?;
+    let cwd = std::env::current_dir().map_err(|e| e.to_string())?;
+    merge::resolve_cli_path(path, flag, Path::new(&home), &cwd).map_err(|e| e.to_string())
 }
 
 impl Request {
-    fn prepare(flags: &mut Flags, dir: &str, prompt: &str) -> Result<Self, String> {
-        let home = std::env::var_os("HOME").ok_or("HOME is unset")?;
-        let cwd = std::env::current_dir().map_err(|e| e.to_string())?;
-        let resolve = |path: &str, flag: &str| {
-            merge::resolve_cli_path(path, flag, Path::new(&home), &cwd).map_err(|e| e.to_string())
-        };
+    fn prepare(flags: &mut Flags, dir: &str, prompt: &str, detached: bool) -> Result<Self, String> {
         let dir = resolve(dir, "--dir")?;
         if !dir.is_dir() {
             return Err("--dir must name a directory".into());
@@ -140,33 +156,60 @@ impl Request {
         }
         let dir = dir.to_str().ok_or("--dir path must be UTF-8")?.to_owned();
         flags.rw.push(dir.clone());
-        Ok(Self { dir, message })
+        Ok(Self {
+            dir,
+            message,
+            detached,
+        })
     }
 
-    pub(crate) fn execute(&self, mut cmd: Command, kind: &str, timeout: Option<u64>) -> i32 {
-        let run = match Run::start(Path::new(&self.dir), kind, &self.message) {
-            Ok(run) => run,
-            Err(e) => return infrastructure(e),
-        };
+    pub(crate) fn start(&self, kind: &str) -> Result<Run, i32> {
+        let run = Run::start(Path::new(&self.dir), kind, &self.message).map_err(infrastructure)?;
+        if self.detached {
+            if let Err(e) = background::redirect(&run.log) {
+                return Err(run.failed(e.to_string()));
+            }
+        }
+        Ok(run)
+    }
+}
+
+impl Run {
+    pub(crate) fn failed(&self, error: String) -> i32 {
+        infrastructure(&error);
+        self.record(State::InfrastructureError, Some(error))
+    }
+
+    pub(crate) fn execute(&self, mut cmd: Command, timeout: Option<u64>, detached: bool) -> i32 {
         let outcome = (|| {
             cmd.stdin(Stdio::null())
-                .stdout(run.log.try_clone()?)
-                .stderr(run.log.try_clone()?);
-            crate::wait_backend(cmd, timeout, Some(&|| run.running()))
+                .stdout(self.log.try_clone()?)
+                .stderr(self.log.try_clone()?);
+            crate::wait_backend(
+                cmd,
+                timeout,
+                Some(&|| {
+                    self.running()?;
+                    if detached {
+                        background::acknowledge()?;
+                    }
+                    Ok(())
+                }),
+            )
         })();
-        let (state, error) = match outcome {
-            Ok((state, _, _)) => (state, None),
-            Err(e) => {
-                infrastructure(&e);
-                (State::InfrastructureError, Some(e.to_string()))
-            }
-        };
+        match outcome {
+            Ok((state, _, _)) => self.record(state, None),
+            Err(e) => self.failed(e.to_string()),
+        }
+    }
+
+    fn record(&self, state: State, error: Option<String>) -> i32 {
         let ids = hints::take()
             .ids()
             .iter()
             .map(|id| id.to_string())
             .collect::<Vec<_>>();
-        if let Err(e) = run.finish(&state, error.as_deref(), &ids) {
+        if let Err(e) = self.finish(&state, error.as_deref(), &ids) {
             return infrastructure(e);
         }
         state.exit_code()

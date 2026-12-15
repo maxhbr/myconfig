@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 //! Headless tasks (docs/design/task.md).
 
+mod background;
 mod command;
 pub(crate) use command::{command, Options, Request};
 
