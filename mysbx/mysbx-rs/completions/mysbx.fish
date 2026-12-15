@@ -49,7 +49,7 @@ function __mysbx_tokens
             case gui
                 set out
                 continue
-            case --multiplexer --backend --session --sidecar --config --timeout --ro --rw --image
+            case --multiplexer --backend --session --sidecar --config --timeout --ro --rw --image --agent --dir --prompt --prompt-file
                 set skip 1
                 continue
             case '-*'
@@ -77,6 +77,11 @@ function __mysbx_no_verb
     and return 1
     set -l t (__mysbx_tokens)
     not set -q t[1]
+end
+
+function __mysbx_in_task
+    set -l t (__mysbx_tokens)
+    test (count $t) -eq 1; and test "$t[1]" = task
 end
 
 function __mysbx_in_run
@@ -332,6 +337,18 @@ end
 # `run -- CMD` and the bare form are the two faces of one pipeline;
 # `gui` re-invokes mysbx in a terminal window; the session group
 # (with the handoff verbs, D6) is host-side (no sandbox is started).
+complete -c mysbx -f -n '__mysbx_no_verb' -a task -d 'Run a headless agent in the background'
+complete -c mysbx -f -n '__mysbx_in_task' -a status -d 'Read the state of a task directory'
+complete -c mysbx -n '__mysbx_in_task' -l dir -r -d 'Writable working and output directory'
+complete -c mysbx -n '__mysbx_in_task' -l ro -r -d 'Read-only input (repeatable)'
+complete -c mysbx -n '__mysbx_in_task' -l prompt -x -d 'Task instructions'
+complete -c mysbx -n '__mysbx_in_task' -l prompt-file -r -d 'Read instructions from file'
+complete -c mysbx -n '__mysbx_in_task' -l agent -x -a 'pi hermes freehand opencode' -d 'Headless agent'
+complete -c mysbx -n '__mysbx_in_task' -l wait -d 'Wait and return the interpreted exit code'
+complete -c mysbx -n '__mysbx_in_task' -l timeout -x -d 'Time budget in seconds'
+complete -c mysbx -n '__mysbx_in_task' -l dry-run -d 'Print the sandbox invocation'
+complete -c mysbx -n '__mysbx_in_task' -l verbose -d 'Print the run configuration'
+complete -c mysbx -n '__mysbx_in_task' -l backend -x -a bubblewrap
 complete -c mysbx -f -n '__mysbx_no_verb' -a run -d 'Run one command in the sandbox: mysbx run [flags] -- CMD...'
 complete -c mysbx -f -n '__mysbx_no_verb' -a gui -d 'Run mysbx ARG... in a new terminal window (needs a graphical session)'
 complete -c mysbx -f -n '__mysbx_no_verb' -a init -d 'Create the sidecar directory next to the current repo (idempotent)'

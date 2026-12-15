@@ -62,12 +62,12 @@ const PROFILE_ARGV0_PREFIX: &str = "mysbx-";
 /// Whether `name` is a valid profile spelling (config.md D30): the
 /// same grammar the module layer's `validProfileName` uses —
 /// `[a-z][a-z0-9-]*`, lowercase alphanumeric with internal hyphens —
-/// plus the `once` exclusion (the base once entry's argv[0] would
-/// collide). Shared by the schema validation (config.rs) and the
+/// excluding the base `once` and `task` launchers.
+/// Shared by the schema validation (config.rs) and the
 /// argv[0] parse below, so the two can never disagree about what a
 /// profile name is.
 pub fn valid_name(name: &str) -> bool {
-    name != "once"
+    !matches!(name, "once" | "task")
         && !name.is_empty()
         && name.chars().next().is_some_and(|c| c.is_ascii_lowercase())
         && name
@@ -168,6 +168,7 @@ mod tests {
         assert!(!valid_name("-x"));
         assert!(!valid_name("x_"));
         assert!(!valid_name("once"));
+        assert!(!valid_name("task"));
         assert!(!valid_name("1x"));
     }
 

@@ -3,6 +3,8 @@ mysbx - my sandboxing tool
 Usage:
   mysbx [--detach] [--dry-run] [--verbose] [--multiplexer <mux>] [--agent <kind>] [--backend <name>] [--session <name>] [--sidecar <path>] [--config <path>] [--accept-repo-config] [--ro <path>]... [--rw <path>]...
   mysbx run [--dry-run] [--verbose] [--result] [--timeout <seconds>] [--backend <name>] [--session <name>] [--sidecar <path>] [--config <path>] [--accept-repo-config] [--ro <path>]... [--rw <path>]... -- COMMAND...
+  mysbx task [--wait] [--agent <kind>] [--ro <path>]... --dir DIR (--prompt TEXT | --prompt-file FILE) [--timeout <seconds>] [--dry-run] [--verbose]
+  mysbx task status DIR
   mysbx gui [ARG...]
   mysbx session fetch | session merge | session push | session diff NAME [verb-arguments...]
   mysbx session list | session destroy NAME [--force] | session hunk NAME
@@ -24,7 +26,7 @@ The same binary, second name:
                 private temp dir for one run and are removed when it
                 ends (an existing <repo>.mysbx is ignored, not loaded);
                 the forms that need persistent state — init, edit,
-                status, check, the session/worktree groups (including the
+                status, task, check, the session/worktree groups (including the
                 session fetch/merge/push/diff handoff verbs), attach,
                 ssh-pubkey, --session, --sidecar, --config,
                 --accept-repo-config, --result/--timeout,
@@ -39,6 +41,16 @@ Commands:
                 with `multiplexer = "tmux"|"workmux"|"herdr"|"aoe"|"orca"` in
                 a config layer this is a session of that multiplexer
                 instead of a bare shell, on a socket inside the sandbox
+  task          run a pinned headless agent (alias: mysbx-task) in
+                bubblewrap. Uses the user config and temporary state;
+                the repo stays writable. --dir names a fresh existing
+                writable working directory; --ro adds read-only inputs.
+                Supply --prompt or --prompt-file. The prompt is visible
+                in argv. Writes prompt.md, log.txt and status.json in DIR.
+                Returns on startup and prints the status path. --wait
+                returns the run --result exit code instead. No attach.
+  task status DIR
+                print the state, including lost for an abandoned task
   run -- CMD... run one command in the sandbox; everything after `--` is
                 passed to the command verbatim; needs `mysbx init` too.
                 With `--result` the run does not exec the payload: it
@@ -402,8 +414,8 @@ Options:
                 of the pinned registry, never a command — a value
                 failing the [a-z][a-z0-9_-]{0,31} grammar is a usage
                 error (2), an unpinned kind a refused run (70) naming
-                the carried set. Bare form only: `run -- CMD` starts
-                no agent, and every other verb rejects the flag.
+                the carried set. Valid for the bare form and `task`;
+                `run -- CMD` starts no agent.
                 `--no-agent` starts the session without one,
                 overriding a resolved configuration key; any two
                 selections in one invocation (long form, shorthand,
@@ -524,8 +536,8 @@ Options:
                 bind per value, every --ro before every --rw (so --rw
                 wins a same-path tie no matter the typing order), the
                 values of each flag in the order given. Valid before the
-                verb and after it for `run`; every other verb rejects
-                it. A path that is — or contains — the host home is
+                verb and after it for `run` and `task` (read-only).
+                A path that is — or contains — the host home is
                 refused, exactly like a config entry naming it. The
                 next run uses the configuration again
   --rw <path>   the same, read-write: the payload may write the host
@@ -542,10 +554,10 @@ Options:
                 other invocation rejects it — an interactive shell has
                 no consumable outcome
   --timeout <seconds>
-                the budget of a `--result` run: when the payload
+                the budget of `task` or a `--result` run: when the payload
                 outlives it, the whole sandbox process group is
                 killed and the run is recorded as `timed-out`, exiting
-                `124`. Requires `--result` — a plain run ends in an
+                `124`. For `run` this requires `--result`: a plain run ends in an
                 exec, and no budget can apply to a process that is
                 no longer mysbx. A positive whole number of seconds
   -h, --help    print this help

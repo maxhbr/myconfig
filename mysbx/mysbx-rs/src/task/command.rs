@@ -14,8 +14,10 @@ pub(crate) struct Options {
     wait: bool,
 }
 
+const USAGE: &str = "usage: mysbx task [--wait] --dir DIR (--prompt TEXT | --prompt-file FILE) [--agent KIND] [--ro PATH]... [--timeout SECONDS] [--dry-run] [--verbose]\n       mysbx task status DIR";
+
 fn usage() -> i32 {
-    eprintln!("usage: mysbx task [--wait] --dir DIR (--prompt TEXT | --prompt-file FILE) [--agent KIND] [--ro PATH]... [--timeout SECONDS] [--dry-run] [--verbose]\n       mysbx task status DIR");
+    eprintln!("{USAGE}");
     2
 }
 
@@ -50,6 +52,10 @@ fn infrastructure(error: impl std::fmt::Display) -> i32 {
 }
 
 pub(crate) fn command(flags: Flags, args: &[String]) -> i32 {
+    if matches!(args, [flag] if flag == "--help" || flag == "-h") && flags == Flags::default() {
+        println!("{USAGE}");
+        return 0;
+    }
     if let [verb, dir] = args {
         if verb == "status" && flags == Flags::default() {
             return match status(Path::new(dir)) {

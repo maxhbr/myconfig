@@ -2970,6 +2970,9 @@ in
         test -f "$installed" || fail "not installed at: $installed"
         onceInstalled="${pkg}/share/fish/vendor_completions.d/mysbx-once.fish"
         test -f "$onceInstalled" || fail "not installed at: $onceInstalled"
+        fish --no-execute ${pkg}/share/fish/vendor_completions.d/mysbx-task.fish
+        ${pkg}/bin/mysbx-task status "$TMPDIR" 2>task-error && fail "unexpected task status"
+        grep -q 'task:' task-error || fail "mysbx-task did not dispatch the task verb"
 
         # the installed files are the maintained sources, byte for byte
         cmp ${completion} "$installed" || fail "installed completion differs from ${completion}"
@@ -3027,7 +3030,7 @@ in
           grep -q -- "-a $sub" "$onceInstalled" \
             || fail "no once completion for subcommand: $sub"
         done
-        for refused in init edit status check session worktree fetch merge push diff attach ssh-pubkey; do
+        for refused in init edit status task check session worktree fetch merge push diff attach ssh-pubkey; do
           if grep -q -- "-a $refused" "$onceInstalled"; then
             fail "once completion offers the refused verb: $refused"
           fi

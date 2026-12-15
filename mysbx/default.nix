@@ -805,6 +805,7 @@ let
     # the schema refuses the value too, so the two spellings stay
     # in sync). The agent aliases below own the same bin/ slot.
     name != "once"
+    && name != "task"
     && !builtins.elem name onceAliasKinds
     && builtins.match "[a-z][a-z0-9-]*" name != null;
 
