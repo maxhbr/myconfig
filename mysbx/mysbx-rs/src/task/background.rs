@@ -16,6 +16,7 @@ pub(super) fn launch(dir: &str) -> io::Result<i32> {
     // Give the headless supervisor a private acknowledgement socket on
     // stdin. Neither the backend nor the broker inherits this descriptor.
     let (mut caller, supervisor) = UnixStream::pair()?;
+    caller.shutdown(std::net::Shutdown::Write)?;
     let mut command = Command::new(std::env::current_exe()?);
     command
         .args(std::env::args_os().skip(1))
@@ -60,6 +61,12 @@ pub(super) fn redirect(log: &File) -> io::Result<()> {
     Ok(())
 }
 
+pub(super) fn channel() -> io::Result<UnixStream> {
+    let socket = UnixStream::from(io::stdin().as_fd().try_clone_to_owned()?);
+    socket.peer_addr()?;
+    Ok(socket)
+}
+
 pub(super) fn acknowledge() -> io::Result<()> {
-    UnixStream::from(io::stdin().as_fd().try_clone_to_owned()?).write_all(&[1])
+    channel()?.write_all(&[1])
 }

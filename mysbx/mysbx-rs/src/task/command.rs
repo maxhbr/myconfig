@@ -94,18 +94,25 @@ pub(crate) fn command(flags: Flags, args: &[String]) -> i32 {
     let Some(dir) = options.dir else {
         return usage();
     };
+    if options.prompt.is_some() == options.prompt_file.is_some() {
+        return usage();
+    }
+    let output = match resolve(&dir, "--dir") {
+        Ok(path) => path,
+        Err(e) => return hints::refuse(e, hints::MOUNT_INVALID),
+    };
     let detached = !options.wait && !flags.dry_run;
     if detached {
-        let output = match resolve(&dir, "--dir") {
-            Ok(path) => path,
-            Err(e) => return hints::refuse(e, hints::MOUNT_INVALID),
-        };
         let Some(path) = output.to_str() else {
             return infrastructure("--dir path must be UTF-8");
         };
         match std::env::var_os(background::MARKER) {
             None => return background::launch(path).unwrap_or_else(infrastructure),
-            Some(marker) if marker == output => (),
+            Some(marker) if marker == output => {
+                if let Err(e) = background::channel() {
+                    return infrastructure(format_args!("invalid supervisor socket: {e}"));
+                }
+            }
             Some(_) => return infrastructure("task directory changed at startup"),
         }
     }
@@ -120,7 +127,7 @@ pub(crate) fn command(flags: Flags, args: &[String]) -> i32 {
     if prompt.trim().is_empty() || prompt.contains('\0') {
         return usage();
     }
-    let request = match Request::prepare(&mut flags, &dir, &prompt, detached) {
+    let request = match Request::prepare(&mut flags, &output, &prompt, detached) {
         Ok(request) => request,
         Err(e) => return hints::refuse(e, hints::MOUNT_INVALID),
     };
@@ -141,15 +148,19 @@ fn resolve(path: &str, flag: &str) -> Result<std::path::PathBuf, String> {
 }
 
 impl Request {
-    fn prepare(flags: &mut Flags, dir: &str, prompt: &str, detached: bool) -> Result<Self, String> {
-        let dir = resolve(dir, "--dir")?;
+    fn prepare(
+        flags: &mut Flags,
+        dir: &Path,
+        prompt: &str,
+        detached: bool,
+    ) -> Result<Self, String> {
         if !dir.is_dir() {
             return Err("--dir must name a directory".into());
         }
         let mut message = String::from("Complete the following task autonomously. Use tools and iterate as needed until you are satisfied. Verify your work and write the result in the current working directory. Leave prompt.md, log.txt and status.json alone.\n");
         for input in &mut flags.ro {
             let path = resolve(input, "--ro")?;
-            if path.starts_with(&dir) || dir.starts_with(&path) {
+            if path.starts_with(dir) || dir.starts_with(&path) {
                 return Err("--ro and --dir must not overlap".into());
             }
             *input = path.to_str().ok_or("--ro path must be UTF-8")?.to_owned();

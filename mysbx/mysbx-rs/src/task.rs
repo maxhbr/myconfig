@@ -44,6 +44,14 @@ pub struct Run {
     pub log: File,
 }
 
+impl Drop for Run {
+    fn drop(&mut self) {
+        // A concurrent fork can briefly hold a duplicate until exec. Close
+        // alone would keep the directory locked across that window.
+        let _ = self.lock.unlock();
+    }
+}
+
 impl Run {
     pub fn start(dir: &Path, agent: &str, message: &str) -> io::Result<Self> {
         let lock = open_dir(dir)?;
@@ -119,16 +127,28 @@ impl Run {
 /// symlink or block on a FIFO, and never signal a PID from this file.
 pub fn status(dir: &Path) -> io::Result<String> {
     let lock = open_dir(dir)?;
-    let live = match lock.try_lock() {
-        Ok(()) => false,
-        Err(TryLockError::WouldBlock) => true,
-        Err(TryLockError::Error(e)) => return Err(e),
-    };
+    let state = read_state(&lock)?;
+    if !matches!(state.as_str(), "starting" | "running") {
+        return Ok(state);
+    }
+    match lock.try_lock_shared() {
+        Err(TryLockError::WouldBlock) => Ok(state),
+        Err(TryLockError::Error(e)) => Err(e),
+        // The supervisor may have published its final state between the
+        // first read and releasing the lock.
+        Ok(()) => match read_state(&lock)?.as_str() {
+            "starting" | "running" => Ok("lost".into()),
+            terminal => Ok(terminal.into()),
+        },
+    }
+}
+
+fn read_state(lock: &File) -> io::Result<String> {
     let mut text = String::new();
     File::options()
         .read(true)
         .custom_flags(0o400000 | 0o4000) // Linux O_NOFOLLOW | O_NONBLOCK
-        .open(pinned(&lock).join("status.json"))?
+        .open(pinned(lock).join("status.json"))?
         .take(65536)
         .read_to_string(&mut text)?;
     let invalid = || io::Error::new(io::ErrorKind::InvalidData, "invalid task status");
@@ -138,7 +158,6 @@ pub fn status(dir: &Path) -> io::Result<String> {
         .and_then(|s| s.split_once("\",\"agent\":"))
         .ok_or_else(invalid)?;
     match state {
-        "starting" | "running" if !live => Ok("lost".into()),
         "starting"
         | "running"
         | "completed"
@@ -155,8 +174,26 @@ mod tests {
     use super::*;
 
     #[test]
+    fn task_refuses_links_in_reserved_files() {
+        let temp =
+            crate::once::TempRoot::create_under(&std::env::temp_dir().join("task-links")).unwrap();
+        let target = temp.root.join("target");
+        fs::write(&target, "untouched").unwrap();
+        for name in ["prompt.md", "log.txt", "status.json"] {
+            let link = temp.worktrees.join(name);
+            std::os::unix::fs::symlink(&target, &link).unwrap();
+            assert!(Run::start(&temp.worktrees, "pi", "test").is_err());
+            assert!(status(&temp.worktrees).is_err());
+            assert_eq!(fs::read_to_string(&target).unwrap(), "untouched");
+            fs::remove_file(link).unwrap();
+        }
+        fs::remove_dir_all(temp.root).unwrap();
+    }
+
+    #[test]
     fn task_lock_liveness_and_publication() {
-        let temp = crate::once::TempRoot::create().unwrap();
+        let temp =
+            crate::once::TempRoot::create_under(&std::env::temp_dir().join("task-lock")).unwrap();
         let dir = &temp.root;
         let run = Run::start(dir, "pi", "a\nb").unwrap();
         assert_eq!(status(dir).unwrap(), "starting");
