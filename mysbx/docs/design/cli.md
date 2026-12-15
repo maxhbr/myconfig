@@ -109,6 +109,11 @@ krun` — pure aliases of their long forms, not new decisions (the
 conflict rule: one invocation selects at most one value, whichever
 spelling names it, D5).
 
+**Decided, not implemented yet:** the detached headless agent verb
+`task` ([task.md](./task.md) T1-T7 — a registered agent on a prompt,
+in a sandbox, in the background, recording its outcome in a status
+file the operator reads).
+
 ### D4: `--` separates sandbox args from the payload command
 
 Everything after `--` is passed verbatim to the process started inside the
