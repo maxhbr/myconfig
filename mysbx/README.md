@@ -100,6 +100,25 @@ from the output directory. Use `--prompt-file FILE` instead of `--prompt`
 to read instructions from a file. Do not include secrets. The prompt
 appears in the process arguments and in `--dry-run` output.
 
+For a task another agent prepares or transfers to another host, use
+`mysbx-task --toml FILE` with no other arguments. The description is a flat
+TOML table with `dir`, `prompt` or `prompt-file`, and optional `agent`, `ro`,
+`timeout`, `wait`, `dry-run`, `verbose` and `backend = "bubblewrap"`. Paths
+are relative to FILE and must resolve inside its bundle; the checkout is
+still selected by the directory from which you run the command. Keep the
+output directory fresh and separate from inputs. Review the entire bundle
+before starting it: starting authorizes the declared mounts, existing user
+mounts and the writable checkout. The supervisor refuses to execute if the
+description changes during startup.
+
+```toml
+agent = "pi"
+dir = "output"
+ro = ["inputs"]
+prompt-file = "instructions.md"
+timeout = 1800
+```
+
 Choose an installed agent with `--agent pi`, `--agent hermes`,
 `--agent freehand` or `--agent opencode`. Without `--agent`, the user
 configuration must specify `default-agent`. The host registers each

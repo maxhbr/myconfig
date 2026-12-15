@@ -14,7 +14,7 @@ pub(crate) struct Options {
     wait: bool,
 }
 
-const USAGE: &str = "usage: mysbx task [--wait] --dir DIR (--prompt TEXT | --prompt-file FILE) [--agent KIND] [--ro PATH]... [--timeout SECONDS] [--dry-run] [--verbose]\n       mysbx task status DIR";
+const USAGE: &str = "usage: mysbx task [--wait] --dir DIR (--prompt TEXT | --prompt-file FILE) [--agent KIND] [--ro PATH]... [--timeout SECONDS] [--dry-run] [--verbose]\n       mysbx task --toml FILE\n       mysbx task status DIR";
 
 fn usage() -> i32 {
     eprintln!("{USAGE}");
