@@ -7048,7 +7048,7 @@ fn once_run_wait(mut cmd: std::process::Command) -> i32 {
 /// spawn, forward signals, enforce the timeout, write the outcome
 /// record and interpret it into the exit code.
 fn run_with_result(
-    mut cmd: std::process::Command,
+    cmd: std::process::Command,
     repo: &repo::Repo,
     payload: &bwrap::Payload,
     timeout_secs: Option<u64>,
@@ -7065,20 +7065,6 @@ fn run_with_result(
     let started = std::time::Instant::now();
     let started_at = result::epoch_secs(std::time::SystemTime::now());
 
-    // The signal dance: SIGINT/SIGTERM/SIGALRM are caught with one
-    // flag-setting handler — everything else about the outcome is the
-    // wait loop's business. `alarm(2)` delivers the timeout budget as
-    // SIGALRM, zero dependencies, so raw libc symbols it is (the same
-    // idiom main.rs and the `gui` detach use).
-    CANCELLED.store(0, std::sync::atomic::Ordering::SeqCst);
-    unsafe {
-        libc_signal_catch(SIGINT);
-        libc_signal_catch(SIGTERM);
-        libc_signal_catch(SIGALRM);
-        if let Some(secs) = timeout_secs {
-            libc_alarm(secs);
-        }
-    }
     let spawn_failed = |e: std::io::Error| {
         // A backend that never started is an infrastructure error —
         // but it is still recorded: the run DID happen, it failed at
@@ -7114,6 +7100,48 @@ fn run_with_result(
             crate::hints::BACKEND_CANNOT_START,
         )
     };
+    let (ended, payload_exit, payload_signal) = match wait_backend(cmd, timeout_secs, None) {
+        Ok(outcome) => outcome,
+        Err(e) => return spawn_failed(e),
+    };
+    let record = result::Record {
+        state: ended.clone(),
+        repo: repo.root.to_string_lossy().into_owned(),
+        sidecar: repo.sidecar.to_string_lossy().into_owned(),
+        payload: payload_vec,
+        started_at,
+        finished_at: result::epoch_secs(std::time::SystemTime::now()),
+        duration_ms: started.elapsed().as_millis() as u64,
+        timeout: timeout_secs,
+        payload_exit,
+        payload_signal,
+        error: None,
+        hints: crate::hints::take()
+            .ids()
+            .iter()
+            .map(|s| s.to_string())
+            .collect(),
+    };
+    record_result(&record, repo, result_path.as_deref());
+    ended.exit_code()
+}
+
+/// A headless supervisor acknowledges startup instead of giving the
+/// backend control of the caller's terminal.
+fn wait_backend(
+    mut cmd: std::process::Command,
+    timeout_secs: Option<u64>,
+    headless_started: Option<&dyn Fn() -> std::io::Result<()>>,
+) -> std::io::Result<(result::State, Option<i32>, Option<String>)> {
+    CANCELLED.store(0, std::sync::atomic::Ordering::SeqCst);
+    unsafe {
+        libc_signal_catch(SIGINT);
+        libc_signal_catch(SIGTERM);
+        libc_signal_catch(SIGALRM);
+        if let Some(secs) = timeout_secs {
+            libc_alarm(secs);
+        }
+    }
     // The run gets its OWN process group — the same rule as
     // once_run_wait (cli.md D22): the cancellation must reach the
     // run's processes and NOTHING else. mysbx inherits its caller's
@@ -7135,15 +7163,30 @@ fn run_with_result(
                 libc_alarm(0);
                 libc_signal_restore();
             }
-            return spawn_failed(e);
+            return Err(e);
         }
     };
+    if let Some(started) = headless_started {
+        if let Err(e) = started() {
+            unsafe {
+                libc_kill(-(child.id() as i32), SIGKILL);
+                libc_alarm(0);
+                libc_signal_restore();
+            }
+            let _ = child.wait();
+            return Err(e);
+        }
+    }
     // The same terminal handoff as `once_run_wait` (review blocker
     // 2 of bd myconfig-jhfo): the run's group must own the
     // terminal's foreground, or a terminal-reading backend is
     // SIGTTIN-stopped and the wait never reaps it.
     let fg = Foreground {
-        tty: Foreground::ours(),
+        tty: if headless_started.is_none() {
+            Foreground::ours()
+        } else {
+            None
+        },
         ours: unsafe { libc_getpgrp() } as u32,
     };
     fg.give(child.id());
@@ -7171,7 +7214,7 @@ fn run_with_result(
                     libc_alarm(0);
                     libc_signal_restore();
                 }
-                return spawn_failed(e);
+                return Err(e);
             }
         }
     }
@@ -7213,26 +7256,7 @@ fn run_with_result(
         libc_alarm(0);
         libc_signal_restore();
     }
-    let record = result::Record {
-        state: ended.clone(),
-        repo: repo.root.to_string_lossy().into_owned(),
-        sidecar: repo.sidecar.to_string_lossy().into_owned(),
-        payload: payload_vec,
-        started_at,
-        finished_at: result::epoch_secs(std::time::SystemTime::now()),
-        duration_ms: started.elapsed().as_millis() as u64,
-        timeout: timeout_secs,
-        payload_exit,
-        payload_signal,
-        error: None,
-        hints: crate::hints::take()
-            .ids()
-            .iter()
-            .map(|s| s.to_string())
-            .collect(),
-    };
-    record_result(&record, repo, result_path.as_deref());
-    ended.exit_code()
+    Ok((ended, payload_exit, payload_signal))
 }
 
 /// Interpret the backend's final [`ExitStatus`](std::process::ExitStatus)
