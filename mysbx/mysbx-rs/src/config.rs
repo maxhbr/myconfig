@@ -894,7 +894,7 @@ impl Config {
                     } else {
                         return Err(Error::Schema(
                             "top level: `profile` must be a lowercase profile name matching \
-                             [a-z][a-z0-9-]* and not the reserved `once` — it names the \
+                             [a-z][a-z0-9-]* and not the reserved `once` or `task` — it names the \
                              mysbx-<profile> launcher this configuration requires"
                                 .to_owned(),
                         ));

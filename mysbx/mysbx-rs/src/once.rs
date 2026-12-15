@@ -83,6 +83,7 @@ pub fn active() -> bool {
 pub const REFUSED: &[&str] = &[
     "init",
     "edit",
+    "task",
     "status",
     "check",
     "session",
@@ -297,7 +298,7 @@ pub fn teardown(root: &TempRoot, repo: &Repo) -> bool {
     if let Some(entries) = read_worktree_dirs(&root.worktrees) {
         for wt in entries {
             if worktree_dirty(&wt) {
-                println!(
+                notice!(
                     "## mysbx-once: kept {}: uncommitted changes in {}",
                     root.root.display(),
                     wt.display()
@@ -328,27 +329,16 @@ pub fn teardown(root: &TempRoot, repo: &Repo) -> bool {
             // check skips the repair: the debris stays visible to
             // the operator (`git worktree list`), no work is lost.
             if !worktree_pointer_is_ours(wt, root) {
-                eprintln!(
+                diagnostic!(
                     "mysbx-once: kept {}: its .git pointer names a registration this repo does not own — not repaired",
                     wt.display()
                 );
                 continue;
             }
-            // The repair runs on the HOST, against a repo whose config
-            // the payload may have written (it was bound rw inside the
-            // sandbox) — the same hardening the guard's probe carries,
-            // so no configured command of the repaired repo executes
-            // with host access.
-            let mut repair = std::process::Command::new("git");
-            repair.arg("-C").arg(&repo.root);
-            for arg in hardened_git_args() {
-                repair.arg(arg);
-            }
-            let _ = repair
+            let _ = teardown_git(&repo.root)
                 .args(["worktree", "repair"])
                 .arg(wt)
                 .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null())
                 .status();
         }
         return keep;
@@ -364,7 +354,7 @@ pub fn teardown(root: &TempRoot, repo: &Repo) -> bool {
     // repo-global reach.
     let admins = admin_dirs_of(&root.worktrees, root);
     if let Err(e) = std::fs::remove_dir_all(&root.root) {
-        eprintln!(
+        diagnostic!(
             "mysbx-once: cannot remove the temp root {}: {e}",
             root.root.display()
         );
@@ -568,6 +558,21 @@ fn hardened_git_args() -> [&'static str; 12] {
     ]
 }
 
+// Caught signals reset on exec. Keep Git out of the supervisor's
+// foreground group so a late Ctrl-C cannot interrupt the probe or repair.
+fn teardown_git(dir: &Path) -> std::process::Command {
+    use std::os::unix::process::CommandExt;
+    use std::process::{Command, Stdio};
+    let mut git = Command::new("git");
+    git.process_group(0)
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .arg("-C")
+        .arg(dir)
+        .args(hardened_git_args());
+    git
+}
+
 /// Whether a worktree has uncommitted changes — `git status
 /// --porcelain` with any output counts (the handoff verbs' own
 /// probe, `handoff::host_tree_dirty`) — with `--untracked-files=all`
@@ -585,14 +590,8 @@ fn hardened_git_args() -> [&'static str; 12] {
 /// [`hardened_git_args`] prefix neutralizes every config key
 /// `git status` consults that could execute anything.
 fn worktree_dirty(worktree: &Path) -> bool {
-    let mut cmd = std::process::Command::new("git");
-    cmd.arg("-C").arg(worktree);
-    for arg in hardened_git_args() {
-        cmd.arg(arg);
-    }
-    let out = cmd
+    let out = teardown_git(worktree)
         .args(["status", "--porcelain", "--untracked-files=all"])
-        .stderr(std::process::Stdio::null())
         .output();
     match out {
         Ok(out) if out.status.success() => !out.stdout.is_empty(),

@@ -359,6 +359,7 @@ in
       # "freehand"` in a layer. The default stays whatever
       # `defaultAgent` names; this only makes the choice available.
       agents.freehand.command = "freehand";
+      agents.freehand.promptArgs = [ "-p" ];
       config.mounts = mysbxFreehandMounts;
       config.stateDirs = [
         ".freehand/sessions"

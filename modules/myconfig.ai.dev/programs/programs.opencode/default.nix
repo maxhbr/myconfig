@@ -242,6 +242,7 @@ in
       # `defaultAgent` names (pi on myconfig hosts); this only makes
       # the choice available.
       agents.opencode.command = "opencode";
+      agents.opencode.promptArgs = [ "run" ];
       config.mounts = mysbxOpencodeMounts;
       config.stateDirs = [
         ".local/share/opencode"

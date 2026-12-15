@@ -46,13 +46,13 @@ is still discovered); plain `init` never touches the config at all.
 ### D3: Verb subcommands, no nesting
 
 Subcommands are single verbs (`init`, `run`, `edit`, `version`, `help`). No
-nested command trees — three exceptions: the `session` noun group
+nested command trees except for these closed groups: the `session` noun group
 (`session list`, `session destroy`, `session hunk`, plus the handoff verbs
 `session fetch`, `session merge`, `session push`, `session diff`), a closed
 set defined by [workspace.md](./workspace.md) D7, the `worktree` noun
 group (`worktree list`, `worktree diff`, `worktree hunk`), a closed set
-defined by [worktree.md](./worktree.md) W1, `diagnose` (D29), and
-`watch` (D33).
+defined by [worktree.md](./worktree.md) W1, `diagnose` (D29),
+`watch` (D33) and `task status` ([task.md](./task.md) T6).
 Rationale: the surface is small and
 stays memorable, and the noun groups are the places where a noun
 carries its own meaning (“destroy the
@@ -108,6 +108,11 @@ and `--bubblewrap` == `--backend bubblewrap` … `--krun` == `--backend
 krun` — pure aliases of their long forms, not new decisions (the
 conflict rule: one invocation selects at most one value, whichever
 spelling names it, D5).
+
+`task` runs a registered agent without a terminal. The launcher returns
+when the backend starts unless the caller specifies `--wait`.
+`task status DIR` reads the outcome outside the sandbox and does not
+require a checkout. See [task.md](./task.md) T1-T7.
 
 ### D4: `--` separates sandbox args from the payload command
 
@@ -547,9 +552,9 @@ configuration alone.
 
 **Repeatable, run-scoped, position-typed.** Both flags take a value and
 may be given any number of times, before the verb (the bare form) and
-after it for `run` — the same position rule as `--multiplexer` (D14),
-and the same refusal for every other verb (`2`, `is not valid with
-...`). `gui` passes its tail verbatim (D15), so `mysbx gui --ro /data`
+after it for `run`. `task` accepts `--ro` in either position and uses
+`--dir` instead of `--rw` ([task.md](./task.md) T2). Other verbs reject
+these flags. `gui` passes its tail verbatim (D15), so `mysbx gui --ro /data`
 reaches the inner run. A missing value is a usage error (`2`); an empty
 string or a lone `~` is refused at parse time for the same reason.
 
@@ -593,10 +598,9 @@ writes that outcome to `<repo>.mysbx/result.json` and exits by the
 interpreted contract of D8 (`0` completed, `1` failed, `124`
 timed out, `130`/`143` cancelled, `70` infrastructure error) instead
 of passing the payload's own code through. Both flags follow the one
-position rule of D10/D16 (before the verb and after it, `run` only);
-`--timeout` without `--result` is a usage error — a plain run ends in
-an exec, and no budget can apply to a process that is no longer
-mysbx.
+position rule of D10/D16. For `run`, `--timeout` requires `--result`
+because a plain run replaces mysbx with the backend. For `task`, the
+supervisor always waits and enforces `--timeout` without `--result`.
 
 **Why a file in the sidecar and not JSON on stdout.** stdout is the
 payload's (D9): a driver capturing the run's stdout must find exactly
@@ -645,6 +649,7 @@ the driver polling the file learns of it there.
 
 ### D18: `--backend <name>` overrides the configured backend for one run
 
+`task` accepts only `--backend bubblewrap` and selects it by default.
 The bare form and `run` accept `--backend <name>`, before the verb and
 after it for `run` — the same one position rule every run-scoped flag
 follows (D10/D14/D16/D17). The value is the same closed set the
@@ -933,7 +938,7 @@ inherited from its caller; after the payload, the teardown runs:
    of a CONCURRENT once-run.
 
 **Refused with exit `70` and a `mysbx-once:` message** (the forms
-whose state the temp root cannot carry): `init`, `edit`, `status`,
+whose state the temp root cannot carry): `init`, `edit`, `status`, `task`,
 the session and worktree noun groups — including the
 `session fetch`/`merge`/`push`/`diff` handoff verbs — `attach`,
 `ssh-pubkey`, `--session`, `--result`/`--timeout`,
@@ -1135,10 +1140,10 @@ honest answer, the spelling was never a flag of this build. The
 registry file (`MYSBX_AGENTS_FILE`) carries the command and the
 arguments; the flags never take a command (config.md D4).
 
-**Scope: the bare interactive form only.** The flag belongs before
-the verb, `run -- CMD` starts no agent (the command IS the payload)
-and refuses every spelling, and each verb does the same (D10's rule
-for session-scoped flags). Resolution sits in step 3ab
+The bare form and `task` accept agent selection. Tasks require a
+headless agent and reject `--no-agent` ([task.md](./task.md) T3).
+`run -- CMD` starts no agent and refuses every spelling.
+For interactive sessions, resolution sits in step 3ab
 — post-merge, pre-argv — so `--dry-run` names the agent a real run
 would start, and the resolved agent reaches the entry scripts as
 `MYSBX_AGENT_KIND`/`MYSBX_AGENT_COMMAND`/`MYSBX_AGENT_ARGC`/
@@ -1488,9 +1493,9 @@ gate silently.
 
 ## Non-goals
 
-- No mysbx daemon — the dtach master is per run and ends with it —
-  and no background state beyond the sidecar and the runtime root
-  (detach.md B9).
+- No mysbx daemon. Each interactive detached run has its own dtach
+  master (detach.md B9). Each headless task has its own supervisor and
+  stores its record in the directory that the operator names.
 - No interactive prompts; `mysbx` must be usable from scripts and from
   agents. The exceptions are both opt-in and both unreachable from a
   script: the `tui` verb ([tui.md](./tui.md) T1) — a session picker

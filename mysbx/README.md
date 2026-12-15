@@ -23,6 +23,7 @@ overview; design decisions and any other long text belong in `docs/`:
   related-work study (not agreed, not scheduled)
 - `docs/design/` - design decisions
   - [`docs/design/cli.md`](./docs/design/cli.md) - the command line surface
+  - [`docs/design/task.md`](./docs/design/task.md) - headless agent tasks
   - [`docs/design/config.md`](./docs/design/config.md) - configuration and the
     sidecar directory
   - [`docs/design/workspace.md`](./docs/design/workspace.md) - the workspace
@@ -64,13 +65,63 @@ the host, an existing `<repo>.mysbx` is ignored, not loaded. The
 bare form opens the session picker
 ([`docs/design/tui.md`](./docs/design/tui.md) T8); a bare form
 with flags still dispatches straight into the run. The
-forms whose state that cannot carry (`init`, `edit`, `status`, the
+forms whose state that cannot carry (`init`, `edit`, `status`, `task`, the
 session/worktree groups (including the session handoff verbs),
 `attach`,
 `--session`, `--result`/`--timeout`, `--detach`) are refused with
 exit `70`. When the teardown finds a linked worktree with
 uncommitted changes it keeps the whole temp root and names it on
 stdout (`## mysbx-once: kept <path>`), so no working tree is lost.
+
+### Run an agent in the background
+
+Run `mysbx-task` (or `mysbx task`) from a checkout. Use a disposable
+checkout if you do not want the agent to change your files. Like
+`mysbx-once`, the task keeps the checkout writable and uses temporary
+state. It reads the user configuration, including its mounts, but ignores
+both the sidecar and the in-repo configuration. Tasks use Bubblewrap only.
+
+For example, give Pi read-only access to a directory of notes:
+
+```sh
+out=$(mktemp -d "$HOME/mysbx-task.XXXXXX")
+mysbx-task --agent pi --ro "$HOME/notes" --dir "$out" \
+  --prompt 'Compare the notes and save a summary in report.md.'
+mysbx-task status "$out"
+tail -f "$out/log.txt"
+```
+
+Do not use `/tmp` for task directories or read-only inputs. The sandbox
+uses its own `/tmp` and refuses host mounts there.
+
+Use a fresh output directory for each task. `--dir` sets the writable
+working directory. Repeat `--ro` for more inputs. Keep inputs separate
+from the output directory. Use `--prompt-file FILE` instead of `--prompt`
+to read instructions from a file. Do not include secrets. The prompt
+appears in the process arguments and in `--dry-run` output.
+
+Choose an installed agent with `--agent pi`, `--agent hermes`,
+`--agent freehand` or `--agent opencode`. Without `--agent`, the user
+configuration must specify `default-agent`. The host registers each
+agent's headless arguments in `myconfig.ai.dev.mysbx.agents.<kind>.promptArgs`.
+An empty list disables tasks for that agent.
+
+The launcher prints the path to `status.json` when the backend starts.
+The task continues after you close the terminal. In the output directory:
+
+- `prompt.md` contains your request, input paths and instructions to
+  iterate, verify the work and save the result here.
+- `log.txt` contains standard output and errors. The log has no size limit.
+- `status.json` records `starting`, `running`, then `completed`, `failed`,
+  `timed-out`, `cancelled` or `infrastructure-error`. `mysbx-task status`
+  also detects a `lost` supervisor. The agent can edit these files.
+
+`completed` means the agent exited successfully. Review the output to
+confirm that it meets your needs. For scripts that need the final exit
+code, add `--wait`. To limit the runtime in either mode, add `--timeout`
+with a positive number of seconds.
+
+### Profile launchers
 
 A host may also carry PROFILE launchers `mysbx-<profile>` (bd
 myconfig-xl93): second wrappers with the same backend pins as `mysbx`

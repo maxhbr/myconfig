@@ -111,6 +111,10 @@ let
     "rw"
     "result"
     "timeout"
+    "dir"
+    "wait"
+    "prompt"
+    "prompt-file"
     "detach"
     "detachable"
     "dry-run"
@@ -536,6 +540,7 @@ let
         inherit (agent) command;
       }
       // lib.optionalAttrs (agent.args != [ ]) { inherit (agent) args; }
+      // lib.optionalAttrs (agent.promptArgs != [ ]) { prompt-args = agent.promptArgs; }
     ) cfg.agents
   );
   # The `MYSBX_AGENT_NAMES` pin: sorted, because `attrNames` order is
@@ -800,6 +805,7 @@ let
     # the schema refuses the value too, so the two spellings stay
     # in sync). The agent aliases below own the same bin/ slot.
     name != "once"
+    && name != "task"
     && !builtins.elem name onceAliasKinds
     && builtins.match "[a-z][a-z0-9-]*" name != null;
 
@@ -1097,6 +1103,14 @@ in
               type = types.listOf types.str;
               default = [ ];
               description = "Appended literally after `command`.";
+            };
+            promptArgs = mkOption {
+              type = types.listOf types.str;
+              default = [ ];
+              description = ''
+                Headless arguments for `mysbx task`, after `args` and before the
+                literal prompt argument. An empty list disables headless tasks.
+              '';
             };
           };
         }

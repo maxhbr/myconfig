@@ -1,0 +1,438 @@
+// Copyright 2026 Maximilian Huber <oss@maximilian-huber.de>
+// SPDX-License-Identifier: MIT
+use super::*;
+use std::fs;
+
+fn task_tmpdir(name: &str) -> PathBuf {
+    let label = format!("mysbx-task-{}-{name}", std::process::id());
+    let mut roots = vec![
+        Path::new(env!("CARGO_TARGET_TMPDIR")).to_path_buf(),
+        std::env::temp_dir(),
+    ];
+    roots.extend(["/var/tmp", "/build"].iter().map(PathBuf::from));
+    if let Some(home) = std::env::var_os("HOME") {
+        roots.push(PathBuf::from(home));
+    }
+    for root in roots {
+        let base = root.join(&label);
+        if mysbx::bwrap::check_dest(&base.to_string_lossy(), false).is_some() {
+            continue;
+        }
+        let _ = std::fs::remove_dir_all(&base);
+        if std::fs::create_dir_all(&base).is_ok() {
+            return base;
+        }
+    }
+    panic!("no writable non-protected fixture root for {label}");
+}
+
+fn fixture_task(name: &str, script: &str) -> (Invocation, PathBuf) {
+    let (inv, repo, sidecar) = fixture_at(task_tmpdir(name), &[]);
+    fs::remove_dir(sidecar).unwrap();
+    let base = repo.parent().unwrap();
+    fs::create_dir(repo.join(".git")).unwrap();
+    fs::create_dir_all(inv.xdg.join("mysbx")).unwrap();
+    fs::write(
+        inv.xdg.join("mysbx/config.toml"),
+        "default-agent = \"pi\"\n",
+    )
+    .unwrap();
+    fs::write(base.join("agents.toml"), "[pi]\ncommand = \"pi\"\nargs = [\"--offline\"]\nprompt-args = [\"-p\"]\n[other]\ncommand = \"other\"\n").unwrap();
+    fs::create_dir(repo.join(".mysbx")).unwrap();
+    fs::write(repo.join(".mysbx/config.toml"), "invalid").unwrap();
+    doctor_stub(base, "bwrap", script);
+    let dir = inv.home.join("work here");
+    fs::create_dir(&dir).unwrap();
+    fs::create_dir(base.join("inputs")).unwrap();
+    (inv, dir)
+}
+
+fn task_cmd(inv: &Invocation, args: &[&str]) -> Command {
+    let base = inv.cwd.parent().unwrap();
+    let mut cmd = spawn_with_args(inv, &["task", "--dir", "~/work here", "--ro", "../inputs"]);
+    cmd.args(args)
+        .env("MYSBX_BWRAP", base.join("bwrap"))
+        .env("MYSBX_AGENT_NAMES", "pi other")
+        .env("MYSBX_AGENTS_FILE", base.join("agents.toml"))
+        .env("MYSBX_SSH_KEYGEN", fake_ssh_keygen(base));
+    cmd
+}
+
+#[test]
+fn detached_task_returns_while_running_and_survives_the_launcher() {
+    let (inv, dir) = fixture_task(
+        "task-background",
+        "while [ ! -f ../release ]; do :; done; echo done",
+    );
+    let (code, out, err) = run_command(task_cmd(&inv, &["--prompt", "test", "--timeout", "5"]));
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(out.trim(), dir.join("status.json").to_str().unwrap());
+    let status = || run_binary_with(&inv, &["task", "status", dir.to_str().unwrap()]);
+    assert_eq!(status().1.trim(), "running");
+    let (code, _, _) = run_command(task_cmd(&inv, &["--prompt", "duplicate"]));
+    assert_eq!(code, 70);
+    fs::write(inv.cwd.parent().unwrap().join("release"), "").unwrap();
+    for _ in 0..100 {
+        if mysbx::task::status(&dir).unwrap() != "running" {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    assert_eq!(status().1.trim(), "completed");
+    assert!(fs::read_to_string(dir.join("log.txt"))
+        .unwrap()
+        .contains("done"));
+}
+
+#[test]
+fn detached_task_fails_synchronously_on_spawn_error() {
+    let (inv, dir) = fixture_task("task-no-bwrap", "exit 0");
+    let mut cmd = task_cmd(&inv, &["--prompt", "test"]);
+    cmd.env("MYSBX_BWRAP", "/this/path/is/missing");
+    let (code, _, err) = run_command(cmd);
+    assert_eq!(code, 70, "{err}");
+    assert_eq!(mysbx::task::status(&dir).unwrap(), "infrastructure-error");
+}
+
+#[test]
+fn task_runs_the_literal_agent_message_in_the_workdir() {
+    // Emulate only the backend's environment, cwd and exec, not mount isolation.
+    let (inv, dir) = fixture_task(
+        "task-exec",
+        r#"
+        set -eu
+        while [ "$1" != -- ]; do
+            case "$1" in
+                --chdir) cd "$2"; shift 2;;
+                --setenv) export "$2=$3"; shift 3;;
+                *) shift;;
+            esac
+        done
+        shift
+        exec "$@"
+    "#,
+    );
+    let base = inv.cwd.parent().unwrap();
+    let agent = doctor_stub(
+        base,
+        "agent",
+        r#"
+        set -eu
+        test "$#" = 3
+        test "$1" = --offline
+        test "$2" = -p
+        test "$MYSBX_TASK_PROMPT_FILE" = "$PWD/prompt.md"
+        test -z "${MYSBX_TASK_DIR:-}"
+        if read -r line; then exit 9; fi
+        printf '%s' "$3" > answer
+    "#,
+    );
+    fs::write(
+        base.join("agents.toml"),
+        format!(
+            "[pi]\ncommand = '{}'\nargs = ['--offline']\nprompt-args = ['-p']\n",
+            agent.display()
+        ),
+    )
+    .unwrap();
+    let prompt = "--flag 'two words'\n$(exit 7) *";
+    let (code, _, err) = run_command(task_cmd(&inv, &["--wait", "--prompt", prompt]));
+    assert_eq!(code, 0, "{err}");
+    let message = fs::read_to_string(dir.join("answer")).unwrap();
+    assert!(message.ends_with(prompt));
+    assert_eq!(message, fs::read_to_string(dir.join("prompt.md")).unwrap());
+    assert!(fs::read_to_string(dir.join("status.json"))
+        .unwrap()
+        .contains("\"exitCode\":0"));
+}
+
+#[test]
+fn task_stays_running_and_locked_through_worktree_teardown() {
+    check_task_teardown("task-teardown", "TERM", 0, "completed");
+}
+
+#[test]
+fn interrupt_during_teardown_preserves_task_failure() {
+    check_task_teardown("task-teardown-int", "INT", 1, "failed");
+}
+
+fn check_task_teardown(name: &str, signal: &str, exit: i32, state: &str) {
+    // Signal and poll from the dirty-worktree probe so neither operation
+    // can race the start or end of teardown.
+    let (inv, dir) = fixture_task(
+        name,
+        &format!(
+            r#"for wt in ../mysbx-once/*/worktrees; do echo 'gitdir: unused' > "$wt/.git"; done
+        exit {exit}"#
+        ),
+    );
+    let base = inv.cwd.parent().unwrap();
+    doctor_stub(
+        base,
+        "git",
+        r#"case "$*" in
+            *"status --porcelain"*)
+                kill -"$TEST_SIGNAL" "-$PPID" || exit 1
+                "$TEST_MYSBX" task status "$HOME/work here" > "$HOME/observed";;
+            *) exit 1;;
+        esac"#,
+    );
+    use std::os::unix::process::CommandExt;
+    let mut cmd = task_cmd(&inv, &["--wait", "--prompt", "test"]);
+    // Target only the supervisor's group, as a terminal interrupt would.
+    cmd.process_group(0)
+        .env("XDG_RUNTIME_DIR", base)
+        .env("PATH", base)
+        .env("TEST_SIGNAL", signal)
+        .env("TEST_MYSBX", env!("CARGO_BIN_EXE_mysbx"));
+    let (code, _, err) = run_command(cmd);
+    assert_eq!(code, exit, "{err}");
+    assert_eq!(
+        fs::read_to_string(inv.home.join("observed")).unwrap(),
+        "running\n"
+    );
+    assert_eq!(mysbx::task::status(&dir).unwrap(), state);
+    assert_eq!(fs::read_dir(base.join("mysbx-once")).unwrap().count(), 0);
+}
+
+#[test]
+fn terminal_interrupt_and_backend_timeout_do_not_stop_worktree_repair() {
+    use std::os::unix::process::CommandExt;
+    let Some(sleep) = sandbox_sleep() else { return };
+    let (inv, dir) = fixture_task(
+        "task-repair-int",
+        r#"for wt in ../mysbx-once/*/worktrees; do echo "gitdir: $PWD/.git/worktrees/test" > "$wt/.git"; done"#,
+    );
+    let base = inv.cwd.parent().unwrap();
+    let admin = inv.cwd.join(".git/worktrees/test");
+    fs::create_dir_all(&admin).unwrap();
+    doctor_stub(
+        base,
+        "git",
+        r#"case "$*" in
+            *"status --porcelain"*) echo '?? dirty';;
+            *"worktree repair"*)
+                kill -INT "-$PPID" || exit 1
+                "$TEST_SLEEP" 1 || exit 1
+                for wt do :; done
+                echo "$wt/.git" > "$2/.git/worktrees/test/gitdir";;
+            *) exit 1;;
+        esac"#,
+    );
+    // The probe and repair together outlast the backend's one-second budget.
+    let mut cmd = task_cmd(&inv, &["--wait", "--prompt", "test", "--timeout", "1"]);
+    cmd.process_group(0)
+        .env("XDG_RUNTIME_DIR", base)
+        .env("TEST_SLEEP", sleep)
+        .env("PATH", base);
+    let (code, _, err) = run_command(cmd);
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(mysbx::task::status(&dir).unwrap(), "completed");
+    let backlink = fs::read_to_string(admin.join("gitdir")).unwrap();
+    assert!(Path::new(backlink.trim()).is_file());
+}
+
+#[test]
+fn task_records_cancellation() {
+    check_cancellation("task-cancel", mysbx::sig::TERM);
+}
+
+#[test]
+fn waited_task_cleans_up_on_hangup() {
+    check_cancellation("task-hangup", mysbx::sig::HUP);
+}
+
+fn check_cancellation(name: &str, signal: i32) {
+    let Some(sleep) = sandbox_sleep() else { return };
+    let (inv, dir) = fixture_task(name, &format!("exec {} 10", sleep.display()));
+    let mut child = task_cmd(&inv, &["--wait", "--prompt", "test"])
+        .env("XDG_RUNTIME_DIR", &inv.home)
+        .spawn()
+        .unwrap();
+    wait_until_running(&dir);
+    let root = inv.home.join("mysbx-once").join(child.id().to_string());
+    assert!(root.is_dir());
+    unsafe { libc_kill(child.id(), signal) };
+    assert_eq!(child.wait().unwrap().code(), Some(128 + signal));
+    assert_eq!(mysbx::task::status(&dir).unwrap(), "cancelled");
+    assert!(!root.exists());
+}
+
+#[test]
+fn hangup_during_task_setup_does_not_launch_the_backend() {
+    let (inv, dir) = fixture_task("task-setup-hup", ": > ../launched");
+    let base = inv.cwd.parent().unwrap();
+    let mut cmd = task_cmd(&inv, &["--wait", "--verbose", "--prompt", "test"]);
+    let keygen = doctor_stub(
+        base,
+        "hangup-keygen",
+        r#"kill -HUP "$PPID"; exec ../fake-keygen/ssh-keygen "$@""#,
+    );
+    // The terminal is gone, not just the signal delivered. Force write
+    // errors even when the test runner still has a working terminal.
+    let full = fs::OpenOptions::new()
+        .write(true)
+        .open("/dev/full")
+        .unwrap();
+    cmd.env("MYSBX_SSH_KEYGEN", keygen)
+        .env("XDG_RUNTIME_DIR", base)
+        .stdout(full.try_clone().unwrap())
+        .stderr(full);
+    assert_eq!(cmd.status().unwrap().code(), Some(129));
+    assert_eq!(mysbx::task::status(&dir).unwrap(), "cancelled");
+    assert!(!base.join("launched").exists());
+    assert_eq!(fs::read_dir(base.join("mysbx-once")).unwrap().count(), 0);
+}
+
+#[test]
+fn task_refusal_with_unwritable_stderr_still_cleans_up() {
+    let (inv, dir) = fixture_task("task-no-egress", "exit 0");
+    fs::write(
+        inv.xdg.join("mysbx/config.toml"),
+        "default-agent = \"pi\"\nnetwork = \"proxy-only\"\n",
+    )
+    .unwrap();
+    let status = task_cmd(&inv, &["--wait", "--prompt", "test"])
+        .env("XDG_RUNTIME_DIR", &inv.home)
+        .stderr(fs::File::open("/dev/null").unwrap())
+        .status()
+        .unwrap();
+    assert_eq!(status.code(), Some(70));
+    assert_eq!(
+        fs::read_dir(inv.home.join("mysbx-once")).unwrap().count(),
+        0
+    );
+    assert!(!dir.join("status.json").exists());
+}
+
+#[test]
+fn waited_task_survives_a_closed_diagnostic_pipe() {
+    let (inv, dir) = fixture_task("task-closed-pipe", "exit 0");
+    let (reader, writer) = std::io::pipe().unwrap();
+    drop(reader);
+    let status = task_cmd(&inv, &["--wait", "--prompt", "test"])
+        .stdout(writer)
+        .status()
+        .unwrap();
+    assert_eq!(status.code(), Some(0));
+    assert_eq!(mysbx::task::status(&dir).unwrap(), "completed");
+}
+
+#[test]
+fn closing_the_terminal_keeps_dirty_work_and_records_cancellation() {
+    let Some(sleep) = sandbox_sleep() else { return };
+    let Some((master, _slave)) = open_test_pty() else {
+        return;
+    };
+    // Only the parent may keep the master open across exec (CLOEXEC).
+    let tty = master.try_clone().unwrap();
+    drop(master);
+    let (inv, dir) = fixture_task("task-close-tty", &format!("exec {} 10", sleep.display()));
+    let mut cmd = task_cmd(&inv, &["--wait", "--prompt", "test"]);
+    cmd.env("XDG_RUNTIME_DIR", &inv.home);
+    unsafe { set_session_with_pty(&mut cmd, tty.as_raw_fd()) };
+    let mut child = cmd.spawn().unwrap();
+    wait_until_running(&dir);
+    let wt = inv
+        .home
+        .join("mysbx-once")
+        .join(child.id().to_string())
+        .join("worktrees");
+    // An unreadable registration forces the dirty-worktree guard to keep it.
+    fs::write(wt.join(".git"), "gitdir: missing\n").unwrap();
+    drop(tty);
+    assert_eq!(child.wait().unwrap().code(), Some(129));
+    assert_eq!(mysbx::task::status(&dir).unwrap(), "cancelled");
+    assert!(wt.join(".git").exists());
+}
+
+fn wait_until_running(dir: &Path) {
+    for _ in 0..200 {
+        if mysbx::task::status(dir).as_deref().ok() == Some("running") {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert_eq!(mysbx::task::status(dir).unwrap(), "running");
+}
+
+#[test]
+fn waited_task_times_out() {
+    let Some(sleep) = sandbox_sleep() else { return };
+    let (inv, dir) = fixture_task("task-timeout", &format!("exec {} 10", sleep.display()));
+    let (code, _, err) = run_command(task_cmd(
+        &inv,
+        &["--wait", "--prompt", "test", "--timeout", "1"],
+    ));
+    assert_eq!(code, 124, "{err}");
+    assert_eq!(mysbx::task::status(&dir).unwrap(), "timed-out");
+}
+
+#[test]
+fn task_argv_and_dry_run() {
+    let (inv, dir) = fixture_task("task-argv", "exit 1");
+    let (code, out, err) = run_command(task_cmd(
+        &inv,
+        &["--wait", "--dry-run", "--pi", "--prompt", "--hi $(false)"],
+    ));
+    assert_eq!(code, 0, "{err}");
+    let input = inv.cwd.parent().unwrap().join("inputs");
+    assert!(
+        out.contains(&format!("--ro-bind\n{0}\n{0}\n", input.display())),
+        "{out}"
+    );
+    assert!(
+        out.contains(&format!("--bind\n{0}\n{0}\n", dir.display())),
+        "{out}"
+    );
+    assert!(
+        out.contains(&format!(
+            "MYSBX_TASK_PROMPT_FILE\n{0}/prompt.md\n--chdir\n{0}\n--\npi\n--offline\n-p\nComplete",
+            dir.display()
+        )),
+        "{out}"
+    );
+    assert!(out.contains("--die-with-parent\n"), "{out}");
+    assert!(out.ends_with("--hi $(false)\n"));
+    assert_eq!(fs::read_dir(dir).unwrap().count(), 0);
+}
+
+#[test]
+fn task_refusals_leave_no_files() {
+    let (inv, dir) = fixture_task("task-refusals", "exit 0");
+    for (flag, value, expected) in [
+        ("--rw", "../inputs", 2),
+        ("--ro", "~/work here", 70),
+        ("--agent", "other", 70),
+        ("--prompt-file", "text", 2),
+        ("--backend", "krun", 70),
+    ] {
+        let (code, _, err) =
+            run_command(task_cmd(&inv, &["--wait", "--prompt", "test", flag, value]));
+        assert_eq!(code, expected, "{flag}: {err}");
+    }
+    assert_eq!(fs::read_dir(dir).unwrap().count(), 0);
+}
+
+#[test]
+fn waited_task_records_failure_and_logs_both_streams() {
+    let (inv, dir) = fixture_task("task-wait", "echo out; echo err >&2; exit 9");
+    fs::write(inv.cwd.join("prompt"), "line 1\nline 2").unwrap();
+    let (code, _, err) = run_command(task_cmd(&inv, &["--wait", "--prompt-file", "prompt"]));
+    assert_eq!(code, 1, "{err}");
+    assert_eq!(mysbx::task::status(&dir).unwrap(), "failed");
+    assert_eq!(
+        fs::read_to_string(dir.join("log.txt")).unwrap(),
+        "out\nerr\n"
+    );
+    assert!(fs::read_to_string(dir.join("prompt.md"))
+        .unwrap()
+        .ends_with("line 1\nline 2"));
+    assert!(!dir
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .join("repo.mysbx")
+        .exists());
+}

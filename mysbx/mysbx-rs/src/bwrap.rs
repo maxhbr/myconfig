@@ -622,6 +622,17 @@ pub fn bwrap_argv(
     host_env: &HostEnv,
     params: &Params<'_>,
 ) -> Result<Vec<String>, Error> {
+    build_argv(cfg, repo, payload, host_env, params, None)
+}
+
+pub(crate) fn build_argv(
+    cfg: &Merged,
+    repo: &Repo,
+    payload: &Payload,
+    host_env: &HostEnv,
+    params: &Params<'_>,
+    task_dir: Option<&str>,
+) -> Result<Vec<String>, Error> {
     let root = repo.root.to_string_lossy().into_owned();
     // The state entries a run actually binds (docs/design/config.md
     // D22): the declared `state-dirs` plus the implicit `.ssh` of the
@@ -688,11 +699,11 @@ pub fn bwrap_argv(
             && cfg.connect_ports.is_empty()
             && cfg.listen_ports.is_empty());
     let mut argv: Vec<String> = vec!["--clearenv".into(), "--unshare-all".into()];
-    // The supervisor tie of a detached-inner run (detach.md B4): the
-    // payload dies with the bwrap supervisor, so a cancelled run leaves
-    // nothing in the pid namespace behind. Foreground runs pass `false`
-    // and their argv stays byte-identical.
-    if params.detachable {
+    // The supervisor tie of a detached-inner or task run (detach.md
+    // B4, task.md T4): the payload dies with the bwrap supervisor, so
+    // a killed supervisor cannot leave a live payload behind. Foreground
+    // interactive runs pass `false` and their argv stays byte-identical.
+    if params.detachable || task_dir.is_some() {
         argv.push("--die-with-parent".into());
     }
     if cfg.network.is_shared() {
@@ -1689,9 +1700,13 @@ pub fn bwrap_argv(
         }
     }
 
-    // 7. work in the repo.
+    if let Some(dir) = task_dir {
+        argv.push("--setenv".into());
+        argv.push("MYSBX_TASK_PROMPT_FILE".into());
+        argv.push(format!("{dir}/prompt.md"));
+    }
     argv.push("--chdir".into());
-    argv.push(root.clone());
+    argv.push(task_dir.unwrap_or(&root).to_owned());
 
     // 8. the payload, verbatim.
     argv.push("--".into());

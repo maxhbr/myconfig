@@ -23,6 +23,23 @@
 //! overrides the merged `multiplexer` of the layers for THIS run —
 //! per D6's precedence, a flag wins over the configuration.
 
+// A diagnostic must not unwind past cleanup if the terminal has gone away.
+// Keep command output (e.g. the dry-run argv) separate from these notices.
+macro_rules! diagnostic {
+    ($($arg:tt)*) => {{
+        use std::io::Write as _;
+        let _ = writeln!(std::io::stderr(), $($arg)*);
+    }};
+}
+pub(crate) use diagnostic;
+
+macro_rules! notice {
+    ($($arg:tt)*) => {{
+        use std::io::Write as _;
+        let _ = writeln!(std::io::stdout(), $($arg)*);
+    }};
+}
+
 pub mod backends;
 pub mod bwrap;
 pub mod check;
@@ -50,6 +67,7 @@ pub mod session;
 pub mod sessionverbs;
 pub mod sha256;
 pub mod status;
+pub mod task;
 
 use std::path::Path;
 pub mod toml;
@@ -371,6 +389,7 @@ pub fn run(args: Vec<String>) -> i32 {
             eprintln!("try `mysbx --help`");
             2
         }
+        Some("task") => task::command(flags, &rest[1..]),
         Some("run") => run_command(flags, &selections, &rest[1..]),
         Some("gui") => {
             // cli.md D15: `mysbx gui ARG...` re-invokes `mysbx` — the SAME
@@ -1107,15 +1126,25 @@ struct Selections {
 }
 
 fn split_global_flags_traced(args: &[String]) -> Result<(Flags, Selections, &[String]), i32> {
-    let mut flags = Flags::default();
-    // The flag spellings that made the two selections — the conflict
-    // message of `set_backend`/`set_multiplexer` names the earlier
-    // one as typed, long form or shorthand (bd myconfig-6tt).
-    let mut backend_set_by: Option<String> = None;
-    let mut mux_set_by: Option<String> = None;
-    let mut agent_set_by: Option<String> = None;
+    split_flags(args, Flags::default(), None)
+}
+
+fn split_flags<'a>(
+    args: &'a [String],
+    mut flags: Flags,
+    mut task: Option<&mut task::Options>,
+) -> Result<(Flags, Selections, &'a [String]), i32> {
+    let mut backend_set_by = flags.backend.as_ref().map(|_| "--backend".to_owned());
+    let mut mux_set_by = flags.multiplexer.map(|_| "--multiplexer".to_owned());
+    let mut agent_set_by = flags.agent.as_ref().map(|_| "--agent".to_owned());
     let mut rest = args;
     while let Some((first, tail)) = rest.split_first() {
+        if let Some(options) = task.as_deref_mut() {
+            if let Some(next) = options.consume(first, tail)? {
+                rest = next;
+                continue;
+            }
+        }
         match first.as_str() {
             "--dry-run" => {
                 if flags.dry_run {
@@ -1960,7 +1989,8 @@ const RUN_USAGE: &str =
 /// How a sandbox run hands the terminal — and the exit code — over
 /// (cli.md D8/D17): exec, or wait-and-record.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum RunMode {
+enum RunMode<'a> {
+    Task(&'a task::Request),
     /// The default: `exec` the backend argv, the payload's own exit
     /// code propagates unchanged.
     Exec,
@@ -2795,7 +2825,7 @@ fn sandbox(flags: Flags, payload: bwrap::Payload, mode: RunMode) -> i32 {
     // before that lands HERE, where a root that a payload never
     // populated is removed unconditionally (the dirty-worktree
     // guard could not find work to lose — nothing ran).
-    if !matches!(mode, RunMode::Once) {
+    if !matches!(mode, RunMode::Once | RunMode::Task(_)) {
         // PR-119 finding 11 (round-2 E): a `--result` run's exit-70
         // refusals are the run's OUTCOME, not a vanished run — a
         // batch driver polling `result.json` needs the refusal
@@ -2842,6 +2872,21 @@ fn sandbox(flags: Flags, payload: bwrap::Payload, mode: RunMode) -> i32 {
             &mut false,
         );
     }
+    // Task cancellation spans setup, worktree teardown and publication,
+    // not just the wait for the backend. A detached task has no terminal.
+    let _task_signals = match mode {
+        RunMode::Task(request) => {
+            // Keep EPIPE nonfatal through Rust's final stdout flush on exit.
+            // A caught handler, unlike SIG_IGN, resets on exec of the backend.
+            unsafe { libc_signal_catch(SIGPIPE) };
+            Some(CancellationSignals::install(if request.detached {
+                &[SIGINT, SIGTERM]
+            } else {
+                &[SIGINT, SIGTERM, SIGHUP]
+            }))
+        }
+        _ => None,
+    };
     let temp = match once::TempRoot::create() {
         Ok(t) => t,
         Err(msg) => {
@@ -2860,7 +2905,7 @@ fn sandbox(flags: Flags, payload: bwrap::Payload, mode: RunMode) -> i32 {
     // payload work, removed unconditionally).
     if !kept && temp.root.exists() {
         if let Err(e) = std::fs::remove_dir_all(&temp.root) {
-            eprintln!(
+            diagnostic!(
                 "mysbx-once: cannot remove the temp root {}: {e}",
                 temp.root.display()
             );
@@ -2978,6 +3023,8 @@ fn sandbox_pipeline(
     mut once: Option<once::TempRoot>,
     once_kept: &mut bool,
 ) -> i32 {
+    // Every refusal path in this pipeline must reach the lifecycle wrapper.
+    use crate::diagnostic as eprintln;
     let dry_run = flags.dry_run;
     // The outer mysbx of `--detach`/`--detachable` (docs/design/
     // detach.md B4) runs the same pipeline a dry run runs — every
@@ -3139,7 +3186,7 @@ fn sandbox_pipeline(
     // own ephemeral config (created above), and a once `--dry-run`
     // skips the check — the argv it prints is the argv of a run that
     // needs no host sidecar at all.
-    if !matches!(mode, RunMode::Once) {
+    if once.is_none() {
         if let Err(msg) = require_initialized_sidecar(&repo) {
             return crate::hints::refuse(msg, crate::hints::INIT_REQUIRED);
         }
@@ -3158,7 +3205,7 @@ fn sandbox_pipeline(
     // gate, no in-repo layer at all — `--accept-repo-config` was
     // already refused before the pipeline.
     let repo_config_path = repoconfig::config_path(&repo.root);
-    let accepted_repo_config_hash = if matches!(mode, RunMode::Once) {
+    let accepted_repo_config_hash = if once.is_some() {
         None
     } else {
         match gate_repo_config(
@@ -3401,23 +3448,40 @@ fn sandbox_pipeline(
     // `--dry-run` resolves too, so the report shows what WOULD
     // start; `None` (no flag, no key, or `--no-agent`) starts none
     // — byte-identical to the pre-D32 argv.
-    let agent: Option<bwrap::Agent> = if let bwrap::Payload::Shell = payload {
+    let task = match mode {
+        RunMode::Task(request) => {
+            merged.display = config::Display::Off;
+            Some(request)
+        }
+        _ => None,
+    };
+    let agent = if task.is_some() || matches!(payload, bwrap::Payload::Shell) {
         let selected = match &flags.agent {
             Some(AgentSelection::Kind(kind)) => Some(kind.clone()),
             Some(AgentSelection::None) => None,
             None => merged.default_agent.clone(),
         };
         match selected {
-            Some(kind) => match resolve_agent(&kind) {
+            Some(kind) => match resolve_agent(&kind, task.map(|t| t.message.as_str())) {
                 Ok(agent) => Some(agent),
                 Err(msg) => {
                     return crate::hints::refuse(msg, crate::hints::AGENT_UNKNOWN);
                 }
             },
+            None if task.is_some() => {
+                return hints::refuse("task needs --agent or default-agent", hints::AGENT_UNKNOWN)
+            }
             None => None,
         }
     } else {
         None
+    };
+    let (payload, task_kind, agent) = match (task, agent) {
+        (Some(_), Some(agent)) => {
+            let argv = std::iter::once(agent.command).chain(agent.args).collect();
+            (bwrap::Payload::Command(argv), Some(agent.kind), None)
+        }
+        (_, agent) => (payload, None, agent),
     };
 
     // 3aa. the `--ro`/`--rw` additions (cli.md D16): appended to the
@@ -4717,7 +4781,7 @@ fn sandbox_pipeline(
     // guarded on its own (D7). Once mode reads no repo config, so the
     // record is irrelevant there.
     let acceptance_record_path = repoconfig::record_path(&repo.sidecar);
-    let acceptance_record_guard = (!matches!(mode, RunMode::Once)).then(|| {
+    let acceptance_record_guard = once.is_none().then(|| {
         (
             acceptance_record_path.exists(),
             acceptance_record_path.as_path(),
@@ -5009,7 +5073,14 @@ fn sandbox_pipeline(
                 inner: None,
                 egress: egress_params.clone(),
             };
-            let argv = match bwrap::bwrap_argv(&merged, &repo, &payload, &host_env, &params) {
+            let argv = match bwrap::build_argv(
+                &merged,
+                &repo,
+                &payload,
+                &host_env,
+                &params,
+                task.map(|t| t.dir.as_str()),
+            ) {
                 Ok(a) => a,
                 Err(e) => {
                     eprintln!("mysbx: {e}");
@@ -6270,7 +6341,7 @@ fn sandbox_pipeline(
             },
             repo_config: report::RepoConfigView {
                 path: &repo_config_path,
-                state: if matches!(mode, RunMode::Once) {
+                state: if once.is_some() {
                     // cli.md D22/D38: once mode reads no in-repo layer,
                     // so the report must not claim a file it never opened.
                     report::RepoConfigLine::NotRead
@@ -6308,7 +6379,7 @@ fn sandbox_pipeline(
                 Vec::new()
             },
         }) {
-            println!("{line}");
+            notice!("{line}");
         }
     }
 
@@ -6504,9 +6575,9 @@ fn sandbox_pipeline(
     // `## exec` block for it — the inner under dtach reports its own
     // argv when it runs verbose.
     if flags.verbose && !matches!(mode, RunMode::Detached | RunMode::Detachable) {
-        println!("## exec: {backend_program}");
+        notice!("## exec: {backend_program}");
         for arg in &argv {
-            println!("## arg:  {arg}");
+            notice!("## arg:  {arg}");
         }
     }
 
@@ -6580,6 +6651,16 @@ fn sandbox_pipeline(
         }
     }
 
+    // Redirect before the broker inherits stderr: an open copy of the
+    // caller's pipe would make a detached command substitution block.
+    let task_run = match (task, task_kind) {
+        (Some(request), Some(kind)) => match request.start(&kind) {
+            Ok(run) => Some((run, request.detached)),
+            Err(code) => return code,
+        },
+        _ => None,
+    };
+
     // The per-run egress broker (docs/design/egress.md E1/E2, bd
     // myconfig-n8kv.1.3): spawned HERE — after every argv/refusal check
     // above, before the backend — so a broken channel refuses the run and
@@ -6596,6 +6677,9 @@ fn sandbox_pipeline(
             match start_egress_broker(pinned, dir, &repo, &mut egress_child) {
                 Ok(()) => {}
                 Err(msg) => {
+                    if let Some((run, _)) = &task_run {
+                        return run.failed(msg);
+                    }
                     eprintln!("mysbx: {msg}");
                     if matches!(mode, RunMode::DetachedInner) {
                         detach::record_inner_refusal(
@@ -6737,36 +6821,38 @@ fn sandbox_pipeline(
             crate::hints::print(crate::hints::INFRASTRUCTURE);
             EXIT_INFRASTRUCTURE
         }
-        RunMode::Once => {
-            // cli.md D22: mysbx-once stays the PARENT — no exec — so
-            // the temp root can be torn down after the payload. The
-            // wait reuses the `--result` signal dance (SIGINT/SIGTERM
-            // caught, forwarded to the RUN's own process group, no
-            // timeout, no result file — the temp sidecar dies with
-            // the run), then the per-run state cleanup and the ONCE
-            // teardown run: the dirty-worktree guard, the kept
-            // worktrees' repair, the surgical removal of THIS run's
-            // registrations and the temp-root removal. The exit code
-            // is the payload's own (D8 unchanged).
-            let exit = once_run_wait(cmd);
-            cleanup_per_run_state(
-                waypipe_child,
-                merged
-                    .display
-                    .is_waypipe()
-                    .then_some(waypipe_socket_dir.as_path()),
-                git_trust_file.as_deref(),
-                krun_stage_dir.as_deref(),
-                krun_gcroot_dir.as_deref(),
-                krun_scratch_file.as_deref(),
-                egress_child,
-                egress_run_dir_path.as_deref(),
-            );
-            warn_hygiene_appeared(&repo.root, &hygiene_absent, "this run");
-            if let Some(temp) = &once {
-                *once_kept = once::teardown(temp, &repo);
+        RunMode::Once | RunMode::Task(_) => {
+            // A task poller may reuse the checkout as soon as the terminal
+            // status appears. Keep worktree repair and removal inside the
+            // task lock, before publishing that status (task.md T6).
+            let teardown = || {
+                cleanup_per_run_state(
+                    waypipe_child,
+                    merged
+                        .display
+                        .is_waypipe()
+                        .then_some(waypipe_socket_dir.as_path()),
+                    git_trust_file.as_deref(),
+                    krun_stage_dir.as_deref(),
+                    krun_gcroot_dir.as_deref(),
+                    krun_scratch_file.as_deref(),
+                    egress_child,
+                    egress_run_dir_path.as_deref(),
+                );
+                warn_hygiene_appeared(&repo.root, &hygiene_absent, "this run");
+                if let Some(temp) = &once {
+                    *once_kept = once::teardown(temp, &repo);
+                }
+            };
+            match task_run {
+                Some((run, detached)) => run.execute(cmd, flags.timeout, detached, teardown),
+                None => {
+                    let _signals = CancellationSignals::install(&[SIGINT, SIGTERM, SIGHUP]);
+                    let exit = once_run_wait(cmd);
+                    teardown();
+                    exit
+                }
             }
-            exit
         }
         RunMode::Result => {
             let exit = run_with_result(
@@ -6822,7 +6908,7 @@ fn hygiene_absent_entries(merged: &merge::Merged, root: &std::path::Path) -> Vec
 fn warn_hygiene_appeared(root: &std::path::Path, absent: &[String], when: &str) {
     for rel in absent {
         if std::fs::symlink_metadata(root.join(rel)).is_ok() {
-            eprintln!(
+            diagnostic!(
                 "mysbx: warning: {} did not exist when {when} started and exists now — \
                  masked/protected entries absent at launch are not protected against \
                  creation (config.md D37); review it before a host tool trusts it",
@@ -6850,7 +6936,7 @@ fn hygiene_absent_launch_check(merged: &merge::Merged, repo: &repo::Repo) -> Vec
     if repo.sidecar.is_dir() {
         let body: String = absent.iter().map(|e| format!("{e}\n")).collect();
         if let Err(e) = write_atomically(&record, &body) {
-            eprintln!("mysbx: {e}");
+            diagnostic!("mysbx: {e}");
         }
     }
     absent
@@ -6957,17 +7043,6 @@ fn cleanup_per_run_state(
 /// own, `128 + signum` for a cancellation (the shell's convention,
 /// D8's `130`/`143`), `70` for a backend that never started.
 fn once_run_wait(mut cmd: std::process::Command) -> i32 {
-    CANCELLED.store(0, std::sync::atomic::Ordering::SeqCst);
-    unsafe {
-        libc_signal_catch(SIGINT);
-        libc_signal_catch(SIGTERM);
-        // A closed terminal SIGHUPs the parent (cli.md D22's
-        // lifecycle): the run must not die with the default action —
-        // that would leak the temp root — so HUP is caught and
-        // forwarded to the group like the other cancellations, and
-        // the exit code is the shell's `128 + 1`.
-        libc_signal_catch(SIGHUP);
-    }
     // The run gets its OWN process group (the detach tests' rule,
     // cli.md D22's lifecycle): the cancellation must reach the run's
     // processes — the backend, a shell payload's children — and
@@ -6984,8 +7059,7 @@ fn once_run_wait(mut cmd: std::process::Command) -> i32 {
     let mut child = match cmd.spawn() {
         Ok(c) => c,
         Err(e) => {
-            unsafe { libc_signal_restore() };
-            eprintln!("mysbx-once: cannot exec the backend: {e}");
+            diagnostic!("mysbx-once: cannot exec the backend: {e}");
             crate::hints::print(crate::hints::INFRASTRUCTURE);
             return EXIT_INFRASTRUCTURE;
         }
@@ -7011,7 +7085,6 @@ fn once_run_wait(mut cmd: std::process::Command) -> i32 {
         }
         match child.try_wait() {
             Ok(Some(status)) => {
-                unsafe { libc_signal_restore() };
                 return status.code().unwrap_or_else(|| {
                     use std::os::unix::process::ExitStatusExt;
                     // Died by a signal that was NOT our handled
@@ -7023,8 +7096,7 @@ fn once_run_wait(mut cmd: std::process::Command) -> i32 {
             }
             Ok(None) => std::thread::sleep(std::time::Duration::from_millis(50)),
             Err(e) => {
-                unsafe { libc_signal_restore() };
-                eprintln!("mysbx-once: cannot wait for the backend: {e}");
+                diagnostic!("mysbx-once: cannot wait for the backend: {e}");
                 crate::hints::print(crate::hints::INFRASTRUCTURE);
                 return EXIT_INFRASTRUCTURE;
             }
@@ -7047,7 +7119,7 @@ fn once_run_wait(mut cmd: std::process::Command) -> i32 {
 /// spawn, forward signals, enforce the timeout, write the outcome
 /// record and interpret it into the exit code.
 fn run_with_result(
-    mut cmd: std::process::Command,
+    cmd: std::process::Command,
     repo: &repo::Repo,
     payload: &bwrap::Payload,
     timeout_secs: Option<u64>,
@@ -7064,20 +7136,6 @@ fn run_with_result(
     let started = std::time::Instant::now();
     let started_at = result::epoch_secs(std::time::SystemTime::now());
 
-    // The signal dance: SIGINT/SIGTERM/SIGALRM are caught with one
-    // flag-setting handler — everything else about the outcome is the
-    // wait loop's business. `alarm(2)` delivers the timeout budget as
-    // SIGALRM, zero dependencies, so raw libc symbols it is (the same
-    // idiom main.rs and the `gui` detach use).
-    CANCELLED.store(0, std::sync::atomic::Ordering::SeqCst);
-    unsafe {
-        libc_signal_catch(SIGINT);
-        libc_signal_catch(SIGTERM);
-        libc_signal_catch(SIGALRM);
-        if let Some(secs) = timeout_secs {
-            libc_alarm(secs);
-        }
-    }
     let spawn_failed = |e: std::io::Error| {
         // A backend that never started is an infrastructure error —
         // but it is still recorded: the run DID happen, it failed at
@@ -7113,6 +7171,65 @@ fn run_with_result(
             crate::hints::BACKEND_CANNOT_START,
         )
     };
+    let outcome = {
+        let _signals = CancellationSignals::install(&[SIGINT, SIGTERM]);
+        wait_backend(cmd, timeout_secs, None)
+    };
+    let (ended, payload_exit, payload_signal) = match outcome {
+        Ok(outcome) => outcome,
+        Err(e) => return spawn_failed(e),
+    };
+    let record = result::Record {
+        state: ended.clone(),
+        repo: repo.root.to_string_lossy().into_owned(),
+        sidecar: repo.sidecar.to_string_lossy().into_owned(),
+        payload: payload_vec,
+        started_at,
+        finished_at: result::epoch_secs(std::time::SystemTime::now()),
+        duration_ms: started.elapsed().as_millis() as u64,
+        timeout: timeout_secs,
+        payload_exit,
+        payload_signal,
+        error: None,
+        hints: crate::hints::take()
+            .ids()
+            .iter()
+            .map(|s| s.to_string())
+            .collect(),
+    };
+    record_result(&record, repo, result_path.as_deref());
+    ended.exit_code()
+}
+
+/// A headless supervisor acknowledges startup instead of giving the
+/// backend control of the caller's terminal.
+fn wait_backend(
+    mut cmd: std::process::Command,
+    timeout_secs: Option<u64>,
+    headless_started: Option<&dyn Fn() -> std::io::Result<()>>,
+) -> std::io::Result<(result::State, Option<i32>, Option<String>)> {
+    // Do not spawn an agent after cancellation during task startup.
+    let signum = CANCELLED.load(std::sync::atomic::Ordering::SeqCst);
+    if signum != 0 {
+        return Ok((result::State::Cancelled { signum }, None, None));
+    }
+    // The timeout belongs to this wait alone, including its error paths.
+    struct WaitAlarm;
+    impl Drop for WaitAlarm {
+        fn drop(&mut self) {
+            unsafe {
+                libc_alarm(0);
+                sig::to_default(SIGALRM);
+            }
+        }
+    }
+    let _alarm = WaitAlarm;
+    unsafe {
+        libc_signal_catch(SIGALRM);
+        if let Some(secs) = timeout_secs {
+            libc_alarm(secs);
+        }
+    }
     // The run gets its OWN process group — the same rule as
     // once_run_wait (cli.md D22): the cancellation must reach the
     // run's processes and NOTHING else. mysbx inherits its caller's
@@ -7125,24 +7242,26 @@ fn run_with_result(
         use std::os::unix::process::CommandExt;
         cmd.process_group(0);
     }
-    let mut child = match cmd.spawn() {
-        Ok(c) => c,
-        Err(e) => {
-            // The flags must not fire on the NEXT command — a leftover
-            // alarm or handler is not its budget.
+    let mut child = cmd.spawn()?;
+    if let Some(started) = headless_started {
+        if let Err(e) = started() {
             unsafe {
-                libc_alarm(0);
-                libc_signal_restore();
+                libc_kill(-(child.id() as i32), SIGKILL);
             }
-            return spawn_failed(e);
+            let _ = child.wait();
+            return Err(e);
         }
-    };
+    }
     // The same terminal handoff as `once_run_wait` (review blocker
     // 2 of bd myconfig-jhfo): the run's group must own the
     // terminal's foreground, or a terminal-reading backend is
     // SIGTTIN-stopped and the wait never reaps it.
     let fg = Foreground {
-        tty: Foreground::ours(),
+        tty: if headless_started.is_none() {
+            Foreground::ours()
+        } else {
+            None
+        },
         ours: unsafe { libc_getpgrp() } as u32,
     };
     fg.give(child.id());
@@ -7151,7 +7270,7 @@ fn run_with_result(
     // SIGALRM (the exhausted budget) sets the flag like a
     // cancellation; the loop cannot tell them apart by flag alone, so
     // the handler records WHICH signal arrived and the state comes
-    // from that: SIGALRM → timed-out, SIGINT/SIGTERM → cancelled.
+    // from that: SIGALRM → timed-out, SIGINT/SIGTERM/SIGHUP → cancelled.
     let mut waited: Option<std::process::ExitStatus> = None;
     let mut signum: i32;
     loop {
@@ -7159,20 +7278,11 @@ fn run_with_result(
         if signum != 0 {
             break;
         }
-        match child.try_wait() {
-            Ok(Some(status)) => {
-                waited = Some(status);
-                break;
-            }
-            Ok(None) => std::thread::sleep(std::time::Duration::from_millis(50)),
-            Err(e) => {
-                unsafe {
-                    libc_alarm(0);
-                    libc_signal_restore();
-                }
-                return spawn_failed(e);
-            }
+        if let Some(status) = child.try_wait()? {
+            waited = Some(status);
+            break;
         }
+        std::thread::sleep(std::time::Duration::from_millis(50));
     }
     // The payload's own fate — threaded as data, not statics: the
     // backend IS the payload process (it execs it inside the
@@ -7208,30 +7318,7 @@ fn run_with_result(
         let (_, exit, signal) = outcome_of(waited.expect("the loop only exits with a status"));
         (exit, signal)
     };
-    unsafe {
-        libc_alarm(0);
-        libc_signal_restore();
-    }
-    let record = result::Record {
-        state: ended.clone(),
-        repo: repo.root.to_string_lossy().into_owned(),
-        sidecar: repo.sidecar.to_string_lossy().into_owned(),
-        payload: payload_vec,
-        started_at,
-        finished_at: result::epoch_secs(std::time::SystemTime::now()),
-        duration_ms: started.elapsed().as_millis() as u64,
-        timeout: timeout_secs,
-        payload_exit,
-        payload_signal,
-        error: None,
-        hints: crate::hints::take()
-            .ids()
-            .iter()
-            .map(|s| s.to_string())
-            .collect(),
-    };
-    record_result(&record, repo, result_path.as_deref());
-    ended.exit_code()
+    Ok((ended, payload_exit, payload_signal))
 }
 
 /// Interpret the backend's final [`ExitStatus`](std::process::ExitStatus)
@@ -7377,7 +7464,7 @@ fn record_result(r: &result::Record, repo: &repo::Repo, session_result: Option<&
     }
 }
 
-/// The flag the SIGINT/SIGTERM/SIGALRM handlers set: `0` no signal,
+/// The flag the cancellation and timeout handlers set: `0` no signal,
 /// otherwise the number of the signal that arrived. A plain atomic
 /// store is all a handler may do (no allocation, no locks — async
 /// signal safety); the wait loop loads it with `SeqCst` and derives
@@ -7391,10 +7478,31 @@ const SIGALRM: i32 = 14;
 const SIGTERM: i32 = 15;
 const SIGKILL: i32 = 9;
 
-/// The one handler for all three caught signals: record the number,
-/// return. Everything else is the wait loop's business.
+struct CancellationSignals(&'static [i32]);
+
+impl CancellationSignals {
+    fn install(signals: &'static [i32]) -> Self {
+        CANCELLED.store(0, std::sync::atomic::Ordering::SeqCst);
+        for &signal in signals {
+            unsafe { libc_signal_catch(signal) };
+        }
+        Self(signals)
+    }
+}
+
+impl Drop for CancellationSignals {
+    fn drop(&mut self) {
+        for &signal in self.0 {
+            unsafe { sig::to_default(signal) };
+        }
+    }
+}
+
+/// Broken diagnostic pipes are not cancellations.
 unsafe extern "C" fn on_signal(signum: i32) {
-    CANCELLED.store(signum, std::sync::atomic::Ordering::SeqCst);
+    if signum != SIGPIPE {
+        CANCELLED.store(signum, std::sync::atomic::Ordering::SeqCst);
+    }
 }
 
 /// Install [`on_signal`] for the given signal — `signal(2)` via the
@@ -7405,20 +7513,6 @@ unsafe fn libc_signal_catch(signum: i32) {
         fn signal(signum: i32, handler: usize) -> usize;
     }
     signal(signum, on_signal as unsafe extern "C" fn(i32) as usize);
-}
-
-/// Restore the default action for the three caught signals — a
-/// leftover handler would eat the NEXT command's Ctrl-C (the same
-/// reason [`run_with_result`] clears the alarm).
-unsafe fn libc_signal_restore() {
-    #[allow(non_snake_case)]
-    extern "C" {
-        fn signal(signum: i32, handler: usize) -> usize;
-    }
-    const SIG_DFL: usize = 0;
-    signal(SIGINT, SIG_DFL);
-    signal(SIGALRM, SIG_DFL);
-    signal(SIGTERM, SIG_DFL);
 }
 
 /// `alarm(2)`: deliver SIGALRM after `secs` seconds — the timeout
@@ -8007,8 +8101,8 @@ pub fn resolve_egress(
     let etc_dir = env_opt("MYSBX_EGRESS_ETC");
     let broker_bin = env_opt("MYSBX_EGRESS_BROKER");
     let complain = |message: &str| {
-        eprintln!("mysbx: {message}");
-        eprintln!(
+        diagnostic!("mysbx: {message}");
+        diagnostic!(
             "  rebuild mysbx from a host config that runs LiteLLM so the wrapper \
              pins the per-run egress broker and its socket name, or set \
              network = \"shared\"/\"none\" (docs/design/config.md D20)"
@@ -8376,7 +8470,7 @@ fn collect_host_env(merged: &merge::Merged) -> bwrap::HostEnv {
         // `--clearenv`/`--setenv` discipline. The value alone is
         // inert without a mount, but the marker is host-side
         // plumbing, not payload configuration.
-        if name == "MYSBX_DETACHED" {
+        if name == "MYSBX_DETACHED" || name == "MYSBX_TASK_DIR" {
             continue;
         }
         if dropped.iter().any(|d| d == &name) {
@@ -8462,7 +8556,7 @@ fn pinned_agent_names() -> Vec<String> {
 /// spelled by a flag or a layer, and the agent it names is not part
 /// of this build: never a fallback to a shell, for the same reason a
 /// missing multiplexer pin is a refused run.
-fn resolve_agent(kind: &str) -> Result<bwrap::Agent, String> {
+fn resolve_agent(kind: &str, prompt: Option<&str>) -> Result<bwrap::Agent, String> {
     let names = pinned_agent_names();
     if names.is_empty() {
         return Err(format!(
@@ -8498,21 +8592,34 @@ fn resolve_agent(kind: &str) -> Result<bwrap::Agent, String> {
             format!("the agent `{kind}` cannot start: `[{kind}]` has no `command` string")
         })?
         .to_owned();
-    let args = match entry.get("args") {
-        Some(value) => value
+    let strings = |key: &str| -> Result<Vec<String>, String> {
+        let Some(value) = entry.get(key) else {
+            return Ok(Vec::new());
+        };
+        value
             .as_array()
             .ok_or_else(|| {
-                format!("the agent `{kind}` cannot start: `[{kind}]` args must be an array")
+                format!("the agent `{kind}` cannot start: `[{kind}]` {key} must be an array")
             })?
             .iter()
             .map(|v| {
                 v.as_str().map(str::to_owned).ok_or_else(|| {
-                    format!("the agent `{kind}` cannot start: `[{kind}]` args must be strings")
+                    format!("the agent `{kind}` cannot start: `[{kind}]` {key} must be strings")
                 })
             })
-            .collect::<Result<Vec<_>, _>>()?,
-        None => Vec::new(),
+            .collect()
     };
+    let mut args = strings("args")?;
+    if let Some(message) = prompt {
+        let headless = strings("prompt-args")?;
+        if headless.is_empty() {
+            return Err(format!(
+                "agent `{kind}` has no headless prompt-args in {file}"
+            ));
+        }
+        args.extend(headless);
+        args.push(message.to_owned());
+    }
     Ok(bwrap::Agent {
         kind: kind.to_owned(),
         command,
@@ -8917,7 +9024,7 @@ fn ensure_state_dirs(repo: &repo::Repo, state_dirs: &[String]) -> Result<(), Str
             created |= ensure_plain_dir(&dir)?;
         }
         if created {
-            println!("## created: {}/", dir.display());
+            notice!("## created: {}/", dir.display());
         }
     }
     Ok(())
@@ -9027,7 +9134,7 @@ fn ensure_ssh_key(
                     .map_err(|e| format!("cannot write {}: {e}", public.display()))?;
                 std::fs::set_permissions(&public, std::fs::Permissions::from_mode(0o644))
                     .map_err(|e| format!("cannot chmod {}: {e}", public.display()))?;
-                println!("## created: {} (re-derived)", public.display());
+                notice!("## created: {} (re-derived)", public.display());
                 return Ok(SshKeyOutcome::Created);
             }
         }
@@ -9072,7 +9179,7 @@ fn ensure_ssh_key(
     std::fs::set_permissions(&private, std::fs::Permissions::from_mode(0o600))
         .map_err(|e| format!("cannot chmod {}: {e}", private.display()))?;
     let _ = std::fs::set_permissions(&public, std::fs::Permissions::from_mode(0o644));
-    println!(
+    notice!(
         "## created: {}/ (the sandbox's own ssh keypair, ed25519)",
         dir.display()
     );
@@ -9080,7 +9187,7 @@ fn ensure_ssh_key(
         // The one value the operator needs to paste into a GitHub
         // deploy-key form / a gitolite keydir entry: printed once, on
         // creation, never the private half.
-        println!("## ssh public key: {}", key.trim_end());
+        notice!("## ssh public key: {}", key.trim_end());
     }
     Ok(SshKeyOutcome::Created)
 }
@@ -9210,7 +9317,7 @@ fn sweep_pid_dirs(root: &std::path::Path) {
                 Ok(()) => {
                     let _ = std::fs::remove_dir_all(&dir);
                 }
-                Err(e) => eprintln!("mysbx: {e}"),
+                Err(e) => diagnostic!("mysbx: {e}"),
             }
         }
     }
