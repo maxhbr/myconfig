@@ -389,6 +389,9 @@ pub fn run(args: Vec<String>) -> i32 {
             eprintln!("try `mysbx --help`");
             2
         }
+        Some("task") if rest.get(1).map(String::as_str) == Some("--toml") => {
+            task::toml_command(flags, &rest[2..])
+        }
         Some("task") => task::command(flags, &rest[1..]),
         Some("run") => run_command(flags, &selections, &rest[1..]),
         Some("gui") => {

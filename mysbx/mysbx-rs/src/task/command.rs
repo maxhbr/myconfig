@@ -1,7 +1,7 @@
 // Copyright 2026 Maximilian Huber <oss@maximilian-huber.de>
 // SPDX-License-Identifier: MIT
 
-use super::{background, status, Run};
+use super::{background, description, status, Run};
 use crate::{bwrap::Payload, hints, merge, result::State, AgentSelection, Flags, RunMode};
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -105,20 +105,6 @@ pub(crate) fn command(flags: Flags, args: &[String]) -> i32 {
         Err(e) => return hints::refuse(e, hints::MOUNT_INVALID),
     };
     let detached = !options.wait && !flags.dry_run;
-    if detached {
-        let Some(path) = output.to_str() else {
-            return infrastructure("--dir path must be UTF-8");
-        };
-        match std::env::var_os(background::MARKER) {
-            None => return background::launch(path).unwrap_or_else(infrastructure),
-            Some(marker) if marker == output => {
-                if let Err(e) = background::channel() {
-                    return infrastructure(format_args!("invalid supervisor socket: {e}"));
-                }
-            }
-            Some(_) => return infrastructure("task directory changed at startup"),
-        }
-    }
     let prompt = match (options.prompt, options.prompt_file) {
         (Some(text), None) => text,
         (None, Some(path)) => match std::fs::read_to_string(&path) {
@@ -134,7 +120,68 @@ pub(crate) fn command(flags: Flags, args: &[String]) -> i32 {
         Ok(request) => request,
         Err(e) => return hints::refuse(e, hints::MOUNT_INVALID),
     };
+    match handshake(&output, detached) {
+        Ok(Some(code)) => return code,
+        Ok(None) => {}
+        Err(code) => return code,
+    }
     crate::sandbox(flags, Payload::Command(Vec::new()), RunMode::Task(&request))
+}
+
+pub(crate) fn toml_command(flags: Flags, args: &[String]) -> i32 {
+    let [file] = args else { return usage() };
+    if flags != Flags::default() || file.is_empty() || file.starts_with('-') {
+        return usage();
+    }
+    let home = match std::env::var_os("HOME") {
+        Some(home) => home,
+        None => return infrastructure("HOME is unset"),
+    };
+    let loaded = match description::Description::load(Path::new(file), Path::new(&home)) {
+        Ok(loaded) => loaded,
+        Err(error) => return infrastructure(error),
+    };
+    let description = loaded.description;
+    let mut flags = Flags::default();
+    flags.dry_run = description.dry_run;
+    flags.verbose = description.verbose;
+    flags.timeout = description.timeout;
+    flags.backend = Some(ONLY_BACKEND.into());
+    flags.agent = description.agent.map(AgentSelection::Kind);
+    let output = Path::new(&description.dir);
+    let detached = !description.wait && !description.dry_run;
+    let request = match Request::from_resolved(
+        &mut flags,
+        output,
+        description.ro,
+        &loaded.prompt,
+        detached,
+    ) {
+        Ok(request) => request,
+        Err(e) => return hints::refuse(e, hints::MOUNT_INVALID),
+    };
+    match handshake(output, detached) {
+        Ok(Some(code)) => return code,
+        Ok(None) => {}
+        Err(code) => return code,
+    }
+    crate::sandbox(flags, Payload::Command(Vec::new()), RunMode::Task(&request))
+}
+
+fn handshake(output: &Path, detached: bool) -> Result<Option<i32>, i32> {
+    if !detached {
+        return Ok(None);
+    }
+    let Some(path) = output.to_str() else {
+        return Err(infrastructure("--dir path must be UTF-8"));
+    };
+    match std::env::var_os(background::MARKER) {
+        None => background::launch(path).map(Some).map_err(infrastructure),
+        Some(marker) if marker == path => background::channel()
+            .map(|_| None)
+            .map_err(|e| infrastructure(format_args!("invalid supervisor socket: {e}"))),
+        Some(_) => Err(infrastructure("task directory changed at startup")),
+    }
 }
 
 #[derive(Debug, PartialEq, Eq)]

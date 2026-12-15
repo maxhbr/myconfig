@@ -115,6 +115,7 @@ let
     "wait"
     "prompt"
     "prompt-file"
+    "toml"
     "detach"
     "detachable"
     "dry-run"
