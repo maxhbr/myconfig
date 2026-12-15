@@ -112,7 +112,9 @@ spelling names it, D5).
 `task` runs a registered agent without a terminal. The launcher returns
 when the backend starts unless the caller specifies `--wait`.
 `task status DIR` reads the outcome outside the sandbox and does not
-require a checkout. See [task.md](./task.md) T1-T7.
+require a checkout. `task --toml FILE` is the only task form that refuses
+all other arguments, including global flags (D3 grants global flags to
+run forms). See [task.md](./task.md) T1-T7.
 
 ### D4: `--` separates sandbox args from the payload command
 
