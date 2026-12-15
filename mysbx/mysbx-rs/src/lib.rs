@@ -2872,6 +2872,21 @@ fn sandbox(flags: Flags, payload: bwrap::Payload, mode: RunMode) -> i32 {
             &mut false,
         );
     }
+    // Task cancellation spans setup, worktree teardown and publication,
+    // not just the wait for the backend. A detached task has no terminal.
+    let _task_signals = match mode {
+        RunMode::Task(request) => {
+            // Keep EPIPE nonfatal through Rust's final stdout flush on exit.
+            // A caught handler, unlike SIG_IGN, resets on exec of the backend.
+            unsafe { libc_signal_catch(SIGPIPE) };
+            Some(CancellationSignals::install(if request.detached {
+                &[SIGINT, SIGTERM]
+            } else {
+                &[SIGINT, SIGTERM, SIGHUP]
+            }))
+        }
+        _ => None,
+    };
     let temp = match once::TempRoot::create() {
         Ok(t) => t,
         Err(msg) => {
@@ -2880,18 +2895,6 @@ fn sandbox(flags: Flags, payload: bwrap::Payload, mode: RunMode) -> i32 {
             return EXIT_INFRASTRUCTURE;
         }
     };
-    // A foreground task can lose its terminal while the broker is still
-    // starting. Catch HUP before publishing `starting`, through teardown.
-    let waited_task = matches!(mode, RunMode::Task(request) if !request.detached);
-    if matches!(mode, RunMode::Task(_)) {
-        // Keep EPIPE nonfatal through Rust's final stdout flush on exit.
-        // A caught handler, unlike SIG_IGN, resets on exec of the backend.
-        unsafe { libc_signal_catch(SIGPIPE) };
-        CANCELLED.store(0, std::sync::atomic::Ordering::SeqCst);
-        if waited_task {
-            unsafe { libc_signal_catch(SIGHUP) };
-        }
-    }
     let mut kept = false;
     let exit = sandbox_pipeline(flags, payload, mode, Some(temp.clone()), &mut kept);
     // The pipeline's teardown either removed the root (a real run:
@@ -2907,9 +2910,6 @@ fn sandbox(flags: Flags, payload: bwrap::Payload, mode: RunMode) -> i32 {
                 temp.root.display()
             );
         }
-    }
-    if waited_task {
-        unsafe { sig::to_default(SIGHUP) };
     }
     exit
 }
@@ -6847,6 +6847,7 @@ fn sandbox_pipeline(
             match task_run {
                 Some((run, detached)) => run.execute(cmd, flags.timeout, detached, teardown),
                 None => {
+                    let _signals = CancellationSignals::install(&[SIGINT, SIGTERM, SIGHUP]);
                     let exit = once_run_wait(cmd);
                     teardown();
                     exit
@@ -7042,17 +7043,6 @@ fn cleanup_per_run_state(
 /// own, `128 + signum` for a cancellation (the shell's convention,
 /// D8's `130`/`143`), `70` for a backend that never started.
 fn once_run_wait(mut cmd: std::process::Command) -> i32 {
-    CANCELLED.store(0, std::sync::atomic::Ordering::SeqCst);
-    unsafe {
-        libc_signal_catch(SIGINT);
-        libc_signal_catch(SIGTERM);
-        // A closed terminal SIGHUPs the parent (cli.md D22's
-        // lifecycle): the run must not die with the default action —
-        // that would leak the temp root — so HUP is caught and
-        // forwarded to the group like the other cancellations, and
-        // the exit code is the shell's `128 + 1`.
-        libc_signal_catch(SIGHUP);
-    }
     // The run gets its OWN process group (the detach tests' rule,
     // cli.md D22's lifecycle): the cancellation must reach the run's
     // processes — the backend, a shell payload's children — and
@@ -7069,8 +7059,7 @@ fn once_run_wait(mut cmd: std::process::Command) -> i32 {
     let mut child = match cmd.spawn() {
         Ok(c) => c,
         Err(e) => {
-            unsafe { libc_signal_restore() };
-            eprintln!("mysbx-once: cannot exec the backend: {e}");
+            diagnostic!("mysbx-once: cannot exec the backend: {e}");
             crate::hints::print(crate::hints::INFRASTRUCTURE);
             return EXIT_INFRASTRUCTURE;
         }
@@ -7096,7 +7085,6 @@ fn once_run_wait(mut cmd: std::process::Command) -> i32 {
         }
         match child.try_wait() {
             Ok(Some(status)) => {
-                unsafe { libc_signal_restore() };
                 return status.code().unwrap_or_else(|| {
                     use std::os::unix::process::ExitStatusExt;
                     // Died by a signal that was NOT our handled
@@ -7108,8 +7096,7 @@ fn once_run_wait(mut cmd: std::process::Command) -> i32 {
             }
             Ok(None) => std::thread::sleep(std::time::Duration::from_millis(50)),
             Err(e) => {
-                unsafe { libc_signal_restore() };
-                eprintln!("mysbx-once: cannot wait for the backend: {e}");
+                diagnostic!("mysbx-once: cannot wait for the backend: {e}");
                 crate::hints::print(crate::hints::INFRASTRUCTURE);
                 return EXIT_INFRASTRUCTURE;
             }
@@ -7184,8 +7171,11 @@ fn run_with_result(
             crate::hints::BACKEND_CANNOT_START,
         )
     };
-    CANCELLED.store(0, std::sync::atomic::Ordering::SeqCst);
-    let (ended, payload_exit, payload_signal) = match wait_backend(cmd, timeout_secs, None) {
+    let outcome = {
+        let _signals = CancellationSignals::install(&[SIGINT, SIGTERM]);
+        wait_backend(cmd, timeout_secs, None)
+    };
+    let (ended, payload_exit, payload_signal) = match outcome {
         Ok(outcome) => outcome,
         Err(e) => return spawn_failed(e),
     };
@@ -7218,15 +7208,23 @@ fn wait_backend(
     timeout_secs: Option<u64>,
     headless_started: Option<&dyn Fn() -> std::io::Result<()>>,
 ) -> std::io::Result<(result::State, Option<i32>, Option<String>)> {
-    // The caller clears CANCELLED before installing its first handler.
-    // Do not spawn an agent after a hangup during task startup.
+    // Do not spawn an agent after cancellation during task startup.
     let signum = CANCELLED.load(std::sync::atomic::Ordering::SeqCst);
     if signum != 0 {
         return Ok((result::State::Cancelled { signum }, None, None));
     }
+    // The timeout belongs to this wait alone, including its error paths.
+    struct WaitAlarm;
+    impl Drop for WaitAlarm {
+        fn drop(&mut self) {
+            unsafe {
+                libc_alarm(0);
+                sig::to_default(SIGALRM);
+            }
+        }
+    }
+    let _alarm = WaitAlarm;
     unsafe {
-        libc_signal_catch(SIGINT);
-        libc_signal_catch(SIGTERM);
         libc_signal_catch(SIGALRM);
         if let Some(secs) = timeout_secs {
             libc_alarm(secs);
@@ -7244,24 +7242,11 @@ fn wait_backend(
         use std::os::unix::process::CommandExt;
         cmd.process_group(0);
     }
-    let mut child = match cmd.spawn() {
-        Ok(c) => c,
-        Err(e) => {
-            // The flags must not fire on the NEXT command — a leftover
-            // alarm or handler is not its budget.
-            unsafe {
-                libc_alarm(0);
-                libc_signal_restore();
-            }
-            return Err(e);
-        }
-    };
+    let mut child = cmd.spawn()?;
     if let Some(started) = headless_started {
         if let Err(e) = started() {
             unsafe {
                 libc_kill(-(child.id() as i32), SIGKILL);
-                libc_alarm(0);
-                libc_signal_restore();
             }
             let _ = child.wait();
             return Err(e);
@@ -7293,20 +7278,11 @@ fn wait_backend(
         if signum != 0 {
             break;
         }
-        match child.try_wait() {
-            Ok(Some(status)) => {
-                waited = Some(status);
-                break;
-            }
-            Ok(None) => std::thread::sleep(std::time::Duration::from_millis(50)),
-            Err(e) => {
-                unsafe {
-                    libc_alarm(0);
-                    libc_signal_restore();
-                }
-                return Err(e);
-            }
+        if let Some(status) = child.try_wait()? {
+            waited = Some(status);
+            break;
         }
+        std::thread::sleep(std::time::Duration::from_millis(50));
     }
     // The payload's own fate — threaded as data, not statics: the
     // backend IS the payload process (it execs it inside the
@@ -7342,10 +7318,6 @@ fn wait_backend(
         let (_, exit, signal) = outcome_of(waited.expect("the loop only exits with a status"));
         (exit, signal)
     };
-    unsafe {
-        libc_alarm(0);
-        libc_signal_restore();
-    }
     Ok((ended, payload_exit, payload_signal))
 }
 
@@ -7506,6 +7478,26 @@ const SIGALRM: i32 = 14;
 const SIGTERM: i32 = 15;
 const SIGKILL: i32 = 9;
 
+struct CancellationSignals(&'static [i32]);
+
+impl CancellationSignals {
+    fn install(signals: &'static [i32]) -> Self {
+        CANCELLED.store(0, std::sync::atomic::Ordering::SeqCst);
+        for &signal in signals {
+            unsafe { libc_signal_catch(signal) };
+        }
+        Self(signals)
+    }
+}
+
+impl Drop for CancellationSignals {
+    fn drop(&mut self) {
+        for &signal in self.0 {
+            unsafe { sig::to_default(signal) };
+        }
+    }
+}
+
 /// Broken diagnostic pipes are not cancellations.
 unsafe extern "C" fn on_signal(signum: i32) {
     if signum != SIGPIPE {
@@ -7521,20 +7513,6 @@ unsafe fn libc_signal_catch(signum: i32) {
         fn signal(signum: i32, handler: usize) -> usize;
     }
     signal(signum, on_signal as unsafe extern "C" fn(i32) as usize);
-}
-
-/// Restore the default action for INT, TERM and ALRM — a
-/// leftover handler would eat the NEXT command's Ctrl-C (the same
-/// reason [`run_with_result`] clears the alarm).
-unsafe fn libc_signal_restore() {
-    #[allow(non_snake_case)]
-    extern "C" {
-        fn signal(signum: i32, handler: usize) -> usize;
-    }
-    const SIG_DFL: usize = 0;
-    signal(SIGINT, SIG_DFL);
-    signal(SIGALRM, SIG_DFL);
-    signal(SIGTERM, SIG_DFL);
 }
 
 /// `alarm(2)`: deliver SIGALRM after `secs` seconds — the timeout

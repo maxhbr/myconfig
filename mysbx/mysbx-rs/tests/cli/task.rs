@@ -148,32 +148,88 @@ fn task_runs_the_literal_agent_message_in_the_workdir() {
 
 #[test]
 fn task_stays_running_and_locked_through_worktree_teardown() {
-    // A .git pointer makes teardown ask git whether the worktree is dirty.
-    // Poll from that probe so the observation cannot race the teardown.
+    check_task_teardown("task-teardown", "TERM", 0, "completed");
+}
+
+#[test]
+fn interrupt_during_teardown_preserves_task_failure() {
+    check_task_teardown("task-teardown-int", "INT", 1, "failed");
+}
+
+fn check_task_teardown(name: &str, signal: &str, exit: i32, state: &str) {
+    // Signal and poll from the dirty-worktree probe so neither operation
+    // can race the start or end of teardown.
     let (inv, dir) = fixture_task(
-        "task-teardown",
-        r#"for wt in ../mysbx-once/*/worktrees; do echo 'gitdir: unused' > "$wt/.git"; done"#,
+        name,
+        &format!(
+            r#"for wt in ../mysbx-once/*/worktrees; do echo 'gitdir: unused' > "$wt/.git"; done
+        exit {exit}"#
+        ),
     );
     let base = inv.cwd.parent().unwrap();
     doctor_stub(
         base,
         "git",
         r#"case "$*" in
-            *"status --porcelain"*) "$TEST_MYSBX" task status "$HOME/work here" > "$HOME/observed";;
+            *"status --porcelain"*)
+                kill -"$TEST_SIGNAL" "-$PPID" || exit 1
+                "$TEST_MYSBX" task status "$HOME/work here" > "$HOME/observed";;
             *) exit 1;;
         esac"#,
     );
+    use std::os::unix::process::CommandExt;
     let mut cmd = task_cmd(&inv, &["--wait", "--prompt", "test"]);
-    cmd.env("XDG_RUNTIME_DIR", base)
+    // Target only the supervisor's group, as a terminal interrupt would.
+    cmd.process_group(0)
+        .env("XDG_RUNTIME_DIR", base)
         .env("PATH", base)
+        .env("TEST_SIGNAL", signal)
         .env("TEST_MYSBX", env!("CARGO_BIN_EXE_mysbx"));
     let (code, _, err) = run_command(cmd);
-    assert_eq!(code, 0, "{err}");
+    assert_eq!(code, exit, "{err}");
     assert_eq!(
         fs::read_to_string(inv.home.join("observed")).unwrap(),
         "running\n"
     );
+    assert_eq!(mysbx::task::status(&dir).unwrap(), state);
+    assert_eq!(fs::read_dir(base.join("mysbx-once")).unwrap().count(), 0);
+}
+
+#[test]
+fn terminal_interrupt_and_backend_timeout_do_not_stop_worktree_repair() {
+    use std::os::unix::process::CommandExt;
+    let Some(sleep) = sandbox_sleep() else { return };
+    let (inv, dir) = fixture_task(
+        "task-repair-int",
+        r#"for wt in ../mysbx-once/*/worktrees; do echo "gitdir: $PWD/.git/worktrees/test" > "$wt/.git"; done"#,
+    );
+    let base = inv.cwd.parent().unwrap();
+    let admin = inv.cwd.join(".git/worktrees/test");
+    fs::create_dir_all(&admin).unwrap();
+    doctor_stub(
+        base,
+        "git",
+        r#"case "$*" in
+            *"status --porcelain"*) echo '?? dirty';;
+            *"worktree repair"*)
+                kill -INT "-$PPID" || exit 1
+                "$TEST_SLEEP" 1 || exit 1
+                for wt do :; done
+                echo "$wt/.git" > "$2/.git/worktrees/test/gitdir";;
+            *) exit 1;;
+        esac"#,
+    );
+    // The probe and repair together outlast the backend's one-second budget.
+    let mut cmd = task_cmd(&inv, &["--wait", "--prompt", "test", "--timeout", "1"]);
+    cmd.process_group(0)
+        .env("XDG_RUNTIME_DIR", base)
+        .env("TEST_SLEEP", sleep)
+        .env("PATH", base);
+    let (code, _, err) = run_command(cmd);
+    assert_eq!(code, 0, "{err}");
     assert_eq!(mysbx::task::status(&dir).unwrap(), "completed");
+    let backlink = fs::read_to_string(admin.join("gitdir")).unwrap();
+    assert!(Path::new(backlink.trim()).is_file());
 }
 
 #[test]

@@ -81,5 +81,9 @@ Use the [result contract](./cli.md) (D17) for the supervisor and `--wait`:
 completed (0), failed (1), timed-out (124), cancelled (129/130/143 for
 HUP/INT/TERM) or infrastructure-error (70). A terminal hangup cancels a
 `--wait` task. Terminate the backend process group on timeout or
-cancellation. Detached success (0) acknowledges startup only. Invalid
+cancellation. Once the supervisor has the backend outcome, the timeout
+ends. INT and TERM during cleanup must not interrupt worktree repair or
+change the outcome recorded in `status.json`.
+
+Detached success (0) acknowledges startup only. Invalid
 syntax exits 2. Refusals before the directory can be safely used write nothing.
