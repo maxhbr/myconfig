@@ -699,11 +699,11 @@ pub(crate) fn build_argv(
             && cfg.connect_ports.is_empty()
             && cfg.listen_ports.is_empty());
     let mut argv: Vec<String> = vec!["--clearenv".into(), "--unshare-all".into()];
-    // The supervisor tie of a detached-inner run (detach.md B4): the
-    // payload dies with the bwrap supervisor, so a cancelled run leaves
-    // nothing in the pid namespace behind. Foreground runs pass `false`
-    // and their argv stays byte-identical.
-    if params.detachable {
+    // The supervisor tie of a detached-inner or task run (detach.md
+    // B4, task.md T4): the payload dies with the bwrap supervisor, so
+    // a killed supervisor cannot leave a live payload behind. Foreground
+    // interactive runs pass `false` and their argv stays byte-identical.
+    if params.detachable || task_dir.is_some() {
         argv.push("--die-with-parent".into());
     }
     if cfg.network.is_shared() {

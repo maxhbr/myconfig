@@ -3,8 +3,31 @@
 use super::*;
 use std::fs;
 
+fn task_tmpdir(name: &str) -> PathBuf {
+    let label = format!("mysbx-task-{}-{name}", std::process::id());
+    let mut roots = vec![
+        Path::new(env!("CARGO_TARGET_TMPDIR")).to_path_buf(),
+        std::env::temp_dir(),
+    ];
+    roots.extend(["/var/tmp", "/build"].iter().map(PathBuf::from));
+    if let Some(home) = std::env::var_os("HOME") {
+        roots.push(PathBuf::from(home));
+    }
+    for root in roots {
+        let base = root.join(&label);
+        if mysbx::bwrap::check_dest(&base.to_string_lossy(), false).is_some() {
+            continue;
+        }
+        let _ = std::fs::remove_dir_all(&base);
+        if std::fs::create_dir_all(&base).is_ok() {
+            return base;
+        }
+    }
+    panic!("no writable non-protected fixture root for {label}");
+}
+
 fn fixture_task(name: &str, script: &str) -> (Invocation, PathBuf) {
-    let (inv, repo, sidecar) = fixture_at(target_tmpdir(name), &[]);
+    let (inv, repo, sidecar) = fixture_at(task_tmpdir(name), &[]);
     fs::remove_dir(sidecar).unwrap();
     let base = repo.parent().unwrap();
     fs::create_dir(repo.join(".git")).unwrap();
@@ -178,6 +201,7 @@ fn task_argv_and_dry_run() {
         )),
         "{out}"
     );
+    assert!(out.contains("--die-with-parent\n"), "{out}");
     assert!(out.ends_with("--hi $(false)\n"));
     assert_eq!(fs::read_dir(dir).unwrap().count(), 0);
 }
