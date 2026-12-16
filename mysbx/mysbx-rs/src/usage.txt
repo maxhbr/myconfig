@@ -43,14 +43,16 @@ Commands:
                 a config layer this is a session of that multiplexer
                 instead of a bare shell, on a socket inside the sandbox
   task          run a pinned headless agent (alias: mysbx-task) in
-                bubblewrap. Uses the user config and temporary state;
-                the repo stays writable. --dir names a fresh existing
-                writable working directory; --ro adds read-only inputs.
+                bubblewrap. Uses the user config and temporary state.
+                No repository is discovered or bound from the working
+                directory. --dir names the explicit writable workspace;
+                --ro adds read-only inputs.
                 Supply --prompt or --prompt-file. The prompt is visible
                 in argv. Writes prompt.md, log.txt and status.json in DIR.
                 Returns on startup and prints the status path. --wait
                 returns the run --result exit code instead. No attach.
-                --toml FILE is exclusive: it reads agent, dir, ro, exactly
+                --toml FILE is an alternative to the task flags and is
+                exclusive within that form: it reads agent, dir, ro, exactly
                 one of prompt/prompt-file, timeout, wait, dry-run, verbose and
                 backend (bubblewrap only) from a flat TOML table, with paths
                 relative to and contained in FILE's bundle.

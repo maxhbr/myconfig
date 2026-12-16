@@ -2469,6 +2469,9 @@ fn podman_trusted_git_paths(
         }
     };
     match workspace {
+        bwrap::Workspace::Task { .. } => {
+            push(&mut paths, &repo.root);
+        }
         bwrap::Workspace::Live => {
             // git dirs are APPROVED lists (config.md D16: every entry
             // must be approved by a trusted config layer) — the same
@@ -2555,6 +2558,7 @@ fn libgit2_trusted_paths(repo: &repo::Repo, workspace: bwrap::Workspace<'_>) -> 
     // its checkouts are seen at `<repo>__worktrees>/<handle>` (workspace.md
     // D3). Only existing checkouts are named, by exact path.
     let (sibling, prefix) = match workspace {
+        bwrap::Workspace::Task { .. } => (None, None),
         bwrap::Workspace::Live => (repo.worktrees.as_deref(), None),
         bwrap::Workspace::Once { worktrees } => (
             Some(worktrees),
@@ -2909,7 +2913,7 @@ fn sandbox(flags: Flags, payload: bwrap::Payload, mode: RunMode) -> i32 {
     if !kept && temp.root.exists() {
         if let Err(e) = std::fs::remove_dir_all(&temp.root) {
             diagnostic!(
-                "mysbx-once: cannot remove the temp root {}: {e}",
+                "mysbx: cannot remove the temporary root {}: {e}",
                 temp.root.display()
             );
         }
@@ -3037,6 +3041,7 @@ fn sandbox_pipeline(
     // clone commands, the argv) stay gated on `dry_run` alone, so
     // a real outer stays quiet.
     let preflight_only = dry_run || matches!(mode, RunMode::Detached | RunMode::Detachable);
+    let task_mode = matches!(mode, RunMode::Task(_));
     // workspace.md D4: `--rw` in a clone run is a REFUSED run (exit
     // `70`, cli.md D8) naming the flag and the mode — never a silent
     // downgrade: an operator who believes a directory is writable
@@ -3068,11 +3073,20 @@ fn sandbox_pipeline(
     // 1. repo resolution and guards (repo.rs, docs/design/workspace.md).
     // The guard runs BEFORE anything is created, so a `$HOME`-resolved run
     // never even creates a sidecar on disk.
-    let mut repo = match repo::resolve_cwd() {
-        Ok(r) => r,
-        Err(e) => {
-            return crate::hints::refuse(e, crate::hints::REPO_UNUSABLE);
+    let mut repo = match mode {
+        RunMode::Task(request) => {
+            let temp = once
+                .as_ref()
+                .expect("task mode has a temporary sidecar root");
+            match repo::for_task(std::path::Path::new(&request.dir), temp.sidecar.clone()) {
+                Ok(repo) => repo,
+                Err(e) => return crate::hints::refuse(e, crate::hints::REPO_UNUSABLE),
+            }
         }
+        _ => match repo::resolve_cwd() {
+            Ok(repo) => repo,
+            Err(e) => return crate::hints::refuse(e, crate::hints::REPO_UNUSABLE),
+        },
     };
     // 1b. the `--sidecar <path>` override (cli.md D30): the named
     // directory replaces the derived `<repo>.mysbx` for THIS
@@ -3168,8 +3182,10 @@ fn sandbox_pipeline(
     // the teardown's canonicalization gate must trust the
     // PRE-payload filesystem, never the payload-writable repo.
     if let Some(temp) = &mut once {
-        temp.capture_admin_roots(&repo);
-        temp.redirect(&mut repo);
+        if !task_mode {
+            temp.capture_admin_roots(&repo);
+            temp.redirect(&mut repo);
+        }
     }
     // 1a. the session of a clone run (workspace.md D1/D2): the named
     // clone and its derived paths, from the resolved repo. A run
@@ -3189,7 +3205,7 @@ fn sandbox_pipeline(
     // own ephemeral config (created above), and a once `--dry-run`
     // skips the check — the argv it prints is the argv of a run that
     // needs no host sidecar at all.
-    if once.is_none() {
+    if once.is_none() && !task_mode {
         if let Err(msg) = require_initialized_sidecar(&repo) {
             return crate::hints::refuse(msg, crate::hints::INIT_REQUIRED);
         }
@@ -3208,7 +3224,7 @@ fn sandbox_pipeline(
     // gate, no in-repo layer at all — `--accept-repo-config` was
     // already refused before the pipeline.
     let repo_config_path = repoconfig::config_path(&repo.root);
-    let accepted_repo_config_hash = if once.is_some() {
+    let accepted_repo_config_hash = if once.is_some() || task_mode {
         None
     } else {
         match gate_repo_config(
@@ -3458,6 +3474,21 @@ fn sandbox_pipeline(
         }
         _ => None,
     };
+    let workspace = match task {
+        Some(request) => bwrap::Workspace::Task {
+            dir: std::path::Path::new(&request.dir),
+        },
+        None => match (&session, &once) {
+            (_, Some(temp)) => bwrap::Workspace::Once {
+                worktrees: &temp.worktrees,
+            },
+            (Some(s), _) => bwrap::Workspace::Clone {
+                clone: &s.clone,
+                worktrees: &s.worktrees,
+            },
+            (None, None) => bwrap::Workspace::Live,
+        },
+    };
     let agent = if task.is_some() || matches!(payload, bwrap::Payload::Shell) {
         let selected = match &flags.agent {
             Some(AgentSelection::Kind(kind)) => Some(kind.clone()),
@@ -3705,7 +3736,7 @@ fn sandbox_pipeline(
     // demand refuses once-runs with the same message (the temp
     // sidecar can never demand anything, only the user layer
     // reaches once-mode).
-    if merged.must_use_session && flags.session.is_none() {
+    if merged.must_use_session && flags.session.is_none() && !task_mode {
         eprintln!(
             "mysbx: this repository's configuration demands a session clone \
              (must-use-session = true, docs/design/config.md D35): a live run would \
@@ -4800,20 +4831,7 @@ fn sandbox_pipeline(
     .filter(|(exists, _)| *exists)
     .map(|(_, path)| trusted_policy(path))
     .collect();
-    // Build argv based on backend
-    // Also determine workspace for the report. Once-mode (cli.md D22)
-    // is a third shape beside live and clone: the repo bound rw like
-    // a live run, the TEMP ROOT's worktrees at the sibling path.
-    let workspace = match (&session, &once) {
-        (_, Some(temp)) => bwrap::Workspace::Once {
-            worktrees: &temp.worktrees,
-        },
-        (Some(s), _) => bwrap::Workspace::Clone {
-            clone: &s.clone,
-            worktrees: &s.worktrees,
-        },
-        (None, None) => bwrap::Workspace::Live,
-    };
+    // Build argv based on backend.
     // The report renders the common run parameters (shell, tool PATH,
     // pins) through the bwrap-shaped `Params` — every backend shares
     // those fields, so one struct serves both, and the backend-specific
@@ -6825,9 +6843,9 @@ fn sandbox_pipeline(
             EXIT_INFRASTRUCTURE
         }
         RunMode::Once | RunMode::Task(_) => {
-            // A task poller may reuse the checkout as soon as the terminal
-            // status appears. Keep worktree repair and removal inside the
-            // task lock, before publishing that status (task.md T6).
+            // Once-runs publish no status. A task poller may reuse the
+            // output directory as soon as terminal status appears; task
+            // cleanup stays inside the task lock before publication (T6).
             let teardown = || {
                 cleanup_per_run_state(
                     waypipe_child,
@@ -6844,7 +6862,16 @@ fn sandbox_pipeline(
                 );
                 warn_hygiene_appeared(&repo.root, &hygiene_absent, "this run");
                 if let Some(temp) = &once {
-                    *once_kept = once::teardown(temp, &repo);
+                    if task_mode {
+                        if let Err(e) = std::fs::remove_dir_all(&temp.root) {
+                            diagnostic!(
+                                "mysbx task: cannot remove the temporary root {}: {e}",
+                                temp.root.display()
+                            );
+                        }
+                    } else {
+                        *once_kept = once::teardown(temp, &repo);
+                    }
                 }
             };
             match task_run {

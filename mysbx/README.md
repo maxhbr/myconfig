@@ -75,11 +75,12 @@ stdout (`## mysbx-once: kept <path>`), so no working tree is lost.
 
 ### Run an agent in the background
 
-Run `mysbx-task` (or `mysbx task`) from a checkout. Use a disposable
-checkout if you do not want the agent to change your files. Like
-`mysbx-once`, the task keeps the checkout writable and uses temporary
-state. It reads the user configuration, including its mounts, but ignores
-both the sidecar and the in-repo configuration. Tasks use Bubblewrap only.
+Run `mysbx-task` (or `mysbx task`) from any directory. No repository is
+discovered or bound from the working directory. `--dir` is the only implicit
+writable workspace; use a disposable directory if you do not want the agent to
+change your files. Like `mysbx-once`, tasks use temporary state. Tasks read
+the user configuration, including its mounts, but ignore both the sidecar and
+the in-repo configuration. Tasks use Bubblewrap only.
 
 For example, give Pi read-only access to a directory of notes:
 
@@ -104,12 +105,12 @@ For a task another agent prepares or transfers to another host, use
 `mysbx-task --toml FILE` with no other arguments. The description is a flat
 TOML table with `dir`, `prompt` or `prompt-file`, and optional `agent`, `ro`,
 `timeout`, `wait`, `dry-run`, `verbose` and `backend = "bubblewrap"`. Paths
-are relative to FILE and must resolve inside its bundle; the checkout is
-still selected by the directory from which you run the command. Keep the
+are relative to FILE and must resolve inside its bundle. The working directory
+only locates FILE; it does not add a checkout or any other mount. Keep the
 output directory fresh and separate from inputs. Review the entire bundle
-before starting it: starting authorizes the declared mounts, existing user
-mounts and the writable checkout. The supervisor refuses to execute if the
-description changes during startup.
+before starting it: starting authorizes the declared mounts, existing writable
+user mounts and the explicit output directory. The supervisor refuses to
+execute if the description changes during startup.
 
 ```toml
 agent = "pi"

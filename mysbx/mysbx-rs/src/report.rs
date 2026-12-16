@@ -526,6 +526,10 @@ pub fn lines(r: &Report<'_>) -> Vec<String> {
     // by D4). The clone-creation state is the caller's business; the
     // report describes the run as it stands.
     match r.params.workspace {
+        Workspace::Task { dir } => p(format!(
+            "workspace:      task — explicit directory {} bound rw (no repository discovered)",
+            dir.display()
+        )),
         Workspace::Live => {
             p("workspace:      live — the repo itself, bound rw (the default)".to_string())
         }
@@ -560,6 +564,11 @@ pub fn lines(r: &Report<'_>) -> Vec<String> {
             }
     ));
     match r.params.workspace {
+        Workspace::Task { dir } => p(format!(
+            "  rw {} -> {}  [task directory]",
+            dir.display(),
+            dir.display()
+        )),
         Workspace::Live | Workspace::Once { .. } => p(format!(
             "  rw {} -> {}  [repo, implicit]",
             r.repo.root.display(),
@@ -574,6 +583,7 @@ pub fn lines(r: &Report<'_>) -> Vec<String> {
     match r.params.workspace {
         // A live run binds the host's sibling — created by this run when
         // it was an interactive one (config.md D13).
+        Workspace::Task { .. } => {}
         Workspace::Live => {
             if let Some(worktrees) = &r.repo.worktrees {
                 p(format!(
@@ -938,6 +948,11 @@ pub fn lines(r: &Report<'_>) -> Vec<String> {
                         ),
                         (_, Workspace::Once { .. }) => p(
                             "  worktrees:    the once-run's temp worktrees are bound at `<repo>__worktrees` — herdr's checkouts land there and vanish with the run (cli.md D22)"
+                                .to_string(),
+                        ),
+                        // Task uses a Command payload; this arm keeps the match total.
+                        (_, Workspace::Task { .. }) => p(
+                            "  worktrees:    task mode binds no repository worktrees (task.md T2)"
                                 .to_string(),
                         ),
                     }

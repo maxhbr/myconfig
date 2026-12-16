@@ -247,6 +247,13 @@ impl Request {
         if !dir.is_dir() {
             return Err("--dir must name a directory".into());
         }
+        let dir_text = dir.to_str().ok_or("--dir path must be UTF-8")?;
+        if let Some(protected) = crate::bwrap::check_dest(dir_text, false) {
+            return Err(format!(
+                "--dir {} is a protected sandbox path ({protected}); choose a directory outside it",
+                dir.display()
+            ));
+        }
         let mut message = String::from("Complete the following task autonomously. Use tools and iterate as needed until you are satisfied. Verify your work and write the result in the current working directory. Leave prompt.md, log.txt and status.json alone.\n");
         for input in &inputs {
             if Path::new(input).starts_with(dir) || dir.starts_with(input) {
@@ -259,9 +266,8 @@ impl Request {
         if message.len() >= 131072 {
             return Err("task message exceeds the Linux single-argument limit".into());
         }
-        let dir = dir.to_str().ok_or("--dir path must be UTF-8")?.to_owned();
+        let dir = dir_text.to_owned();
         flags.ro = inputs;
-        flags.rw.push(dir.clone());
         Ok(Self {
             dir,
             message,
