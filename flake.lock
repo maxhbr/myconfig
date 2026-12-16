@@ -48,11 +48,11 @@
         "nixpkgs": "nixpkgs"
       },
       "locked": {
-        "lastModified": 1797425888,
-        "narHash": "sha256-DEQC9+tOR/QrjyUmc22oTrodVcAGXTcvDwYjje8OIwY=",
+        "lastModified": 1797423697,
+        "narHash": "sha256-Suwq0OW7E3b07Se4rSJ8kjLM8CPrBKM2SmY6b6BD86s=",
         "owner": "agent-of-empires",
         "repo": "agent-of-empires",
-        "rev": "f9d410095e730438575c57f85d881cfb1e678de7",
+        "rev": "bc09b584bca6b3878e4a37934917eb377e149300",
         "type": "github"
       },
       "original": {
@@ -404,11 +404,11 @@
     },
     "master": {
       "locked": {
-        "lastModified": 1797427430,
-        "narHash": "sha256-izfyXQWY098laP/higdQZNKVGd458AVrQwO9kWTDdc8=",
+        "lastModified": 1797423543,
+        "narHash": "sha256-Fv7NO1BAkjwYxTIFil2rlL85iNiABqR15VFJ6PAso+s=",
         "owner": "nixos",
         "repo": "nixpkgs",
-        "rev": "0108ebe820dd3b5f2a019533c02d58a1e187b821",
+        "rev": "7fd7a0cce80298cc4499caa744093f94ccd30bee",
         "type": "github"
       },
       "original": {
@@ -647,22 +647,6 @@
         "type": "github"
       }
     },
-    "nixpkgs-sbomnix": {
-      "locked": {
-        "lastModified": 1792094642,
-        "narHash": "sha256-zp8ToDMnqZcu4o4IH9pdwXFXGp7yLm/M0dEnNWnyd7I=",
-        "owner": "nixos",
-        "repo": "nixpkgs",
-        "rev": "fe13242281a67641c0102cdb1087f0ebe586c7df",
-        "type": "github"
-      },
-      "original": {
-        "owner": "nixos",
-        "repo": "nixpkgs",
-        "rev": "fe13242281a67641c0102cdb1087f0ebe586c7df",
-        "type": "github"
-      }
-    },
     "nixpkgs-wayland": {
       "inputs": {
         "flake-compat": "flake-compat_3",
@@ -791,11 +775,11 @@
         ]
       },
       "locked": {
-        "lastModified": 1797425643,
-        "narHash": "sha256-hE4jL+26fj9gW7Vlz+RUxea85JecCJnz5k9mJKHS1Fc=",
+        "lastModified": 1797424565,
+        "narHash": "sha256-bi6qU4JZhvmRYr3KLdmAIXFA8MOGJKf3MJkE2/G0MuY=",
         "owner": "nix-community",
         "repo": "NUR",
-        "rev": "82b31c6000dbe81036c0458423fde1f05144dca0",
+        "rev": "1eab716cec655b9ba6914c338b66813fb30936f7",
         "type": "github"
       },
       "original": {
@@ -931,7 +915,6 @@
         "nixos-unstable": "nixos-unstable",
         "nixos-unstable-small": "nixos-unstable-small",
         "nixpkgs": "nixpkgs_6",
-        "nixpkgs-sbomnix": "nixpkgs-sbomnix",
         "nixpkgs-wayland": "nixpkgs-wayland",
         "nur": "nur",
         "pr531581": "pr531581",
