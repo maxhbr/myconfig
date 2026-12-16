@@ -180,6 +180,26 @@ impl fmt::Display for Error {
 
 impl std::error::Error for Error {}
 
+/// Resolve an explicit task workspace without discovering a repository.
+/// The task's `--dir` is the only workspace; cwd, `.git` markers and
+/// sibling worktrees are deliberately ignored.
+pub fn for_task(dir: &Path, sidecar: PathBuf) -> Result<Repo, Error> {
+    let root = std::fs::canonicalize(dir)
+        .map_err(|e| Error::Io(format!("cannot canonicalize {}: {e}", dir.display())))?;
+    let home = std::env::var_os("HOME").ok_or_else(|| {
+        Error::Io("$HOME is not set; refusing to run without the home guard".into())
+    })?;
+    guarded(
+        Repo {
+            root,
+            sidecar,
+            git_dirs: Vec::new(),
+            worktrees: None,
+        },
+        Some(home.as_ref()),
+    )
+}
+
 /// Resolve the repository for the real current working directory and the
 /// real `$HOME`.
 pub fn resolve_cwd() -> Result<Repo, Error> {

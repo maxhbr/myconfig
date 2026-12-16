@@ -77,6 +77,13 @@ pub enum Workspace<'a> {
         /// host's `<repo>__worktrees` path.
         worktrees: &'a Path,
     },
+    /// Task mode (task.md T2): only the explicit task directory is a
+    /// workspace. No repository is discovered from cwd and no repo
+    /// worktrees are bound.
+    Task {
+        /// The explicit task working/output directory.
+        dir: &'a Path,
+    },
 }
 
 /// What runs inside the sandbox. Either the interactive shell or a command
@@ -928,6 +935,10 @@ pub(crate) fn build_argv(
     // the teardown's data-loss guard looks.
     let (workspace_src, workspace_dest, implicit_rw_sources): (String, String, Vec<PathBuf>) =
         match params.workspace {
+            Workspace::Task { .. } => {
+                bind(&mut argv, false, &root, None);
+                (root.clone(), root.clone(), vec![normalize(&root)])
+            }
             Workspace::Live => {
                 bind(&mut argv, false, &root, None);
                 for git_dir in &repo.git_dirs {
@@ -1062,7 +1073,7 @@ pub(crate) fn build_argv(
     // a protected base path — checked once here so the guards
     // below see argv the builder stands behind.
     let bound_git_dirs: &[PathBuf] = match params.workspace {
-        Workspace::Clone { .. } => &[],
+        Workspace::Clone { .. } | Workspace::Task { .. } => &[],
         _ => &repo.git_dirs,
     };
     let grant_binds = workspace_grant_layout(cfg, &workspace_dest, &workspace_src, bound_git_dirs)?;
@@ -1318,13 +1329,14 @@ pub(crate) fn build_argv(
     // cover it. An ONCE run is the live set with the temp-root
     // worktrees at the sibling dest: same guard path, same rule.
     let clone_worktrees_dest: Option<PathBuf> = match params.workspace {
-        Workspace::Live => None,
+        Workspace::Task { .. } | Workspace::Live => None,
         Workspace::Once { worktrees } | Workspace::Clone { worktrees, .. } => {
             Some(Session::worktrees_dest(repo).unwrap_or_else(|| worktrees.to_path_buf()))
         }
     };
     let (implicit_git_dirs, implicit_worktrees): (&[PathBuf], Option<&Path>) =
         match params.workspace {
+            Workspace::Task { .. } => (&[], None),
             Workspace::Live => (&repo.git_dirs, repo.worktrees.as_deref()),
             Workspace::Once { .. } => (&repo.git_dirs, clone_worktrees_dest.as_deref()),
             Workspace::Clone { .. } => (&[], clone_worktrees_dest.as_deref()),

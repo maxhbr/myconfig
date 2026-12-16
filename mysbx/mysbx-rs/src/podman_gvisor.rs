@@ -862,6 +862,11 @@ pub fn podman_run_argv(
     // 5. workspace bind
     let (workspace_src, workspace_dest, implicit_rw_sources): (String, String, Vec<PathBuf>) =
         match params.workspace {
+            // Bubblewrap-only task uses a temporary directory and no repo.
+            Workspace::Task { .. } => {
+                bind_mount(&mut argv, &root, &root, true);
+                (root.clone(), root.clone(), vec![normalize(&root)])
+            }
             Workspace::Live => {
                 // Live mode: repo itself, rw, at its real host path
                 bind_mount(&mut argv, &root, &root, true);
@@ -982,7 +987,7 @@ pub fn podman_run_argv(
     // backend's own idiom. A linked worktree's `.git/<rest>` entries
     // map onto the git dirs bound above (`bound_git_dirs`).
     let bound_git_dirs: &[PathBuf] = match params.workspace {
-        Workspace::Clone { .. } => &[],
+        Workspace::Clone { .. } | Workspace::Task { .. } => &[],
         _ => &repo.git_dirs,
     };
     for entry in
@@ -1141,13 +1146,14 @@ pub fn podman_run_argv(
     // below see that path in both modes. An once run is the live set
     // with the temp-root worktrees at the sibling dest (cli.md D22).
     let clone_worktrees_dest: Option<PathBuf> = match params.workspace {
-        Workspace::Live => None,
+        Workspace::Live | Workspace::Task { .. } => None,
         Workspace::Once { worktrees } | Workspace::Clone { worktrees, .. } => {
             Some(Session::worktrees_dest(repo).unwrap_or_else(|| worktrees.to_path_buf()))
         }
     };
     let (implicit_git_dirs, implicit_worktrees): (&[PathBuf], Option<&Path>) =
         match params.workspace {
+            Workspace::Task { .. } => (&[], None),
             Workspace::Live => (&repo.git_dirs, repo.worktrees.as_deref()),
             Workspace::Once { .. } => (&repo.git_dirs, clone_worktrees_dest.as_deref()),
             Workspace::Clone { .. } => (&[], clone_worktrees_dest.as_deref()),

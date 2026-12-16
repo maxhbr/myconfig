@@ -147,89 +147,84 @@ fn task_runs_the_literal_agent_message_in_the_workdir() {
 }
 
 #[test]
-fn task_stays_running_and_locked_through_worktree_teardown() {
-    check_task_teardown("task-teardown", "TERM", 0, "completed");
-}
-
-#[test]
-fn interrupt_during_teardown_preserves_task_failure() {
-    check_task_teardown("task-teardown-int", "INT", 1, "failed");
-}
-
-fn check_task_teardown(name: &str, signal: &str, exit: i32, state: &str) {
-    // Signal and poll from the dirty-worktree probe so neither operation
-    // can race the start or end of teardown.
-    let (inv, dir) = fixture_task(
-        name,
-        &format!(
-            r#"for wt in ../mysbx-once/*/worktrees; do echo 'gitdir: unused' > "$wt/.git"; done
-        exit {exit}"#
-        ),
-    );
+fn task_cli_works_without_a_repository_and_does_not_bind_cwd() {
+    let (inv, dir) = fixture_task("task-no-repo", "exit 0");
     let base = inv.cwd.parent().unwrap();
-    doctor_stub(
-        base,
-        "git",
-        r#"case "$*" in
-            *"status --porcelain"*)
-                kill -"$TEST_SIGNAL" "-$PPID" || exit 1
-                "$TEST_MYSBX" task status "$HOME/work here" > "$HOME/observed";;
-            *) exit 1;;
-        esac"#,
+    let elsewhere = base.join("elsewhere");
+    fs::create_dir(&elsewhere).unwrap();
+    let input = base.join("inputs");
+    let mut dry = spawn_with_args(
+        &inv,
+        &[
+            "task",
+            "--wait",
+            "--dry-run",
+            "--prompt",
+            "test",
+            "--dir",
+            dir.to_str().unwrap(),
+            "--ro",
+            input.to_str().unwrap(),
+        ],
     );
-    use std::os::unix::process::CommandExt;
-    let mut cmd = task_cmd(&inv, &["--wait", "--prompt", "test"]);
-    // Target only the supervisor's group, as a terminal interrupt would.
-    cmd.process_group(0)
-        .env("XDG_RUNTIME_DIR", base)
-        .env("PATH", base)
-        .env("TEST_SIGNAL", signal)
-        .env("TEST_MYSBX", env!("CARGO_BIN_EXE_mysbx"));
-    let (code, _, err) = run_command(cmd);
-    assert_eq!(code, exit, "{err}");
-    assert_eq!(
-        fs::read_to_string(inv.home.join("observed")).unwrap(),
-        "running\n"
+    dry.current_dir(&elsewhere)
+        .env("MYSBX_BWRAP", base.join("bwrap"))
+        .env("MYSBX_AGENT_NAMES", "pi other")
+        .env("MYSBX_AGENTS_FILE", base.join("agents.toml"))
+        .env("MYSBX_SSH_KEYGEN", fake_ssh_keygen(base));
+    let (code, out, err) = run_command(dry);
+    assert_eq!(code, 0, "{err}");
+    assert!(
+        out.contains(&format!("--bind\n{0}\n{0}\n", dir.display())),
+        "{out}"
     );
-    assert_eq!(mysbx::task::status(&dir).unwrap(), state);
-    assert_eq!(fs::read_dir(base.join("mysbx-once")).unwrap().count(), 0);
-}
-
-#[test]
-fn terminal_interrupt_and_backend_timeout_do_not_stop_worktree_repair() {
-    use std::os::unix::process::CommandExt;
-    let Some(sleep) = sandbox_sleep() else { return };
-    let (inv, dir) = fixture_task(
-        "task-repair-int",
-        r#"for wt in ../mysbx-once/*/worktrees; do echo "gitdir: $PWD/.git/worktrees/test" > "$wt/.git"; done"#,
+    assert!(!out.contains(&format!("--bind\n{0}\n{0}\n", elsewhere.display())));
+    assert!(!out.contains(&format!("--bind\n{0}\n{0}\n", inv.cwd.display())));
+    assert!(!out.contains("__worktrees"));
+    let mut inside = spawn_with_args(
+        &inv,
+        &[
+            "task",
+            "--wait",
+            "--dry-run",
+            "--prompt",
+            "test",
+            "--dir",
+            dir.to_str().unwrap(),
+            "--ro",
+            input.to_str().unwrap(),
+        ],
     );
-    let base = inv.cwd.parent().unwrap();
-    let admin = inv.cwd.join(".git/worktrees/test");
-    fs::create_dir_all(&admin).unwrap();
-    doctor_stub(
-        base,
-        "git",
-        r#"case "$*" in
-            *"status --porcelain"*) echo '?? dirty';;
-            *"worktree repair"*)
-                kill -INT "-$PPID" || exit 1
-                "$TEST_SLEEP" 1 || exit 1
-                for wt do :; done
-                echo "$wt/.git" > "$2/.git/worktrees/test/gitdir";;
-            *) exit 1;;
-        esac"#,
+    inside
+        .env("MYSBX_BWRAP", base.join("bwrap"))
+        .env("MYSBX_AGENT_NAMES", "pi other")
+        .env("MYSBX_AGENTS_FILE", base.join("agents.toml"))
+        .env("MYSBX_SSH_KEYGEN", fake_ssh_keygen(base));
+    let (code, inside_out, err) = run_command(inside);
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(inside_out, out);
+    assert!(!inside_out.contains(&format!("--bind\n{0}\n{0}\n", inv.cwd.display())));
+    let mut run = spawn_with_args(
+        &inv,
+        &[
+            "task",
+            "--wait",
+            "--prompt",
+            "test",
+            "--dir",
+            dir.to_str().unwrap(),
+            "--ro",
+            input.to_str().unwrap(),
+        ],
     );
-    // The probe and repair together outlast the backend's one-second budget.
-    let mut cmd = task_cmd(&inv, &["--wait", "--prompt", "test", "--timeout", "1"]);
-    cmd.process_group(0)
-        .env("XDG_RUNTIME_DIR", base)
-        .env("TEST_SLEEP", sleep)
-        .env("PATH", base);
-    let (code, _, err) = run_command(cmd);
+    run.current_dir(&elsewhere)
+        .env("MYSBX_BWRAP", base.join("bwrap"))
+        .env("MYSBX_AGENT_NAMES", "pi other")
+        .env("MYSBX_AGENTS_FILE", base.join("agents.toml"))
+        .env("MYSBX_SSH_KEYGEN", fake_ssh_keygen(base));
+    let (code, _, err) = run_command(run);
     assert_eq!(code, 0, "{err}");
     assert_eq!(mysbx::task::status(&dir).unwrap(), "completed");
-    let backlink = fs::read_to_string(admin.join("gitdir")).unwrap();
-    assert!(Path::new(backlink.trim()).is_file());
 }
 
 #[test]
@@ -319,7 +314,7 @@ fn waited_task_survives_a_closed_diagnostic_pipe() {
 }
 
 #[test]
-fn closing_the_terminal_keeps_dirty_work_and_records_cancellation() {
+fn closing_the_terminal_records_cancellation_and_removes_task_state() {
     let Some(sleep) = sandbox_sleep() else { return };
     let Some((master, _slave)) = open_test_pty() else {
         return;
@@ -333,17 +328,12 @@ fn closing_the_terminal_keeps_dirty_work_and_records_cancellation() {
     unsafe { set_session_with_pty(&mut cmd, tty.as_raw_fd()) };
     let mut child = cmd.spawn().unwrap();
     wait_until_running(&dir);
-    let wt = inv
-        .home
-        .join("mysbx-once")
-        .join(child.id().to_string())
-        .join("worktrees");
-    // An unreadable registration forces the dirty-worktree guard to keep it.
-    fs::write(wt.join(".git"), "gitdir: missing\n").unwrap();
+    let root = inv.home.join("mysbx-once").join(child.id().to_string());
+    assert!(root.is_dir());
     drop(tty);
     assert_eq!(child.wait().unwrap().code(), Some(129));
     assert_eq!(mysbx::task::status(&dir).unwrap(), "cancelled");
-    assert!(wt.join(".git").exists());
+    assert!(!root.exists());
 }
 
 fn wait_until_running(dir: &Path) {
@@ -412,6 +402,25 @@ fn task_refusals_leave_no_files() {
         assert_eq!(code, expected, "{flag}: {err}");
     }
     assert_eq!(fs::read_dir(dir).unwrap().count(), 0);
+    let tmp = "/tmp/mysbx-task-protected-test";
+    let _ = fs::create_dir_all(tmp);
+    let mut protected = spawn_with_args(
+        &inv,
+        &[
+            "task",
+            "--wait",
+            "--dry-run",
+            "--prompt",
+            "test",
+            "--dir",
+            tmp,
+        ],
+    );
+    protected.env("MYSBX_BWRAP", inv.cwd.parent().unwrap().join("bwrap"));
+    let (code, _, err) = run_command(protected);
+    assert_eq!(code, 70, "{err}");
+    assert!(err.contains("protected sandbox path"), "{err}");
+    let _ = fs::remove_dir(tmp);
 }
 
 #[test]
@@ -435,4 +444,167 @@ fn waited_task_records_failure_and_logs_both_streams() {
         .unwrap()
         .join("repo.mysbx")
         .exists());
+}
+
+fn fixture_toml(name: &str, script: &str) -> (Invocation, PathBuf, PathBuf) {
+    let (inv, dir) = fixture_task(name, script);
+    let base = inv.cwd.parent().unwrap().to_path_buf();
+    let bundle = base.join("bundle");
+    fs::create_dir_all(bundle.join("inputs")).unwrap();
+    fs::create_dir(&bundle.join("output")).unwrap();
+    fs::write(bundle.join("instructions.md"), "Complete the task.").unwrap();
+    let toml = bundle.join("task.toml");
+    fs::write(
+        &toml,
+        r#"agent = "pi"
+dir = "output"
+ro = ["inputs"]
+prompt-file = "instructions.md"
+"#,
+    )
+    .unwrap();
+    (inv, dir, toml)
+}
+
+fn toml_cmd(inv: &Invocation, toml: &Path) -> Command {
+    let base = inv.cwd.parent().unwrap();
+    let mut cmd = spawn_with_args(inv, &["task", "--toml", toml.to_str().unwrap()]);
+    cmd.env("MYSBX_BWRAP", base.join("bwrap"))
+        .env("MYSBX_AGENT_NAMES", "pi other")
+        .env("MYSBX_AGENTS_FILE", base.join("agents.toml"))
+        .env("MYSBX_SSH_KEYGEN", fake_ssh_keygen(base));
+    cmd
+}
+
+#[test]
+fn toml_task_runs_from_a_relocated_bundle_without_a_repository() {
+    let (inv, _dir, toml) = fixture_toml("toml-relocate", "exit 0");
+    let base = inv.cwd.parent().unwrap();
+    let moved = base.join("moved-bundle");
+    let elsewhere = base.join("toml-elsewhere");
+    fs::create_dir(&elsewhere).unwrap();
+    fs::rename(base.join("bundle"), &moved).unwrap();
+    let mut cmd = toml_cmd(&inv, &moved.join("task.toml"));
+    cmd.current_dir(&elsewhere);
+    let (code, out, err) = run_command(cmd);
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(
+        out.trim(),
+        moved.join("output/status.json").to_str().unwrap()
+    );
+    for _ in 0..100 {
+        if mysbx::task::status(&moved.join("output")).unwrap() != "running" {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    assert_eq!(
+        mysbx::task::status(&moved.join("output")).unwrap(),
+        "completed"
+    );
+    assert!(!base.join("bundle").exists());
+}
+
+#[test]
+fn toml_task_rejects_any_cli_parameters() {
+    let (inv, _dir, toml) = fixture_toml("toml-exclusive", "exit 0");
+    let path = toml.to_str().unwrap();
+    for args in [
+        vec!["task", "--toml", path, "--wait"],
+        vec!["task", "--wait", "--toml", path],
+        vec!["task", "--toml", path, "--agent", "other"],
+        vec!["--verbose", "task", "--toml", path],
+        vec!["task", "--toml", path, "--dry-run"],
+    ] {
+        let mut cmd = spawn_with_args(&inv, &args);
+        let base = inv.cwd.parent().unwrap();
+        cmd.env("MYSBX_BWRAP", base.join("bwrap"));
+        let (code, _, _) = run_command(cmd);
+        assert_eq!(code, 2, "{args:?}");
+    }
+}
+
+#[test]
+fn toml_dry_run_prints_resolved_argv_without_creating_files() {
+    let (inv, _dir, toml) = fixture_toml("toml-dry", "exit 0");
+    let out = fs::read_to_string(&toml)
+        .unwrap()
+        .replace("dir = \"output\"", "dir = \"output\"\ndry-run = true");
+    fs::write(&toml, out).unwrap();
+    let (code, out, err) = run_command(toml_cmd(&inv, &toml));
+    assert_eq!(code, 0, "{err}");
+    let bundle = toml.parent().unwrap();
+    assert!(out.contains(&format!(
+        "--ro-bind\n{0}\n{0}\n",
+        bundle.join("inputs").display()
+    )));
+    assert!(out.contains(&format!(
+        "--bind\n{0}\n{0}\n",
+        bundle.join("output").display()
+    )));
+    assert!(out.contains("Complete the task."));
+    assert!(!out.contains(&format!("--bind\n{0}\n{0}\n", inv.cwd.display())));
+    assert!(!out.contains("__worktrees"));
+    assert_eq!(fs::read_dir(bundle.join("output")).unwrap().count(), 0);
+}
+
+#[test]
+fn toml_dry_run_does_not_depend_on_the_invocation_directory() {
+    let (inv, _dir, toml) = fixture_toml("toml-cwd", "exit 0");
+    let content = fs::read_to_string(&toml)
+        .unwrap()
+        .replace("dir = \"output\"", "dir = \"output\"\ndry-run = true");
+    fs::write(&toml, content).unwrap();
+    let base = inv.cwd.parent().unwrap();
+    let one = base.join("cwd-one");
+    let two = base.join("cwd-two");
+    fs::create_dir(&one).unwrap();
+    fs::create_dir(&two).unwrap();
+    let mut cmd_one = toml_cmd(&inv, &toml);
+    cmd_one.current_dir(&one);
+    let mut cmd_two = toml_cmd(&inv, &toml);
+    cmd_two.current_dir(&two);
+    let (code_one, out_one, err_one) = run_command(cmd_one);
+    let (code_two, out_two, err_two) = run_command(cmd_two);
+    assert_eq!(code_one, 0, "{err_one}");
+    assert_eq!(code_two, 0, "{err_two}");
+    assert_eq!(out_one, out_two);
+    assert!(!out_one.contains(one.to_str().unwrap()));
+    assert!(!out_one.contains(two.to_str().unwrap()));
+}
+
+#[test]
+fn toml_supervisor_refuses_a_digest_mismatch() {
+    let (inv, _dir, toml) = fixture_toml("toml-digest", "exit 0");
+    let output = toml.parent().unwrap().join("output");
+    let (caller, supervisor) = std::os::unix::net::UnixStream::pair().unwrap();
+    let mut cmd = toml_cmd(&inv, &toml);
+    cmd.env("MYSBX_TASK_DIR", output.to_str().unwrap())
+        .env("MYSBX_TASK_DIGEST", "stale")
+        .stdin(std::os::fd::OwnedFd::from(supervisor))
+        .stderr(std::process::Stdio::piped());
+    let out = cmd.output().unwrap();
+    drop(caller);
+    assert_eq!(out.status.code(), Some(70));
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        err.contains("task description changed during startup"),
+        "{err}"
+    );
+}
+
+#[test]
+fn toml_rejects_invalid_schema_with_usage_exit() {
+    let (inv, _dir, toml) = fixture_toml("toml-schema", "exit 0");
+    let output = toml.parent().unwrap().join("output");
+    for content in [
+        "dir = \"output\"\nprompt = \"x\"\nwrong = 1\n",
+        "dir = \"../escape\"\nprompt = \"x\"\n",
+        "dir = \"\"\nprompt = \"x\"\n",
+    ] {
+        fs::write(&toml, content).unwrap();
+        let (code, _, err) = run_command(toml_cmd(&inv, &toml));
+        assert_eq!(code, 2, "{content}: {err}");
+        assert_eq!(fs::read_dir(&output).unwrap().count(), 0);
+    }
 }

@@ -170,7 +170,9 @@ pub fn git_dir_tag(path: &str) -> String {
 /// not a mount specification on this backend either — and the
 /// survivors are the share list's implicit rw entries. A CLONE run
 /// shares NONE: the clone carries its own `.git` DIRECTORY, so
-/// there is nothing external to approve (workspace.md D3).
+/// there is nothing external to approve (workspace.md D3). Task mode
+/// likewise shares none; it is bubblewrap-only and this arm is for
+/// exhaustiveness.
 fn checked_git_dirs(
     repo: &Repo,
     cfg: &Merged,
@@ -773,7 +775,7 @@ pub fn stage_binds(
         binds.push(("/nix/store".to_owned(), true, "store".to_owned()));
     }
     let workspace_dir = match &params.workspace {
-        Workspace::Live | Workspace::Once { .. } => repo.root.clone(),
+        Workspace::Live | Workspace::Once { .. } | Workspace::Task { .. } => repo.root.clone(),
         Workspace::Clone { clone, .. } => clone.to_path_buf(),
     };
     binds.push((
@@ -802,6 +804,7 @@ pub fn stage_binds(
     let worktrees_source: Option<&Path> = match &params.workspace {
         Workspace::Live => repo.worktrees.as_deref(),
         Workspace::Once { worktrees } | Workspace::Clone { worktrees, .. } => Some(worktrees),
+        Workspace::Task { .. } => None,
     };
     if let Some(worktrees) = worktrees_source {
         binds.push((
@@ -925,6 +928,7 @@ fn krun_shares(cfg: &Merged, repo: &Repo, params: &Params<'_>) -> Result<Vec<Sha
     let worktrees_source: Option<&Path> = match &params.workspace {
         Workspace::Live => repo.worktrees.as_deref(),
         Workspace::Once { worktrees } | Workspace::Clone { worktrees, .. } => Some(worktrees),
+        Workspace::Task { .. } => None,
     };
     if let Some(worktrees) = worktrees_source {
         let sandbox_path = match &params.workspace {
@@ -933,6 +937,7 @@ fn krun_shares(cfg: &Merged, repo: &Repo, params: &Params<'_>) -> Result<Vec<Sha
                 .unwrap_or_else(|| repo.root.clone())
                 .to_string_lossy()
                 .into_owned(),
+            Workspace::Task { .. } => unreachable!("task is bubblewrap-only"),
         };
         check_share_root(&sandbox_path)?;
         shares.push(Share {

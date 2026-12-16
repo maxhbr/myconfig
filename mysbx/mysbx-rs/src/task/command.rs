@@ -1,7 +1,7 @@
 // Copyright 2026 Maximilian Huber <oss@maximilian-huber.de>
 // SPDX-License-Identifier: MIT
 
-use super::{background, status, Run};
+use super::{background, description, status, Run};
 use crate::{bwrap::Payload, hints, merge, result::State, AgentSelection, Flags, RunMode};
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -14,7 +14,7 @@ pub(crate) struct Options {
     wait: bool,
 }
 
-const USAGE: &str = "usage: mysbx task [--wait] --dir DIR (--prompt TEXT | --prompt-file FILE) [--agent KIND] [--ro PATH]... [--timeout SECONDS] [--dry-run] [--verbose]\n       mysbx task status DIR";
+const USAGE: &str = "usage: mysbx task [--wait] --dir DIR (--prompt TEXT | --prompt-file FILE) [--agent KIND] [--ro PATH]... [--timeout SECONDS] [--dry-run] [--verbose]\n       mysbx task --toml FILE\n       mysbx task status DIR";
 
 fn usage() -> i32 {
     eprintln!("{USAGE}");
@@ -46,6 +46,9 @@ impl Options {
         Ok(Some(rest))
     }
 }
+
+pub(super) const ONLY_BACKEND: &str = "bubblewrap";
+pub(super) const MAX_TIMEOUT: u64 = u32::MAX as u64;
 
 fn infrastructure(error: impl std::fmt::Display) -> i32 {
     hints::refuse(format_args!("task: {error}"), hints::INFRASTRUCTURE)
@@ -83,14 +86,14 @@ pub(crate) fn command(flags: Flags, args: &[String]) -> i32 {
         || flags.accept_repo_config
         || flags.detach
         || flags.detachable
-        || flags.timeout.is_some_and(|t| t > u32::MAX as u64)
+        || flags.timeout.is_some_and(|t| t > MAX_TIMEOUT)
     {
         return usage();
     }
-    if flags.backend.as_deref().is_some_and(|b| b != "bubblewrap") {
+    if flags.backend.as_deref().is_some_and(|b| b != ONLY_BACKEND) {
         return hints::refuse("task supports only bubblewrap", hints::BACKEND_UNKNOWN);
     }
-    flags.backend = Some("bubblewrap".into());
+    flags.backend = Some(ONLY_BACKEND.into());
     let Some(dir) = options.dir else {
         return usage();
     };
@@ -102,20 +105,6 @@ pub(crate) fn command(flags: Flags, args: &[String]) -> i32 {
         Err(e) => return hints::refuse(e, hints::MOUNT_INVALID),
     };
     let detached = !options.wait && !flags.dry_run;
-    if detached {
-        let Some(path) = output.to_str() else {
-            return infrastructure("--dir path must be UTF-8");
-        };
-        match std::env::var_os(background::MARKER) {
-            None => return background::launch(path).unwrap_or_else(infrastructure),
-            Some(marker) if marker == output => {
-                if let Err(e) = background::channel() {
-                    return infrastructure(format_args!("invalid supervisor socket: {e}"));
-                }
-            }
-            Some(_) => return infrastructure("task directory changed at startup"),
-        }
-    }
     let prompt = match (options.prompt, options.prompt_file) {
         (Some(text), None) => text,
         (None, Some(path)) => match std::fs::read_to_string(&path) {
@@ -131,7 +120,90 @@ pub(crate) fn command(flags: Flags, args: &[String]) -> i32 {
         Ok(request) => request,
         Err(e) => return hints::refuse(e, hints::MOUNT_INVALID),
     };
+    match handshake(&output, detached, None) {
+        Ok(Some(code)) => return code,
+        Ok(None) => {}
+        Err(code) => return code,
+    }
     crate::sandbox(flags, Payload::Command(Vec::new()), RunMode::Task(&request))
+}
+
+pub(crate) fn toml_command(flags: Flags, args: &[String]) -> i32 {
+    let [file] = args else { return usage() };
+    if flags != Flags::default() || file.is_empty() || file.starts_with('-') {
+        return usage();
+    }
+    let home = match std::env::var_os("HOME") {
+        Some(home) => home,
+        None => return infrastructure("HOME is unset"),
+    };
+    let loaded = match description::Description::load(Path::new(file), Path::new(&home)) {
+        Ok(loaded) => loaded,
+        Err(description::LoadError::Schema(error)) => {
+            diagnostic!("mysbx: {error}");
+            return 2;
+        }
+        Err(description::LoadError::Runtime(error)) => return infrastructure(error),
+    };
+    let digest = loaded.digest();
+    let description = loaded.description;
+    let mut flags = Flags::default();
+    flags.dry_run = description.dry_run;
+    flags.verbose = description.verbose;
+    flags.timeout = description.timeout;
+    flags.backend = Some(ONLY_BACKEND.into());
+    flags.agent = description.agent.map(AgentSelection::Kind);
+    let output = Path::new(&description.dir);
+    let detached = !description.wait && !description.dry_run;
+    let request = match Request::from_resolved(
+        &mut flags,
+        output,
+        description.ro,
+        &loaded.prompt,
+        detached,
+    ) {
+        Ok(request) => request,
+        Err(e) => return hints::refuse(e, hints::MOUNT_INVALID),
+    };
+    match handshake(output, detached, Some(&digest)) {
+        Ok(Some(code)) => return code,
+        Ok(None) => {}
+        Err(code) => return code,
+    }
+    crate::sandbox(flags, Payload::Command(Vec::new()), RunMode::Task(&request))
+}
+
+fn handshake(output: &Path, detached: bool, digest: Option<&str>) -> Result<Option<i32>, i32> {
+    let marker = std::env::var_os(background::MARKER);
+    if !detached {
+        if digest.is_some() && marker.is_some() {
+            return Err(infrastructure("task execution mode changed at startup"));
+        }
+        return Ok(None);
+    }
+    let Some(path) = output.to_str() else {
+        return Err(infrastructure("--dir path must be UTF-8"));
+    };
+    match marker {
+        Some(marker) if marker == path => {
+            background::channel()
+                .map_err(|e| infrastructure(format_args!("invalid supervisor socket: {e}")))?;
+            if digest.is_some_and(|expected| {
+                std::env::var(background::DIGEST).ok().as_deref() != Some(expected)
+            }) {
+                return Err(infrastructure(
+                    "task description changed during startup; refusing to execute",
+                ));
+            }
+        }
+        Some(_) => return Err(infrastructure("task directory changed at startup")),
+        None => {
+            return background::launch(path, digest)
+                .map(Some)
+                .map_err(infrastructure);
+        }
+    }
+    Ok(None)
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -154,16 +226,39 @@ impl Request {
         prompt: &str,
         detached: bool,
     ) -> Result<Self, String> {
-        if !dir.is_dir() {
-            return Err("--dir must name a directory".into());
-        }
-        let mut message = String::from("Complete the following task autonomously. Use tools and iterate as needed until you are satisfied. Verify your work and write the result in the current working directory. Leave prompt.md, log.txt and status.json alone.\n");
-        for input in &mut flags.ro {
+        let mut inputs = Vec::with_capacity(flags.ro.len());
+        for input in &flags.ro {
             let path = resolve(input, "--ro")?;
             if path.starts_with(dir) || dir.starts_with(&path) {
                 return Err("--ro and --dir must not overlap".into());
             }
-            *input = path.to_str().ok_or("--ro path must be UTF-8")?.to_owned();
+            inputs.push(path.to_str().ok_or("--ro path must be UTF-8")?.to_owned());
+        }
+        Self::from_resolved(flags, dir, inputs, prompt, detached)
+    }
+
+    pub(super) fn from_resolved(
+        flags: &mut Flags,
+        dir: &Path,
+        inputs: Vec<String>,
+        prompt: &str,
+        detached: bool,
+    ) -> Result<Self, String> {
+        if !dir.is_dir() {
+            return Err("--dir must name a directory".into());
+        }
+        let dir_text = dir.to_str().ok_or("--dir path must be UTF-8")?;
+        if let Some(protected) = crate::bwrap::check_dest(dir_text, false) {
+            return Err(format!(
+                "--dir {} is a protected sandbox path ({protected}); choose a directory outside it",
+                dir.display()
+            ));
+        }
+        let mut message = String::from("Complete the following task autonomously. Use tools and iterate as needed until you are satisfied. Verify your work and write the result in the current working directory. Leave prompt.md, log.txt and status.json alone.\n");
+        for input in &inputs {
+            if Path::new(input).starts_with(dir) || dir.starts_with(input) {
+                return Err("--ro and --dir must not overlap".into());
+            }
             message.push_str(&format!("Read-only input: {input:?}\n"));
         }
         message.push('\n');
@@ -171,8 +266,8 @@ impl Request {
         if message.len() >= 131072 {
             return Err("task message exceeds the Linux single-argument limit".into());
         }
-        let dir = dir.to_str().ok_or("--dir path must be UTF-8")?.to_owned();
-        flags.rw.push(dir.clone());
+        let dir = dir_text.to_owned();
+        flags.ro = inputs;
         Ok(Self {
             dir,
             message,

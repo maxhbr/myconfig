@@ -58,6 +58,10 @@
 
       packages = eachSystem (pkgs: rec {
         mysbx = pkgs.callPackage ./nix/mysbx.nix { };
+        mysbx-task-skill = pkgs.runCommand "mysbx-task-skill" { } ''
+          mkdir -p $out/share/skills/mysbx-task
+          install -Dm 0644 ${./skills/mysbx-task/SKILL.md} $out/share/skills/mysbx-task/SKILL.md
+        '';
         default = mysbx;
       });
 

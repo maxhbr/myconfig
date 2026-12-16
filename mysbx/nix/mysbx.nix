@@ -1264,6 +1264,8 @@ symlinkJoin {
       if checkedBinName == "mysbx" then
         ''
           makeBinaryWrapper "$out/bin/mysbx" "$out/bin/mysbx-task" --add-flags task
+          install -Dm 0644 ${./../skills/mysbx-task/SKILL.md} \
+            $out/share/skills/mysbx-task/SKILL.md
           install -Dm 0644 ${./../mysbx-rs/completions/mysbx-task.fish} \
             $out/share/fish/vendor_completions.d/mysbx-task.fish
           install -Dm 0644 ${completions} \

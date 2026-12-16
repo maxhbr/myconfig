@@ -4,7 +4,8 @@
 
 mod background;
 mod command;
-pub(crate) use command::{command, Options, Request};
+mod description;
+pub(crate) use command::{command, toml_command, Options, Request};
 
 use crate::result::{epoch_secs, iso8601, quote, State};
 use std::fs::{self, File, TryLockError};
