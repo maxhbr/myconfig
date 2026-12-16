@@ -103,13 +103,7 @@ in
             #   "github.copilot.advanced" = { "enabled" = true; };
             # };
             profiles.default = {
-              extensions =
-                with pkgs.vscode-extensions;
-                [
-                  github.copilot
-                  github.copilot-chat
-                ]
-                ++ baseExtensions;
+              extensions = baseExtensions;
             };
             profiles.continue = {
               extensions = with pkgs.vscode-extensions; [ continue.continue ] ++ baseExtensions;
