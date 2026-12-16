@@ -76,18 +76,23 @@ in
               # ignored by the final `makeWrapperArgs` (a buildPythonApplication
               # finalAttrs quirk). Rebuilding `makeWrapperArgs` via
               # `overridePythonAttrs` actually swaps the nix on PATH.
+              # The four elements must stay separate: with
+              # `__structuredAttrs` the value reaches wrap-python-hook as a
+              # real array, so a single "--prefix PATH : ..." string would
+              # never word-split and makeShellWrapper would refuse it.
               sbomnix-with-system-nix = sbomnix.overridePythonAttrs (_old: {
                 makeWrapperArgs = [
-                  "--prefix PATH : ${
-                    pkgs.lib.makeBinPath [
-                      git
-                      super.nix.package
-                      python3.pkgs.graphviz
-                      nix-visualize
-                      vulnix
-                      grype
-                    ]
-                  }"
+                  "--prefix"
+                  "PATH"
+                  ":"
+                  (pkgs.lib.makeBinPath [
+                    git
+                    super.nix.package
+                    python3.pkgs.graphviz
+                    nix-visualize
+                    vulnix
+                    grype
+                  ])
                 ];
               });
             in
