@@ -110,6 +110,11 @@ in
     # `RTK.md` awareness file `rtk init` would append to CLAUDE.md/AGENTS.md.
     # `../../skills/default.nix` deploys the registry to each enabled harness.
     myconfig.ai.dev.skills.handcrafted.rtk = ./skills/rtk;
+    # Keep the mysbx task-planning skill alongside rtk so an agent running with
+    # this module can prepare portable mysbx-task.toml descriptions for a human.
+    myconfig.ai.dev.skills.handcrafted.mysbx-task = "${
+      inputs.mysbx.packages.${pkgs.stdenv.hostPlatform.system}.mysbx-task-skill
+    }/share/skills/mysbx-task";
 
     myconfig.ai.dev.rtk.settings = {
       # Opt out of upstream telemetry explicitly instead of relying on the
