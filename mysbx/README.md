@@ -96,18 +96,27 @@ Do not use `/tmp` for task directories or read-only inputs. The sandbox
 uses its own `/tmp` and refuses host mounts there.
 
 Use a fresh output directory for each task. `--dir` sets the writable
-working directory. Repeat `--ro` for more inputs. Keep inputs separate
+working directory and may name a directory that does not exist yet —
+the run creates it after validating everything else; a `--dry-run`
+refuses a missing directory instead of creating it. Repeat `--ro` for
+more inputs. Prefer pointing `--ro` at existing directories that
+already hold the information the task needs over copying files into
+a synthetic inputs directory. Keep inputs separate
 from the output directory. Use `--prompt-file FILE` instead of `--prompt`
 to read instructions from a file. Do not include secrets. The prompt
 appears in the process arguments and in `--dry-run` output.
 
 For a task another agent prepares or transfers to another host, use
-`mysbx-task --toml FILE` with no other arguments. The description is a flat
+`mysbx-task --toml FILE` with no other arguments. Name the file
+`<Task_name>.mysbx-task.toml` — a descriptive name of the task with the
+`.mysbx-task.toml` suffix. The description is a flat
 TOML table with `dir`, `prompt` or `prompt-file`, and optional `agent`, `ro`,
 `timeout`, `wait`, `dry-run`, `verbose` and `backend = "bubblewrap"`. Paths
-are relative to FILE and must resolve inside its bundle. The working directory
+are relative to FILE and must resolve inside its bundle; `dir` may be
+missing and is created on demand. The working directory
 only locates FILE; it does not add a checkout or any other mount. Keep the
-output directory fresh and separate from inputs. Review the entire bundle
+output directory fresh and separate from inputs; prefer `ro` entries that
+point at existing directories over a synthetic inputs bundle. Review the entire bundle
 before starting it: starting authorizes the declared mounts, existing writable
 user mounts and the explicit output directory. The supervisor refuses to
 execute if the description changes during startup.

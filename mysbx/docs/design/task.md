@@ -17,7 +17,9 @@ mysbx task status DIR
 
 Both forms are alternatives. `--toml FILE` is exclusive within that form: no
 other CLI arguments, including global flags, are accepted with it. The file is
-a flat TOML table of task options, with no arbitrary
+named `<Task_name>.mysbx-task.toml` — a descriptive task name with the
+`.mysbx-task.toml` suffix — and is a flat TOML table of task options, with
+no arbitrary
 command, arguments, environment, extra writable grants or sandbox
 configuration. Supported keys are `agent` (string), `dir` (required string),
 `ro` (string array), exactly one of `prompt` (string) and `prompt-file`
@@ -31,10 +33,14 @@ prompts.
 ### T1a: portable task descriptions and paths
 
 All `dir`, `ro` and `prompt-file` paths are relative to the canonical
-description's parent and must resolve to existing paths inside that bundle,
+description's parent and must resolve to paths inside that bundle,
 including after resolving symlinks. The description and prompt must be
-regular files; `dir` must be an existing directory other than the bundle
-root. Tilde and absolute paths, parent traversal and escaping symlinks are
+regular files. `dir` may name a directory that does not exist yet: it
+is created on demand, after every other validation passes and only
+for a real run, with each created level re-checked against the
+bundle; it must still name a directory other than the bundle root
+(either the existing one or the planned one). Tilde and absolute
+paths, parent traversal and escaping symlinks are
 refused. Only declared paths and existing configured user mounts are granted.
 The invocation directory does not select a repository or add a writable mount.
 Moving the whole bundle preserves the task. Keep the description outside its
@@ -57,9 +63,13 @@ No multiplexer, terminal, attach operation, scheduler or daemon is needed.
 Use the temporary [once lifecycle](./cli.md) (D22): run from any directory,
 apply the user configuration and explicit task grants, skip repo and sidecar
 policy and tear down temporary state after the run. No repository is
-discovered or bound from the invocation directory. `--dir` names an existing
-directory, the only implicit writable workspace and the sandbox cwd. Use a
-disposable directory for untrusted work. `--ro` grants inputs. Writable user
+discovered or bound from the invocation directory. `--dir` names the
+output directory — the only implicit writable workspace and the sandbox
+cwd — and is created on demand after every refusal is checked; a dry
+run refuses a missing `--dir` instead of creating it. Use a disposable
+directory for untrusted work. `--ro` grants inputs; prefer pointing
+`--ro` at existing directories that hold the needed information over
+composing a synthetic inputs directory. Writable user
 config mounts still apply. Apply the home guard and protected-destination checks to `--dir`, `--ro` and
 configured mounts. Host paths below `/tmp` cannot be used because the sandbox
 uses its own `/tmp` tmpfs. Reject overlapping input and output trees. Use a

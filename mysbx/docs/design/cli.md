@@ -567,7 +567,11 @@ resolves against its own directory; the command line's "own directory"
 is the one it was typed in), and the result is canonicalized on the
 spot. A path that does not exist is a runtime failure (`1`) naming the
 flag and the spelling — the run that named it is the honest diagnosis,
-and bwrap would refuse it later anyway.
+and bwrap would refuse it later anyway. The one exception is a task's
+`--dir` ([task.md](./task.md) T2): it names the output directory the
+run creates on demand, so the longest existing ancestor is
+canonicalized and the missing remainder is carried literally, created
+only after every refusal is checked.
 
 **The guards a config entry answers to apply unchanged.** The addition
 is a `Mount` appended to the merged list, so the argv builder's own
