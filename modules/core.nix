@@ -14,7 +14,6 @@
       systemPackages = with pkgs; [
         bind
         borgbackup
-        bridge-utils
         cryptsetup
         curl
         git
