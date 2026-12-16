@@ -3,9 +3,9 @@
 #
 # myconfig.ai.dev.mysbx.podman — the container image of both podman
 # backends (`podman-gvisor`, `podman-krun`) and the host setup they
-# need: rootless podman, the subordinate id ranges of the user, the
-# pinned gVisor (./nix/gvisor-overlay.nix) and its `runsc` runtime
-# registration.
+# need: rootless podman, the subordinate id ranges of the user, gVisor
+# (with the local patch from ./nix/gvisor-overlay.nix) and its `runsc`
+# runtime registration.
 {
   config,
   lib,
