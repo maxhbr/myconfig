@@ -3,7 +3,7 @@
 
 use super::{background, description, status, Run};
 use crate::{bwrap::Payload, hints, merge, result::State, AgentSelection, Flags, RunMode};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 #[derive(Default)]
@@ -100,7 +100,16 @@ pub(crate) fn command(flags: Flags, args: &[String]) -> i32 {
     if options.prompt.is_some() == options.prompt_file.is_some() {
         return usage();
     }
-    let output = match resolve(&dir, "--dir") {
+    let (home, cwd) = match (std::env::var_os("HOME"), std::env::current_dir()) {
+        (Some(home), Ok(cwd)) => (PathBuf::from(home), cwd),
+        (None, _) => return infrastructure("HOME is unset"),
+        (Some(_), Err(e)) => {
+            return infrastructure(format_args!("cannot determine the working directory: {e}"))
+        }
+    };
+    // The output directory may not exist yet: the run creates it on
+    // demand (task.md T2), after every refusal is checked.
+    let output = match merge::resolve_cli_new_path(&dir, "--dir", &home, &cwd) {
         Ok(path) => path,
         Err(e) => return hints::refuse(e, hints::MOUNT_INVALID),
     };
@@ -229,9 +238,6 @@ impl Request {
         let mut inputs = Vec::with_capacity(flags.ro.len());
         for input in &flags.ro {
             let path = resolve(input, "--ro")?;
-            if path.starts_with(dir) || dir.starts_with(&path) {
-                return Err("--ro and --dir must not overlap".into());
-            }
             inputs.push(path.to_str().ok_or("--ro path must be UTF-8")?.to_owned());
         }
         Self::from_resolved(flags, dir, inputs, prompt, detached)
@@ -245,7 +251,20 @@ impl Request {
         detached: bool,
     ) -> Result<Self, String> {
         if !dir.is_dir() {
-            return Err("--dir must name a directory".into());
+            if dir.exists() {
+                return Err("--dir must name a directory".into());
+            }
+            // A dry run creates nothing (task.md T4): it refuses a
+            // missing `--dir` instead of creating it, so the preview
+            // shows only a directory that exists.
+            if flags.dry_run {
+                return Err("--dir must name an existing directory for a dry run".into());
+            }
+            // Every refusal is checked: create the output directory
+            // on demand (task.md T2) so the operator can name the
+            // directory the results belong in.
+            std::fs::create_dir_all(dir)
+                .map_err(|e| format!("cannot create --dir {}: {e}", dir.display()))?;
         }
         let dir_text = dir.to_str().ok_or("--dir path must be UTF-8")?;
         if let Some(protected) = crate::bwrap::check_dest(dir_text, false) {

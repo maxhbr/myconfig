@@ -146,6 +146,89 @@ fn task_runs_the_literal_agent_message_in_the_workdir() {
         .contains("\"exitCode\":0"));
 }
 
+fn cmd_with_dir(inv: &Invocation, args: &[&str]) -> Command {
+    let base = inv.cwd.parent().unwrap();
+    let mut cmd = spawn_with_args(inv, &{
+        let mut v = vec!["task"];
+        v.extend_from_slice(args);
+        v
+    });
+    cmd.env("MYSBX_BWRAP", base.join("bwrap"))
+        .env("MYSBX_AGENT_NAMES", "pi other")
+        .env("MYSBX_AGENTS_FILE", base.join("agents.toml"))
+        .env("MYSBX_SSH_KEYGEN", fake_ssh_keygen(base));
+    cmd
+}
+
+#[test]
+fn task_creates_a_missing_output_directory_on_demand() {
+    let (inv, dir) = fixture_task("task-create-dir", "echo made");
+    let target = dir.parent().unwrap().join("created/deeper/out");
+    let (code, _, err) = run_command(cmd_with_dir(
+        &inv,
+        &[
+            "--wait",
+            "--prompt",
+            "test",
+            "--dir",
+            target.to_str().unwrap(),
+        ],
+    ));
+    assert_eq!(code, 0, "{err}");
+    assert!(target.is_dir());
+    assert_eq!(mysbx::task::status(&target).unwrap(), "completed");
+}
+
+#[test]
+fn a_task_refusal_does_not_create_the_output_directory() {
+    let (inv, dir) = fixture_task("task-create-refusal", "exit 0");
+    let target = dir.parent().unwrap().join("refused/out");
+    // The ro input is missing: the refusal fires before creation.
+    let (code, _, err) = run_command(cmd_with_dir(
+        &inv,
+        &[
+            "--wait",
+            "--prompt",
+            "test",
+            "--dir",
+            target.to_str().unwrap(),
+            "--ro",
+            "../missing-input",
+        ],
+    ));
+    assert_eq!(code, 70, "{err}");
+    assert!(!dir.parent().unwrap().join("refused").exists());
+    // A dry run names the target but creates nothing.
+    let (code, _, err) = run_command(cmd_with_dir(
+        &inv,
+        &[
+            "--wait",
+            "--dry-run",
+            "--prompt",
+            "test",
+            "--dir",
+            target.to_str().unwrap(),
+        ],
+    ));
+    assert_eq!(code, 70, "{err}");
+    assert!(!dir.parent().unwrap().join("refused").exists());
+    // An existing file at the path is still refused.
+    fs::write(dir.parent().unwrap().join("occupied"), "").unwrap();
+    let occupied = dir.parent().unwrap().join("occupied");
+    let (code, _, _) = run_command(cmd_with_dir(
+        &inv,
+        &[
+            "--wait",
+            "--prompt",
+            "test",
+            "--dir",
+            occupied.to_str().unwrap(),
+        ],
+    ));
+    assert_eq!(code, 70);
+    assert!(occupied.is_file());
+}
+
 #[test]
 fn task_cli_works_without_a_repository_and_does_not_bind_cwd() {
     let (inv, dir) = fixture_task("task-no-repo", "exit 0");
@@ -465,7 +548,6 @@ prompt-file = "instructions.md"
     .unwrap();
     (inv, dir, toml)
 }
-
 fn toml_cmd(inv: &Invocation, toml: &Path) -> Command {
     let base = inv.cwd.parent().unwrap();
     let mut cmd = spawn_with_args(inv, &["task", "--toml", toml.to_str().unwrap()]);
@@ -571,6 +653,52 @@ fn toml_dry_run_does_not_depend_on_the_invocation_directory() {
     assert_eq!(out_one, out_two);
     assert!(!out_one.contains(one.to_str().unwrap()));
     assert!(!out_one.contains(two.to_str().unwrap()));
+}
+
+#[test]
+fn toml_task_creates_a_missing_output_directory_on_demand() {
+    let (inv, _dir, toml) = fixture_toml("toml-create-dir", "exit 0");
+    let bundle = toml.parent().unwrap();
+    fs::remove_dir_all(bundle.join("output")).unwrap();
+    fs::write(
+        &toml,
+        r#"agent = "pi"
+dir = "created/nested/output"
+ro = ["inputs"]
+prompt = "x"
+"#,
+    )
+    .unwrap();
+    let output = bundle.join("created/nested/output");
+    let (code, out, err) = run_command(toml_cmd(&inv, &toml));
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(out.trim(), output.join("status.json").to_str().unwrap());
+    for _ in 0..100 {
+        if mysbx::task::status(&output).unwrap() != "running" {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    assert_eq!(mysbx::task::status(&output).unwrap(), "completed");
+}
+
+#[test]
+fn toml_task_creates_the_output_directory_only_after_validation() {
+    let (inv, _dir, toml) = fixture_toml("toml-create-refusal", "exit 0");
+    let bundle = toml.parent().unwrap();
+    fs::remove_dir_all(bundle.join("output")).unwrap();
+    fs::write(
+        &toml,
+        r#"agent = "pi"
+dir = "not-created/output"
+ro = ["missing-input"]
+prompt = "x"
+"#,
+    )
+    .unwrap();
+    let (code, _, err) = run_command(toml_cmd(&inv, &toml));
+    assert_eq!(code, 70, "{err}");
+    assert!(!bundle.join("not-created").exists());
 }
 
 #[test]

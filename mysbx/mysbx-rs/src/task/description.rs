@@ -163,6 +163,9 @@ fn display_path(path: &Path) -> Result<String, String> {
         .ok_or_else(|| format!("{}: path must be UTF-8", path.display()))
 }
 
+fn guard_text(path: &Path) -> Option<String> {
+    path.to_str().map(str::to_owned)
+}
 fn contained(base: &Path, raw: &str, key: &str) -> Result<PathBuf, LoadError> {
     let relative = Path::new(raw);
     if relative.is_absolute()
@@ -184,6 +187,103 @@ fn contained(base: &Path, raw: &str, key: &str) -> Result<PathBuf, LoadError> {
     Ok(canonical)
 }
 
+/// The validated but not yet created output directory: the deepest
+/// existing component, canonicalized, plus the components to create
+/// on demand. Every existing component is resolved and checked against
+/// the bundle BEFORE anything is created, so a symlink planted along
+/// the way cannot redirect creation out of the bundle.
+struct DirPlan {
+    existing: PathBuf,
+    missing: Vec<std::ffi::OsString>,
+}
+
+impl DirPlan {
+    /// The path the directory will have once created: the canonical
+    /// prefix plus the missing components, all normal names.
+    fn path(&self) -> PathBuf {
+        self.missing
+            .iter()
+            .fold(self.existing.clone(), |mut path, name| {
+                path.push(name);
+                path
+            })
+    }
+
+    fn create(&self, base: &Path) -> Result<PathBuf, LoadError> {
+        let mut current = self.existing.clone();
+        for name in &self.missing {
+            current.push(name);
+            std::fs::create_dir(&current).map_err(|e| {
+                LoadError::Runtime(format!("`dir`: cannot create {}: {e}", current.display()))
+            })?;
+            // Re-resolve every created level: a component swapped
+            // for a symlink in the gap must not place the new
+            // directory outside the bundle.
+            current = std::fs::canonicalize(&current)
+                .map_err(|e| LoadError::Runtime(format!("`dir`: {}: {e}", current.display())))?;
+            if !current.starts_with(base) {
+                return Err(LoadError::Runtime(
+                    "`dir` must resolve inside the task bundle".into(),
+                ));
+            }
+        }
+        Ok(current)
+    }
+}
+
+fn plan_dir(base: &Path, raw: &str) -> Result<DirPlan, LoadError> {
+    let relative = Path::new(raw);
+    if relative.is_absolute()
+        || raw.starts_with('~')
+        || relative
+            .components()
+            .any(|c| !matches!(c, Component::Normal(_) | Component::CurDir))
+    {
+        return Err("`dir` must be a relative path inside the task bundle".into());
+    }
+    let mut existing = base.to_path_buf();
+    let mut missing = Vec::new();
+    for component in relative.components() {
+        let Component::Normal(name) = component else {
+            continue;
+        };
+        if !missing.is_empty() {
+            missing.push(name.to_owned());
+            continue;
+        }
+        existing.push(name);
+        match std::fs::canonicalize(&existing) {
+            Ok(canonical) => {
+                if !canonical.starts_with(base) {
+                    return Err(LoadError::Runtime(
+                        "`dir` must resolve inside the task bundle".into(),
+                    ));
+                }
+                existing = canonical;
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                missing.push(name.to_owned());
+                existing.pop();
+            }
+            Err(e) => {
+                return Err(LoadError::Runtime(format!(
+                    "`dir`: {}: {e}",
+                    existing.display()
+                )));
+            }
+        }
+    }
+    if !existing.is_dir() {
+        return Err(LoadError::Runtime("`dir` must name a directory".into()));
+    }
+    if missing.is_empty() && existing == base {
+        return Err(LoadError::Schema(
+            "`dir` must not be the task bundle root".into(),
+        ));
+    }
+    Ok(DirPlan { existing, missing })
+}
+
 impl Description {
     pub(super) fn load(file: &Path, home: &Path) -> Result<Loaded, LoadError> {
         let file = std::fs::canonicalize(file)
@@ -198,21 +298,17 @@ impl Description {
         let base = file
             .parent()
             .ok_or_else(|| LoadError::Runtime("task description has no parent directory".into()))?;
-        let dir = contained(base, &description.dir, "dir")?;
-        if dir == base {
-            return Err(LoadError::Schema(
-                "`dir` must not be the task bundle root".into(),
-            ));
+        // Plan the output directory without creating it: a later
+        // refusal — a missing input, an unreadable prompt — must not
+        // leave a directory behind.
+        let plan = plan_dir(base, &description.dir)?;
+        let planned = plan.path();
+        if let Some(protected) = crate::bwrap::check_dest(&planned.to_string_lossy(), false) {
+            return Err(LoadError::Runtime(format!(
+                "`dir` {} is a protected sandbox path ({protected}); choose a directory outside it",
+                planned.display()
+            )));
         }
-        if !dir.is_dir() {
-            return Err(LoadError::Runtime(
-                "`dir` must name an existing directory".into(),
-            ));
-        }
-        let dir_text = display_path(&dir).map_err(LoadError::Runtime)?;
-        crate::merge::resolve_cli_path(&dir_text, "dir", home, base)
-            .map_err(|e| LoadError::Runtime(e.to_string()))?;
-        description.dir = dir_text;
         let mut ro = Vec::with_capacity(description.ro.len());
         for (i, raw) in description.ro.iter().enumerate() {
             let key = format!("ro[{i}]");
@@ -220,7 +316,7 @@ impl Description {
             let path_text = display_path(&path).map_err(LoadError::Runtime)?;
             crate::merge::resolve_cli_path(&path_text, &key, home, base)
                 .map_err(|e| LoadError::Runtime(e.to_string()))?;
-            if path.starts_with(&dir) || dir.starts_with(&path) {
+            if path.starts_with(&planned) || planned.starts_with(&path) {
                 return Err(LoadError::Runtime(format!(
                     "`{key}` and `dir` must not overlap"
                 )));
@@ -243,6 +339,29 @@ impl Description {
                 "task prompt must be nonempty and fit in one Linux argument".into(),
             ));
         }
+        // Everything else validated: create the declared output
+        // directory on demand — never for a dry run, which must not
+        // create task files and refuses a missing `dir` instead. The
+        // home guard then runs on a path that exists: the created
+        // directory, or (a dry run) the deepest existing component
+        // of the plan — the missing remainder is literal names under
+        // it, so the guard's answer is the same.
+        if description.dry_run && !plan.missing.is_empty() {
+            return Err(LoadError::Runtime(
+                "`dir` must name an existing directory for a dry run".into(),
+            ));
+        }
+        let (dir, guard_path) = if description.dry_run {
+            (planned, plan.existing.clone())
+        } else {
+            let dir = plan.create(base)?;
+            (dir.clone(), dir)
+        };
+        let dir_text = display_path(&dir).map_err(LoadError::Runtime)?;
+        let guard = guard_text(&guard_path).unwrap_or_else(|| dir_text.clone());
+        crate::merge::resolve_cli_path(&guard, "dir", home, base)
+            .map_err(|e| LoadError::Runtime(e.to_string()))?;
+        description.dir = dir_text;
         description.prompt = Prompt::Text(prompt.clone());
         Ok(Loaded {
             description,
@@ -374,14 +493,125 @@ mod tests {
 
     fn bundle(name: &str) -> PathBuf {
         use std::os::unix::fs::PermissionsExt;
-        let base =
-            std::env::temp_dir().join(format!("mysbx-description-{}-{name}", std::process::id()));
+        // The bundle holds a task `dir`, so the fixture root must
+        // dodge the protected host paths (`/tmp` among them) exactly
+        // like a real task directory (task.rs uses the same roots).
+        let mut roots = Vec::new();
+        if let Ok(dir) = std::env::var("CARGO_TARGET_TMPDIR") {
+            roots.push(PathBuf::from(dir));
+        }
+        roots.extend(["/var/tmp", "/build"].iter().map(PathBuf::from));
+        if let Some(home) = std::env::var_os("HOME") {
+            roots.push(PathBuf::from(home));
+        }
+        let root = roots
+            .iter()
+            .find(|root| crate::bwrap::check_dest(&root.to_string_lossy(), false).is_none())
+            .expect("no writable non-protected fixture root");
+        let base = root.join(format!("mysbx-description-{}-{name}", std::process::id()));
         let _ = fs::remove_dir_all(&base);
         fs::create_dir_all(base.join("bundle/inputs")).unwrap();
         fs::create_dir_all(base.join("bundle/output")).unwrap();
         fs::write(base.join("bundle/instructions.md"), "Review the change.").unwrap();
         fs::set_permissions(&base, fs::Permissions::from_mode(0o700)).unwrap();
         base
+    }
+
+    fn load_err(file: &Path, home: &Path) -> LoadError {
+        match Description::load(file, home) {
+            Err(error) => error,
+            Ok(_) => panic!("description unexpectedly loaded"),
+        }
+    }
+
+    #[test]
+    fn missing_output_directory_is_created_on_demand() {
+        let base = bundle("create-on-demand");
+        let file = base.join("bundle/task.toml");
+        fs::write(
+            &file,
+            "dir = 'results/2026/report'\nro = ['inputs']\nprompt = 'x'\n",
+        )
+        .unwrap();
+        let home = base.join("other-home");
+        fs::create_dir(&home).unwrap();
+        let loaded = Description::load(&file, &home).unwrap();
+        let dir = base.join("bundle/results/2026/report");
+        assert!(dir.is_dir());
+        assert_eq!(loaded.description.dir, dir.to_str().unwrap());
+        assert_eq!(
+            loaded.description.ro,
+            [base.join("bundle/inputs").to_str().unwrap()]
+        );
+        // A reuse of the now-existing directory plans as itself.
+        assert_eq!(
+            Description::load(&file, &home).unwrap().description.dir,
+            dir.to_str().unwrap()
+        );
+        let _ = fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn a_refusal_before_creation_leaves_no_output_directory() {
+        let base = bundle("create-refusals");
+        let bundle_dir = base.join("bundle");
+        let file = bundle_dir.join("task.toml");
+        let home = base.join("other-home");
+        fs::create_dir(&home).unwrap();
+        for (text, schema) in [
+            (
+                "dir = 'out/deeper'\nro = ['missing-input']\nprompt = 'x'\n",
+                false,
+            ),
+            (
+                "dir = 'out/deeper'\nro = ['inputs/..']\nprompt = 'x'\n",
+                true,
+            ),
+            ("dir = 'out/deeper'\nprompt-file = 'missing.md'\n", false),
+            ("dir = 'out/deeper'\nprompt-file = 'inputs'\n", false),
+            ("dir = 'instructions.md/out'\nprompt = 'x'\n", false),
+        ] {
+            fs::write(&file, text).unwrap();
+            let error = load_err(&file, &home);
+            assert_eq!(matches!(error, LoadError::Schema(_)), schema, "{text}");
+            assert!(!bundle_dir.join("out").exists(), "{text}");
+        }
+        let _ = fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn creation_refuses_symlinks_and_files_in_the_path() {
+        use std::os::unix::fs::symlink;
+        let base = bundle("create-symlink");
+        let bundle_dir = base.join("bundle");
+        let file = bundle_dir.join("task.toml");
+        let home = base.join("other-home");
+        fs::create_dir(&home).unwrap();
+        let outside = base.join("outside");
+        fs::create_dir(&outside).unwrap();
+        // A symlinked existing component: the plan resolves it, sees
+        // the escape and refuses before anything is created.
+        symlink(&outside, bundle_dir.join("link")).unwrap();
+        fs::write(&file, "dir = 'link/out'\nprompt = 'x'\n").unwrap();
+        assert!(Description::load(&file, &home).is_err());
+        assert!(!outside.join("out").exists());
+        // An existing regular file as a component: the plan resolves
+        // it, `is_dir` fails, the refusal names a directory.
+        fs::write(&file, "dir = 'instructions.md/out'\nprompt = 'x'\n").unwrap();
+        assert!(Description::load(&file, &home).is_err());
+        // A dry run refuses a missing `dir` (it must not create it)
+        // but plans an existing one fine.
+        fs::remove_file(bundle_dir.join("link")).unwrap();
+        fs::write(
+            &file,
+            "dir = 'planned/deep'\ndry-run = true\nprompt = 'x'\n",
+        )
+        .unwrap();
+        assert!(Description::load(&file, &home).is_err());
+        assert!(!bundle_dir.join("planned").exists());
+        fs::write(&file, "dir = 'output'\ndry-run = true\nprompt = 'x'\n").unwrap();
+        assert!(Description::load(&file, &home).is_ok());
+        let _ = fs::remove_dir_all(base);
     }
 
     #[test]
@@ -458,7 +688,6 @@ mod tests {
         }
         for line in [
             "dir = '.'",
-            "dir = 'missing'",
             "dir = 'instructions.md'",
             "dir = 'output'\nprompt-file = 'inputs'",
             "dir = 'output'\nro = ['escape/missing']",

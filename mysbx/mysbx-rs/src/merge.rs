@@ -1785,13 +1785,7 @@ fn dedupe_first_wins<T: PartialEq + Clone>(earlier: &[T], later: &[T]) -> Vec<T>
 /// line exactly as it applies to either config layer: a flag that
 /// re-exposes the host home would falsify the same report line.
 pub fn resolve_cli_path(raw: &str, flag: &str, home: &Path, cwd: &Path) -> Result<PathBuf, Error> {
-    let resolved = if let Some(rest) = raw.strip_prefix("~/") {
-        home.join(rest)
-    } else if Path::new(raw).is_absolute() {
-        PathBuf::from(raw)
-    } else {
-        cwd.join(raw)
-    };
+    let resolved = expand_cli_path(raw, home, cwd);
     let canon = std::fs::canonicalize(&resolved).map_err(|e| Error::Canonicalize {
         file: cwd.to_owned(),
         key: flag.to_owned(),
@@ -1802,6 +1796,71 @@ pub fn resolve_cli_path(raw: &str, flag: &str, home: &Path, cwd: &Path) -> Resul
     let home_canon = std::fs::canonicalize(home).unwrap_or_else(|_| home.to_path_buf());
     check_home_exposure(&canon, &home_canon)?;
     Ok(canon)
+}
+
+/// The `~/…` / relative / absolute spelling shared by
+/// [`resolve_cli_path`] and [`resolve_cli_new_path`].
+fn expand_cli_path(raw: &str, home: &Path, cwd: &Path) -> PathBuf {
+    if let Some(rest) = raw.strip_prefix("~/") {
+        home.join(rest)
+    } else if Path::new(raw).is_absolute() {
+        PathBuf::from(raw)
+    } else {
+        cwd.join(raw)
+    }
+}
+
+/// Resolve a run-flag path that is allowed NOT to exist yet — the
+/// `--dir` of a task names an output directory the run creates on
+/// demand (task.md T2). The longest existing ancestor is canonicalized
+/// and the missing remainder is carried as literal components, so the
+/// final path is what `create_dir_all` would produce and the caller's
+/// lexical checks (the protected-destination refusal, the overlap
+/// comparison) see the exact target. The home-exposure refusal applies
+/// to that final path like it does to an existing one.
+pub fn resolve_cli_new_path(
+    raw: &str,
+    flag: &str,
+    home: &Path,
+    cwd: &Path,
+) -> Result<PathBuf, Error> {
+    let resolved = expand_cli_path(raw, home, cwd);
+    let mut prefix = resolved.clone();
+    let mut suffix: Vec<std::ffi::OsString> = Vec::new();
+    let canonical = loop {
+        match std::fs::canonicalize(&prefix) {
+            Ok(canonical) => break canonical,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                let Some(name) = prefix.file_name().map(|n| n.to_owned()) else {
+                    return Err(Error::Canonicalize {
+                        file: cwd.to_owned(),
+                        key: flag.to_owned(),
+                        raw: raw.to_owned(),
+                        path: resolved.clone(),
+                        source: e.to_string(),
+                    });
+                };
+                suffix.push(name);
+                prefix.pop();
+            }
+            Err(e) => {
+                return Err(Error::Canonicalize {
+                    file: cwd.to_owned(),
+                    key: flag.to_owned(),
+                    raw: raw.to_owned(),
+                    path: resolved.clone(),
+                    source: e.to_string(),
+                });
+            }
+        }
+    };
+    let full = suffix.iter().rev().fold(canonical, |mut path, name| {
+        path.push(name);
+        path
+    });
+    let home_canon = std::fs::canonicalize(home).unwrap_or_else(|_| home.to_path_buf());
+    check_home_exposure(&full, &home_canon)?;
+    Ok(full)
 }
 
 /// The home-exposure refusal shared by the merge and [`resolve_cli_path`]:
