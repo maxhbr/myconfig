@@ -37,10 +37,12 @@ step.
 
 ## Status
 
-### Not yet run
+### Detached-run matrix: not yet run
 
-No host run has been recorded. The orchestrator that implemented
-beads `.1`–`.7` could not run the matrix: uid 0 without a passwd
+No host run of the detached-run scenarios (B9) has been recorded — the
+foreground-lifecycle matrix is the separate section at the end of this
+log and IS recorded there. The orchestrator that implemented
+beads `.1`–`.7` could not run the detached matrix: uid 0 without a passwd
 entry (the mysbx home guard refuses, `whoami`/`ssh-keygen` fail), no
 controlling tty (`--detachable` and `attach` need a terminal;
 `--detach` itself does not), no `dtach` on PATH, and the backends are not exercisable
@@ -73,11 +75,55 @@ must not be described as validated before their results are recorded.
 ## Foreground lifecycle (detach.md F1)
 
 This is a separate matrix from the detached-run scenarios above: a
-foreground sandbox must die with its owning terminal (F1). The full
-matrix — terminal close, multiplexer detach, `kill -9` of the owning
-terminal, per-backend spot checks — is bd myconfig-x1ak.7 and is NOT
-recorded here yet. The block below is the unit-level supervisor-tie
-check of bd myconfig-x1ak.2 (bubblewrap argv `--die-with-parent`).
+foreground sandbox must die with its owning terminal (F1): terminal
+close (`SIGHUP`), multiplexer detach inside a foreground run, and
+`kill -9` of the owning terminal process. The blocks below record the
+unit/entry/stub evidence (F2/F3/F4/F5/F6) and the live foreground
+matrix (F7, bd myconfig-x1ak.7).
+
+### 2026-12-17 — foreground lifecycle live matrix (F7)
+
+Host: `(none)`, kernel 6.12.122, INSIDE a mysbx microvm-ch sandbox
+(the sandbox lacks a hostname and `/etc/localtime`/`/etc/passwd`; the
+run used sandbox-local stub `/etc` files and `MYSBX_HOST=thing` is the
+outer host's name as seen by the guest — a host run on a normal
+machine needs none of that). Binary: the wrapped CLI built from the
+current tree (`./mysbx#mysbx`), bubblewrap 0.13.1, tmux 3.8, herdr
+0.9.5, the F3 entries built from the current tree. Fixture: a scratch
+`git` repo + sidecar, `--multiplexer none|tmux|herdr`.
+
+Method (pty harness, each case a fresh run): start the CLI on a pty in
+its own session; wait for the sandbox (a `bwrap --clearenv ...` process
+whose argv binds `/tmp/f7/repo`, which carries `--die-with-parent` —
+F2); then apply the close shape. PASS = the CLI exited and zero bwrap
+processes for the repo remained (`/proc/<pid>/cmdline` scan, ppid 1
+excluded as it is the outer sandbox of this test).
+
+| multiplexer | shape | bwrap before -> after | CLI exit | verdict |
+| --- | --- | --- | --- | --- |
+| none | terminal close (`SIGHUP` to the owning terminal session) | 2 -> 0 | signal (HUP) | **PASS** |
+| none | `kill -9` of the owning terminal process | 2 -> 0 | killed | **PASS** |
+| tmux | terminal close (`SIGHUP`) | 2 -> 0 | signal (HUP) | **PASS** |
+| tmux | `kill -9` of the owning terminal process | 2 -> 0 | killed | **PASS** |
+| tmux | mux detach key (`prefix d` on the pty) | 2 -> 0 | 0 | **PASS** |
+| herdr | terminal close (`SIGHUP`) | 2 -> 0 | signal (HUP) | **PASS** |
+| herdr | `kill -9` of the owning terminal process | 2 -> 0 | killed | **PASS** |
+| herdr | mux detach key (`prefix q` on the pty) | 2 -> 0 | 0 | **PASS** |
+
+Detached-contract regression (detach.md B9, opposite contract kept):
+`mysbx --detach` from the pty reported `detached; attach with: mysbx
+attach` (outer exit 0), and after a `SIGHUP` to the owning terminal
+session the detached run's bwrap processes were still alive — the
+detached run survived the terminal close as designed. The detached
+run was then torn down manually.
+
+Per-backend spot checks: F4 (microvm launchers SIGTERM/SIGKILL +
+PDEATHSIG), F5 (podman doctor leftover sweep, stub + not-applicable)
+and F6 (bwrap orphan scan, live ppid-1 orphan) are recorded in their
+own blocks above. A real-VMM / real-podman / multi-host backend matrix
+remains unrecorded — this log's scope note stands; the F7 rows above
+are the bubblewrap + none/tmux/herdr foreground matrix the F1 record
+required at minimum.
 
 ### 2026-12-17 — supervisor tie of the bubblewrap argv (F2, unit-level)
 
@@ -97,8 +143,8 @@ gone.
 | pre-F2 / foreground (no flag) | `--clearenv --unshare-all ...` | **FAIL** — inner `sleep` alive (leak) |
 | F2 tie (unconditional) | `--clearenv --unshare-all --die-with-parent ...` | **PASS** — inner gone |
 
-The full terminal-close / mux-detach / `kill -9`-of-terminal matrix and
-the per-backend spot checks remain unexecuted (bd myconfig-x1ak.7).
+The full terminal-close / mux-detach / `kill -9`-of-terminal matrix is
+recorded in the F7 block at the top of this section.
 
 ### 2026-12-17 — foreground entry teardown (F3, entry-level)
 
@@ -113,8 +159,8 @@ rendered `mysbx-tmux-entry` (`tmux 3.8`) run in a pty with a throwaway
 
 A capturing stub of the gate (tmux stub `kill-server` counter) also
 verifies the same two cases in the `mysbx-reattach-loop-test` check
-(scenarios (j)/(k)). The full terminal-close / mux-detach matrix stays
-bd myconfig-x1ak.7.
+(scenarios (j)/(k)). The live terminal-close / mux-detach matrix is the
+F7 block at the top of this section.
 
 ### 2026-12-17 — microvm launcher signal-death cleanup (F4, stub-level)
 
@@ -126,7 +172,7 @@ Host: `(none)`, kernel 6.12.122. Both launchers (`microvm-qemu-rs`,
 | SIGTERM / SIGHUP to launcher | dies by the caught signal (shell 128+signum) | PASS — gone via the guard, `Daemons::drop` | PASS — swept |
 | SIGKILL to launcher | killed | PASS — gone via `PR_SET_PDEATHSIG` | left behind (no guard can run) |
 
-The live kernel/VMM matrix stays bd myconfig-x1ak.7.
+The live kernel/VMM matrix (a real VMM, not stubs) stays unrecorded.
 
 ### 2026-12-17 — bwrap orphan scan in doctor (F6, live)
 
@@ -141,8 +187,7 @@ WARN orphaned sandbox: pid 4961 (repo /tmp/orphan-repo) — a bwrap monitor died
 
 The stub-level `bwrap_orphans` / `bwrap_orphan_checks` unit tests cover
 the discovery over a fake `/proc` (ppid 1 + signature + repo bind; live
-sandbox with ppid != 1 invisible; foreign bwrap argv invisible). The full
-F7 matrix stays bd myconfig-x1ak.7.
+sandbox with ppid != 1 invisible; foreign bwrap argv invisible).
 
 ### 2026-12-17 — podman leftover sweep in doctor (F5, stub + live not-applicable)
 
@@ -152,4 +197,4 @@ podman binary` (never a FAIL). The stub-podman unit test
 (`podman_leftover_checks_reports_warn_per_container_and_ok_when_clean`)
 covers the two leftovers → WARN per container with
 `remove with: podman rm -f <name>` and the clean list → OK. A real
-podman host run stays bd myconfig-x1ak.7.
+podman host run stays unrecorded.

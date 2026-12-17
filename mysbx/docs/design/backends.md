@@ -1306,7 +1306,7 @@ What differs from `krun`, stated honestly:
 | --- | --- | --- |
 | VMM | libkrun, in-process (the launcher IS the VMM) | qemu-system, out-of-process |
 | kernel | libkrunfw's stock kernel, bundled | a PINNED nixpkgs kernel (`microvm-qemu.kernel`, a bzImage) |
-| virtiofs server | in-process, per `krun_add_virtiofs3` tag | one rootless virtiofsd per device, including root (`--sandbox none`); per-run sockets and Drop cleanup on ordinary exit/error paths, plus signal-death cleanup and `PDEATHSIG` on spawn (stub-tested; live matrix pending bd myconfig-x1ak.7, contract [detach.md](./detach.md) F1) |
+| virtiofs server | in-process, per `krun_add_virtiofs3` tag | one rootless virtiofsd per device, including root (`--sandbox none`); per-run sockets and Drop cleanup on ordinary exit/error paths, plus signal-death cleanup and `PDEATHSIG` on spawn (stub-tested; live VMM matrix unrecorded, contract [detach.md](./detach.md) F1) |
 | rootfs read-only flag | the virtiofs device's own ro flag | virtiofsd `--readonly` for the root and the ro stage device |
 | network = shared | TSI vsock proxy (D6) | SLiRP user mode (`-netdev user`), the qemu tier's model — the guest init configures the NIC statically (10.0.2.15/24, default route 10.0.2.2, DNS 10.0.2.3 — qemu's fixed SLiRP defaults), gated on the `MYSBX_MICROVM_NET` manifest marker (bd myconfig-k106), and rewrites the guest resolver to the SLiRP DNS proxy — the host's own nameservers are host-local and dead behind the NAT (bd myconfig-m0to); libslirp's upstream discovery reads the host resolv.conf through a `--ro-bind-try` in the qemu arm's bwrap wrap |
 | network = false | implicit vsock disabled — NO socket path | NO netdev at all; bwrap additionally `--unshare-net`s the chain |
@@ -1435,7 +1435,7 @@ signal after the guard — `tests/teardown.rs` in both crates proves it
 with stubs). The daemons and the VMM also carry
 `PR_SET_PDEATHSIG(SIGKILL)` armed at spawn, so a SIGKILL of the
 launcher takes them with it. The live matrix (a real VMM, not stubs)
-remains "no recorded acceptance" until bd myconfig-x1ak.7; contract:
+remains "no recorded acceptance"; contract:
 [detach.md](./detach.md) F1, stub-level evidence in
 [../detach-validation-log.md](../detach-validation-log.md).
 

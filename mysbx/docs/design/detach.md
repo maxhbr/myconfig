@@ -503,10 +503,12 @@ Decisions:
    | krun (direct) | the outer bwrap wrap carries the tie (decision 1), so the launcher/VM teardown becomes designed instead of incidental |
    | microvm-qemu, microvm-ch | the launchers install signal handlers so the `Daemons` guard runs on signal death and arm `PDEATHSIG` on virtiofsd/past at spawn (bd myconfig-x1ak.4); the cleanup note in [backends.md](./backends.md) stays "no recorded acceptance" until live validation |
 
-Live validation of the foreground-lifecycle matrix is tracked in
+Live validation of the foreground-lifecycle matrix is recorded in
 [`../detach-validation-log.md`](../detach-validation-log.md) (bd
-myconfig-x1ak.7). Implementation beads: the children of bd
-myconfig-x1ak.
+myconfig-x1ak.7): bubblewrap × {none, tmux, herdr} — terminal
+close, multiplexer detach, `kill -9` of the owning terminal — PASS;
+the VM and Podman backends remain unrecorded there. Implementation
+beads: the children of bd myconfig-x1ak.
 
 ## Implementation beads
 
