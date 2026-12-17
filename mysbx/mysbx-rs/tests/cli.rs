@@ -10345,7 +10345,7 @@ fn env_pairs(owned: &[(String, String)]) -> Vec<(&str, &str)> {
 
 #[test]
 fn doctor_probes_a_healthy_podman_gvisor_host_with_the_exact_argv() {
-    let (inv, _, sidecar) = fixture("doctor-gvisor-ok", &[]);
+    let (inv, repo, sidecar) = fixture("doctor-gvisor-ok", &[]);
     std::fs::write(sidecar.join("config.toml"), "backend = \"podman-gvisor\"\n").unwrap();
     let base = inv.cwd.parent().unwrap().to_path_buf();
     let record = base.join("podman-args");
@@ -10395,10 +10395,12 @@ fn doctor_probes_a_healthy_podman_gvisor_host_with_the_exact_argv() {
         image: "localhost/agent:latest",
         shell: "/bin/bash",
     };
+    let repo_id = mysbx::repo::fnv1a10(&repo.canonicalize().unwrap().to_string_lossy());
     let want = [
         mysbx::doctor::runtime_info_argv("runsc").join(" "),
         mysbx::doctor::image_id_argv("localhost/agent:latest").join(" "),
         mysbx::doctor::startup_probe_argv(&probe).join(" "),
+        mysbx::doctor::podman_leftovers_argv(&repo_id).join(" "),
         mysbx::doctor::endpoint_probe_argv(&probe, Some(spec), url).join(" "),
     ];
     let recorded = std::fs::read_to_string(&record).unwrap();
