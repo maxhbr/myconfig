@@ -1697,6 +1697,16 @@ in
               printf 'kill-server\n' >>"$state/server-kill"
               exit 0
               ;;
+          *" display-message "*)
+              # The live-server probe (`display-message -p '#{pid}'`): a
+              # server answers ONLY while the alive marker stands — a
+              # stale socket file with no live server must fail.
+              if [ -e "$state/alive" ]; then
+                  echo 1234
+                  exit 0
+              fi
+              exit 1
+              ;;
           *" has-session "*)
               [ -e "''${TMPDIR:-/tmp}/mysbx-reattach-stub/alive" ]
               ;;
@@ -1719,6 +1729,80 @@ in
               exit 0
               ;;
         esac
+      '';
+      # The spawn-record runner (detach.md F1, review finding on stale
+      # sockets): extracts the entry's server-start block (the
+      # `if ! tmux has-session ... fi` that sets `mux_server_spawned=1`)
+      # and replays it against the tmux stub. Prints `1` when the block
+      # recorded a spawn, `0` otherwise. With the alive marker the stub
+      # models a PRE-EXISTING live server; without it (even with a stale
+      # socket file present) the entry must record the spawn it makes.
+      spawnRunner = pkgs.writeShellScript "mysbx-reattach-spawn-runner" ''
+        set -u
+        entry="$1"
+        export PATH="${tmuxStub}/bin:${pkgs.bashInteractive}/bin:${pkgs.coreutils}/bin:$PATH"
+        rm -rf "''${TMPDIR:-/tmp}/mysbx-reattach-stub"
+        mkdir -p "''${TMPDIR:-/tmp}/mysbx-reattach-stub"
+        spawn="$(sed -n '/^if ! tmux has-session /,/^fi$/p' "$entry")"
+        [ -n "$spawn" ] || {
+          echo "cannot extract the server-start block" >&2
+          exit 99
+        }
+        prelude="$(sed -n '/^tmux() /p' "$entry")"
+        [ -n "$prelude" ] || {
+          echo "cannot extract the tmux() prelude" >&2
+          exit 98
+        }
+        export session=mysbx-test
+        export socket="''${TMPDIR:-/tmp}/mysbx-reattach-stub/socket"
+        export shell=/bin/sh
+        if [ -n "''${MYSBX_STUB_LIVE_SERVER:-}" ]; then
+          : >"''${TMPDIR:-/tmp}/mysbx-reattach-stub/alive"
+        fi
+        if [ -n "''${MYSBX_STUB_STALE_SOCKET:-}" ]; then
+          : >"$socket"
+        fi
+        # shellcheck disable=SC1090
+        unset mux_server_spawned
+        bash -c "set -o errexit
+        $prelude
+        $spawn
+        printf '%s' \"\''${mux_server_spawned:-0}\" > \"''${TMPDIR:-/tmp}/mysbx-reattach-stub/spawned\""
+        cat "''${TMPDIR:-/tmp}/mysbx-reattach-stub/spawned"
+      '';
+      # The aoe snapshot runner (detach.md F1, stale-socket finding):
+      # extracts aoe's own `aoe_alive()` and `aoe_snapshot_sockets()`
+      # probes and prints the pre-existing-live-server snapshot plus the
+      # alive verdict, against the tmux stub's alive marker (and a
+      # stale socket FILE placed in the per-user tmux dir).
+      aoeSnapshotRunner = pkgs.writeShellScript "mysbx-reattach-aoe-snapshot-runner" ''
+        set -u
+        entry="$1"
+        export PATH="${tmuxStub}/bin:${pkgs.coreutils}/bin:${pkgs.python3}/bin:${pkgs.bashInteractive}/bin:$PATH"
+        rm -rf "''${TMPDIR:-/tmp}/mysbx-reattach-stub"
+        mkdir -p "''${TMPDIR:-/tmp}/mysbx-reattach-stub/tmux-$(id -u)"
+        state="''${TMPDIR:-/tmp}/mysbx-reattach-stub"
+        if [ -n "''${MYSBX_STUB_LIVE_SERVER:-}" ]; then
+          : >"$state/alive"
+        fi
+        if [ -n "''${MYSBX_STUB_STALE_SOCKET:-}" ]; then
+          python3 -c 'import socket,sys; socket.socket(socket.AF_UNIX).bind(sys.argv[1])' "$state/tmux-$(id -u)/stale-socket"
+        fi
+        probe="$(sed -n '/^aoe_alive() ($/,/^)$/p' "$entry")"
+        [ -n "$probe" ] || {
+          echo "cannot extract the aoe_alive probe" >&2
+          exit 97
+        }
+        snapshot="$(sed -n '/^aoe_snapshot_sockets() ($/,/^)$/p' "$entry")"
+        [ -n "$snapshot" ] || {
+          echo "cannot extract the aoe_snapshot_sockets probe" >&2
+          exit 96
+        }
+        export TMUX_TMPDIR="$state"
+        bash -c "set -o errexit
+        $probe
+        $snapshot
+        aoe_snapshot_sockets"
       '';
       # The foreground-lifecycle runner (detach.md F1): replays the
       # gate's foreground branch (MYSBX_DETACHABLE unset) against the
@@ -2179,6 +2263,38 @@ in
         rc="''${result% *}"; killed="''${result#* }"
         [ "$killed" = 0 ] \
           || fail "fg teardown (k): a pre-existing server was killed (rc=$rc)"
+
+        # Review finding: server ownership must follow a LIVE server, not
+        # socket-file existence. (l) no live server + a STALE socket FILE
+        # present: the entry still spawns the server, so it must record
+        # mux_server_spawned=1 (a stale socket must not skip teardown).
+        for entry in "$tmux_entry" "$workmux_entry"; do
+          name="$(basename "$entry")"
+          result="$(TMPDIR="$PWD/tmpdir" MYSBX_STUB_STALE_SOCKET=1 ${spawnRunner} "$entry")" \
+            || fail "$name (l) stale socket: the spawn runner failed"
+          [ "$result" = 1 ] \
+            || fail "$name (l) stale socket: the entry did not record it spawned the server"
+          # (m) a LIVE pre-existing server present: the entry must NOT
+          # record a spawn (it must not kill that server).
+          result="$(TMPDIR="$PWD/tmpdir" MYSBX_STUB_LIVE_SERVER=1 ${spawnRunner} "$entry")" \
+            || fail "$name (m) live server: the spawn runner failed"
+          [ "$result" = 0 ] \
+            || fail "$name (m) live server: the entry recorded a spawn for a pre-existing server"
+        done
+        # (n) aoe's pre-existing snapshot counts only LIVE servers: a stale
+        # socket file is not "pre-existing" (teardown would skip the
+        # server aoe later starts on that path).
+        live="$(TMPDIR="$PWD/tmpdir" MYSBX_STUB_LIVE_SERVER=1 MYSBX_STUB_STALE_SOCKET=1 \
+          ${aoeSnapshotRunner} "$aoe_entry")" \
+          || fail "aoe (n) snapshot: the runner failed"
+        printf '%s\n' "$live" | grep -q 'stale-socket' \
+          || fail "aoe (n) snapshot: a live pre-existing server is not in the snapshot"
+        stale="$(TMPDIR="$PWD/tmpdir" MYSBX_STUB_STALE_SOCKET=1 \
+          ${aoeSnapshotRunner} "$aoe_entry")" \
+          || fail "aoe (n) stale snapshot: the runner failed"
+        if [ -n "$stale" ]; then
+          fail "aoe (n) snapshot: a stale socket file counted as a pre-existing server"
+        fi
 
         mkdir "$out"
       '';

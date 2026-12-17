@@ -1104,9 +1104,9 @@ fn bwrap_checks(checks: &mut Vec<Check>, share_net: bool) {
     checks.extend(bwrap_orphan_checks(&std::path::Path::new("/proc")));
 }
 
-/// One bwrap process whose cmdline carries the mysbx argv signature
-/// (`--clearenv --unshare-all`) and whose ppid is 1 — a sandbox whose
-/// supervisor died and was reparented to host init (detach.md F1).
+/// One bwrap process whose option segment carries the mysbx argv
+/// signature and whose ppid is 1 — a sandbox whose supervisor died
+/// and was reparented to host init (detach.md F1).
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct BwrapOrphan {
     pid: u32,
@@ -1126,11 +1126,29 @@ fn stat_ppid(stat: &str) -> Option<u32> {
     fields.next()?.parse::<u32>().ok()
 }
 
-/// Whether an argv is the bubblewrap argv of a mysbx run: `bwrap`'s
-/// `--clearenv` followed by `--unshare-all` (bwrap.rs builds both for
-/// every backend's argv). Any other bwrap invocation is not ours.
+/// The bwrap option segment of an argv: everything before the first
+/// `--` (the payload separator). Payload arguments after `--` are the
+/// payload's business, never a bwrap option.
+fn bwrap_options(argv: &[String]) -> &[String] {
+    match argv.iter().position(|a| a == "--") {
+        Some(i) => &argv[..i],
+        None => argv,
+    }
+}
+
+/// Whether an argv is the bubblewrap argv of a mysbx run: in the
+/// OPTION segment (before `--`), `bwrap`'s `--clearenv` + `--unshare-all`
+/// (bwrap.rs builds both for every backend's argv) plus the mysbx
+/// sandbox home tmpfs (`--tmpfs /mysbx-home`, `SANDBOX_HOME`). An
+/// unrelated bwrap whose payload arguments merely mention the flags is
+/// not ours.
 fn is_mysbx_bwrap_argv(argv: &[String]) -> bool {
-    argv.iter().any(|a| a == "--clearenv") && argv.iter().any(|a| a == "--unshare-all")
+    let opts = bwrap_options(argv);
+    let has = |flag: &str| opts.iter().any(|a| a == flag);
+    let sandbox_home_tmpfs = opts
+        .windows(2)
+        .any(|w| w[0] == "--tmpfs" && w[1] == "/mysbx-home");
+    has("--clearenv") && has("--unshare-all") && sandbox_home_tmpfs
 }
 
 /// The repo root named by a mysbx bwrap argv: the destination of a
@@ -1141,29 +1159,28 @@ fn is_mysbx_bwrap_argv(argv: &[String]) -> bool {
 /// the argv carries no such bind — conservative, no guessing from
 /// unrelated paths.
 fn argv_repo(chdir: &str, argv: &[String]) -> Option<String> {
+    let opts = bwrap_options(argv);
     let mut i = 0;
-    while i + 2 < argv.len() {
-        if argv[i] == "--bind" && argv[i + 2] == chdir {
+    while i + 2 < opts.len() {
+        if opts[i] == "--bind" && opts[i + 2] == chdir {
             return Some(chdir.to_owned());
-        }
-        if argv[i] == "--" {
-            break;
         }
         i += 1;
     }
     None
 }
 
-/// The `--chdir` target of a bwrap argv, if any.
+/// The `--chdir` target of a bwrap argv's option segment, if any.
 fn argv_chdir(argv: &[String]) -> Option<&str> {
-    argv.iter()
+    bwrap_options(argv)
+        .iter()
         .position(|a| a == "--chdir")
-        .and_then(|i| argv.get(i + 1))
+        .and_then(|i| bwrap_options(argv).get(i + 1))
         .map(String::as_str)
 }
 
 /// The orphaned bwrap sandboxes under `proc` (detach.md F1): exe
-/// basename `bwrap`, the mysbx argv signature, and ppid 1.
+/// basename `bwrap`, the mysbx option-segment signature, and ppid 1.
 fn bwrap_orphans(proc: &Path) -> Vec<BwrapOrphan> {
     let mut found = Vec::new();
     let Ok(entries) = std::fs::read_dir(proc) else {
@@ -3634,18 +3651,32 @@ mod tests {
     }
 
     #[test]
-    fn is_mysbx_bwrap_argv_requires_both_signature_flags() {
+    fn is_mysbx_bwrap_argv_requires_the_option_segment_signature() {
         let argv = |s: &str| -> Vec<String> { s.split_whitespace().map(str::to_owned).collect() };
         assert!(is_mysbx_bwrap_argv(&argv(
+            "bwrap --clearenv --unshare-all --tmpfs /mysbx-home --die-with-parent -- /bin/sh"
+        )));
+        // Missing the sandbox-home tmpfs: not a mysbx argv.
+        assert!(!is_mysbx_bwrap_argv(&argv(
             "bwrap --clearenv --unshare-all --die-with-parent -- /bin/sh"
         )));
-        assert!(!is_mysbx_bwrap_argv(&argv("bwrap --clearenv -- /bin/sh")));
         assert!(!is_mysbx_bwrap_argv(&argv(
-            "bwrap --unshare-all -- /bin/sh"
+            "bwrap --clearenv --tmpfs /mysbx-home -- /bin/sh"
         )));
-        // an unrelated bwrap sandbox elsewhere on the host
+        assert!(!is_mysbx_bwrap_argv(&argv(
+            "bwrap --unshare-all --tmpfs /mysbx-home -- /bin/sh"
+        )));
+        // Neither flag nor the tmpfs in the option segment: not ours.
         assert!(!is_mysbx_bwrap_argv(&argv(
             "bwrap --bind /x /x -- /bin/bash"
+        )));
+        // The same generic flags in PAYLOAD arguments (after `--`) must
+        // not make an unrelated bwrap look like a mysbx sandbox.
+        assert!(!is_mysbx_bwrap_argv(&argv(
+            "bwrap --bind /x /x -- /usr/bin/tool --clearenv --unshare-all"
+        )));
+        assert!(!is_mysbx_bwrap_argv(&argv(
+            "bwrap --bind /x /x -- /usr/bin/tool --tmpfs /mysbx-home"
         )));
     }
 
@@ -3728,6 +3759,8 @@ mod tests {
                 "bwrap",
                 "--clearenv",
                 "--unshare-all",
+                "--tmpfs",
+                "/mysbx-home",
                 "--bind",
                 "/home/u/proj",
                 "/home/u/proj",
@@ -3742,14 +3775,49 @@ mod tests {
             32,
             "/nix/store/x-bubblewrap/bin/bwrap",
             1,
-            &["bwrap", "--clearenv", "--unshare-all", "--", "/bin/sh"],
+            &[
+                "bwrap",
+                "--clearenv",
+                "--unshare-all",
+                "--tmpfs",
+                "/mysbx-home",
+                "--",
+                "/bin/sh",
+            ],
         );
         // a LIVE mysbx sandbox (ppid not 1) is not an orphan
         entry(
             33,
             "/nix/store/x-bubblewrap/bin/bwrap",
             500,
-            &["bwrap", "--clearenv", "--unshare-all", "--", "/bin/sh"],
+            &[
+                "bwrap",
+                "--clearenv",
+                "--unshare-all",
+                "--tmpfs",
+                "/mysbx-home",
+                "--",
+                "/bin/sh",
+            ],
+        );
+        // an orphan whose PAYLOAD (after `--`) mentions both flags: not
+        // a mysbx argv (the signature lives in the option segment only)
+        entry(
+            36,
+            "/nix/store/x-bubblewrap/bin/bwrap",
+            1,
+            &[
+                "bwrap",
+                "--bind",
+                "/x",
+                "/x",
+                "--",
+                "/usr/bin/tool",
+                "--clearenv",
+                "--unshare-all",
+                "--tmpfs",
+                "/mysbx-home",
+            ],
         );
         // an orphan that is not a mysbx argv
         entry(

@@ -116,7 +116,7 @@ writeShellApplication {
 
     ${muxLib.foregroundSignals ''
       mux_srv_pid="$(tmux display-message -p '#{pid}' 2>/dev/null || true)"
-      if [ -n "$mux_srv_pid" ]; then
+      if [ -n "$mux_srv_pid" ] && kill -0 "$mux_srv_pid" 2>/dev/null; then
           stop_mux_pid "$mux_srv_pid"
       else
           tmux kill-server 2>/dev/null || true
@@ -135,10 +135,11 @@ writeShellApplication {
     # the first `.` — a repo basename containing one would otherwise be
     # parsed as window.pane, and every `=$session` lookup would fail.
     if ! tmux has-session -t "=$session:" 2>/dev/null; then
-      # This entry starts the server itself when no server socket
-      # exists yet (detach.md F1); a pre-existing server (socket or
-      # session) is never killed.
-      if [ ! -S "$socket" ]; then
+      # This entry starts the server itself only when no LIVE server
+      # answers on the socket (a stale socket file left by a killed
+      # server proves nothing — detach.md F1); a pre-existing live
+      # server is never killed.
+      if ! tmux display-message -p '#{pid}' >/dev/null 2>&1; then
         mux_server_spawned=1
       fi
       tmux \

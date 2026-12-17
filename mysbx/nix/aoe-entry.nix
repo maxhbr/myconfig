@@ -121,14 +121,18 @@ writeShellApplication {
     # Teardown of the tmux server(s) THIS entry started (detach.md F1).
     # aoe may run its server on a configured socket name (see
     # aoe_alive), and a pre-existing server must survive. Record which
-    # socket files existed before the entry started anything, then kill
-    # only live servers on socket paths that did not exist before.
+    # sockets had a LIVE server before the entry started anything (a
+    # stale socket file left by a killed server proves nothing), then
+    # kill only live servers on socket paths that had none.
     mux_preexisting_sockets=""
     aoe_snapshot_sockets() (
         shopt -s dotglob nullglob
         for sock in "''${TMUX_TMPDIR:-/tmp}/tmux-$(id -u)"/*; do
-            [ -S "$sock" ] && printf '%s\n' "$sock"
+            [ -S "$sock" ] || continue
+            tmux -S "$sock" display-message -p '#{pid}' >/dev/null 2>&1 \
+                && printf '%s\n' "$sock"
         done
+        :
     )
     aoe_teardown() (
         shopt -s dotglob nullglob
@@ -138,7 +142,7 @@ writeShellApplication {
                 *"$sock"*) continue ;;
             esac
             srv_pid="$(tmux -S "$sock" display-message -p '#{pid}' 2>/dev/null || true)"
-            if [ -n "$srv_pid" ]; then
+            if [ -n "$srv_pid" ] && kill -0 "$srv_pid" 2>/dev/null; then
                 stop_mux_pid "$srv_pid"
             else
                 tmux -S "$sock" kill-server 2>/dev/null || true
