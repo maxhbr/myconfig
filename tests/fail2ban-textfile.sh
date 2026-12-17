@@ -7,8 +7,12 @@ trap 'rm -rf -- "$work"' EXIT
 client=$work/fail2ban-client
 metrics=$work/fail2ban.prom
 
-cat >"$client" <<'FIXTURE'
-#!/usr/bin/env bash
+{
+    # The build sandbox has no /usr/bin/env, and patchShebangs only sees
+    # files present at build time — point the fixture at the bash running
+    # this test.
+    printf '#!%s\n' "$(command -v bash)"
+    cat <<'FIXTURE'
 set -eu
 [[ $1 == status ]] || exit 2
 if (($# == 1)); then
@@ -34,6 +38,7 @@ printf 'Status for the jail: %s\n' "$2"
 printf '|- Filter\n|  |- Currently failed:\t0\n|  |- Total failed:\t%s\n|  `- File list:\t/example\n' "$failed"
 printf '`- Actions\n   |- Currently banned:\t%s\n   |- Total banned:\t%s\n   `- Banned IP list:\t\n' "$banned" "$total"
 FIXTURE
+} >"$client"
 chmod +x "$client"
 
 scrape() {
