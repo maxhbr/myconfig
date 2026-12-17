@@ -1,5 +1,6 @@
 #!/usr/bin/env nix-shell
 #! nix-shell -i bash -p nix jq git
+# shellcheck shell=bash
 
 # Generate the nix binary cache signing key pair for `<hostname>`, a host
 # that serves its store to other hosts via

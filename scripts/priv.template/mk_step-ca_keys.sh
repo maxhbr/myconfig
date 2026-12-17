@@ -1,5 +1,6 @@
 #!/usr/bin/env nix-shell
 #! nix-shell -i bash -p step-cli python311Packages.xkcdpass git
+# shellcheck shell=bash
 
 # Generate the internal Certificate Authority key material for the
 # step-ca instance on `<hostname>` (typically `vserver`). Run from the
