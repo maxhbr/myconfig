@@ -74,7 +74,17 @@ exec sleep 600
 /// nix build sandbox has no `ps` on PATH (the qemu twin's own
 /// finding), and /proc is the source `ps` would read anyway.
 fn pid_alive(pid: u32) -> bool {
-    std::path::Path::new(&format!("/proc/{pid}")).exists()
+    // A zombie (reparented child awaiting init's reap) is already dead
+    // the way the launcher is concerned: a SIGKILLed launcher leaves its
+    // children zombies, not running processes.
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).unwrap_or_default();
+    if stat.is_empty() {
+        return false;
+    }
+    let state = stat
+        .rsplit_once(')')
+        .and_then(|(_, rest)| rest.trim_start().chars().next());
+    !matches!(state, Some('Z') | Some('X'))
 }
 
 /// Read the stub's pidfile, retrying briefly: the stub records its
@@ -372,4 +382,173 @@ exec sleep 600
         "{stderr}"
     );
     assert!(no_runtime_dir(), "the runtime dir survived the refusal");
+}
+
+/// A stub CH that records its pid and sleeps: the launcher's CH
+/// child, so the tests can observe the wait loop and teardown.
+fn ch_stub(dir: &PathBuf) -> PathBuf {
+    let path = dir.join("ch-stub.sh");
+    let pidfile = dir.join("ch-stub.pid");
+    std::fs::write(
+        &path,
+        format!(
+            "#!/bin/sh
+echo $$ > {pidfile}
+exec sleep 600
+",
+            pidfile = pidfile.display()
+        ),
+    )
+    .expect("the CH stub script");
+    make_executable(&path);
+    path
+}
+
+/// Spawn the launcher (unlike `run_launcher`, which waits for its
+/// exit) so the test can signal it mid-run.
+fn spawn_launcher(
+    launcher: &std::path::Path,
+    virtiofsd: &std::path::Path,
+    passt: &std::path::Path,
+    ch: &std::path::Path,
+) -> std::process::Child {
+    let rootfs = stub_dir("rootfs");
+    let stage = stub_dir("stage");
+    Command::new(launcher)
+        .arg("--rootfs")
+        .arg(&rootfs)
+        .arg("--kernel")
+        .arg("/does/not/matter/bzImage")
+        .arg("--ro-device")
+        .arg(format!("stage-ro={}", stage.display()))
+        .arg("--manifest")
+        .arg(format!("{}/manifest", stage.display()))
+        .arg("--")
+        .arg("/bin/true")
+        .env("MYSBX_MICROVM_CH_VIRTIOFSD", virtiofsd)
+        .env("MYSBX_MICROVM_CH_PASST", passt)
+        .env("MYSBX_MICROVM_CH_CH", ch)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("the launcher runs")
+}
+
+unsafe extern "C" {
+    fn kill(pid: i32, sig: i32) -> i32;
+}
+
+const SIGHUP: i32 = 1;
+const SIGTERM: i32 = 15;
+const SIGKILL: i32 = 9;
+
+fn wait_pid_gone(pid: u32) {
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while pid_alive(pid) {
+        if Instant::now() > deadline {
+            panic!("the stub daemon (pid {pid}) survived the launcher's teardown");
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// A SIGTERM to the launcher itself: the handler sets the stop flag,
+/// the wait loop forwards TERM to CH, reaps it, and the run returns
+/// 128+15 = 143 — with the Daemons guard killing virtiofsd and
+/// sweeping the runtime dir (detach.md F1).
+#[test]
+fn a_sigterm_unwinds_through_the_daemons_guard() {
+    let _guard = suite_lock().lock().unwrap_or_else(|e| e.into_inner());
+    let dir = stub_dir("sigterm");
+    let virtiofsd = socket_stub(&dir, "virtiofsd");
+    let passt = socket_stub(&dir, "passt");
+    let ch = ch_stub(&dir);
+    let mut child = spawn_launcher(
+        PathBuf::from(env!("CARGO_BIN_EXE_mysbx-microvm-ch")).as_path(),
+        &virtiofsd,
+        &passt,
+        &ch,
+    );
+    let vfs_pid = read_pid(&dir.join("virtiofsd-stub.pid")).expect("virtiofsd stub pid");
+    let passt_pid = read_pid(&dir.join("passt-stub.pid")).expect("passt stub pid");
+    let ch_pid = read_pid(&dir.join("ch-stub.pid")).expect("ch stub pid");
+    unsafe {
+        kill(child.id() as i32, SIGTERM);
+    }
+    let status = child.wait().expect("the launcher exits");
+    // The launcher re-raises the caught signal after the guard ran, so
+    // the parent sees a genuine signal death (the shell's 128+signum).
+    assert_eq!(
+        std::os::unix::process::ExitStatusExt::signal(&status),
+        Some(SIGTERM),
+        "the launcher dies by the caught signal"
+    );
+    wait_pid_gone(vfs_pid);
+    wait_pid_gone(passt_pid);
+    wait_pid_gone(ch_pid);
+    assert!(no_runtime_dir(), "the runtime dir survived the signal");
+}
+
+/// The same unwind for SIGHUP (the terminal closing): the launcher
+/// dies by the caught signal after the guard ran (detach.md F1).
+#[test]
+fn a_sighup_unwinds_through_the_daemons_guard() {
+    let _guard = suite_lock().lock().unwrap_or_else(|e| e.into_inner());
+    let dir = stub_dir("sighup");
+    let virtiofsd = socket_stub(&dir, "virtiofsd");
+    let passt = socket_stub(&dir, "passt");
+    let ch = ch_stub(&dir);
+    let mut child = spawn_launcher(
+        PathBuf::from(env!("CARGO_BIN_EXE_mysbx-microvm-ch")).as_path(),
+        &virtiofsd,
+        &passt,
+        &ch,
+    );
+    let vfs_pid = read_pid(&dir.join("virtiofsd-stub.pid")).expect("virtiofsd stub pid");
+    unsafe {
+        kill(child.id() as i32, SIGHUP);
+    }
+    let status = child.wait().expect("the launcher exits");
+    assert_eq!(
+        std::os::unix::process::ExitStatusExt::signal(&status),
+        Some(SIGHUP),
+        "the launcher dies by the caught signal"
+    );
+    wait_pid_gone(vfs_pid);
+    assert!(no_runtime_dir(), "the runtime dir survived SIGHUP");
+}
+
+/// A SIGKILL to the launcher cannot run the guard: the child
+/// `PR_SET_PDEATHSIG` armed at spawn must take the daemons with it
+/// (detach.md F1 — the kernel-forced backstop).
+#[test]
+fn a_sigkilled_launcher_leaves_no_daemon_via_pdeathsig() {
+    let _guard = suite_lock().lock().unwrap_or_else(|e| e.into_inner());
+    let dir = stub_dir("sigkill");
+    let virtiofsd = socket_stub(&dir, "virtiofsd");
+    let passt = socket_stub(&dir, "passt");
+    let ch = ch_stub(&dir);
+    let mut child = spawn_launcher(
+        PathBuf::from(env!("CARGO_BIN_EXE_mysbx-microvm-ch")).as_path(),
+        &virtiofsd,
+        &passt,
+        &ch,
+    );
+    let vfs_pid = read_pid(&dir.join("virtiofsd-stub.pid")).expect("virtiofsd stub pid");
+    let passt_pid = read_pid(&dir.join("passt-stub.pid")).expect("passt stub pid");
+    let ch_pid = read_pid(&dir.join("ch-stub.pid")).expect("ch stub pid");
+    let launcher_pid = child.id();
+    unsafe {
+        kill(child.id() as i32, SIGKILL);
+    }
+    let _ = child.wait();
+    wait_pid_gone(vfs_pid);
+    wait_pid_gone(passt_pid);
+    wait_pid_gone(ch_pid);
+    // SIGKILL cannot run the guard: the runtime dir stays behind (the
+    // test's own cleanup, so the neighbouring `no_runtime_dir`
+    // assertion is not tripped by it).
+    let _ = std::fs::remove_dir_all(
+        std::env::temp_dir().join(format!("mysbx-microvm-ch-{launcher_pid}")),
+    );
 }

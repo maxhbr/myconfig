@@ -115,3 +115,15 @@ A capturing stub of the gate (tmux stub `kill-server` counter) also
 verifies the same two cases in the `mysbx-reattach-loop-test` check
 (scenarios (j)/(k)). The full terminal-close / mux-detach matrix stays
 bd myconfig-x1ak.7.
+
+### 2026-12-17 — microvm launcher signal-death cleanup (F4, stub-level)
+
+Host: `(none)`, kernel 6.12.122. Both launchers (`microvm-qemu-rs`,
+`microvm-ch-rs`) tested with daemon/CH stubs in `tests/teardown.rs`:
+
+| case | launcher fate | daemons after | runtime dir |
+| --- | --- | --- | --- |
+| SIGTERM / SIGHUP to launcher | dies by the caught signal (shell 128+signum) | PASS — gone via the guard, `Daemons::drop` | PASS — swept |
+| SIGKILL to launcher | killed | PASS — gone via `PR_SET_PDEATHSIG` | left behind (no guard can run) |
+
+The live kernel/VMM matrix stays bd myconfig-x1ak.7.
