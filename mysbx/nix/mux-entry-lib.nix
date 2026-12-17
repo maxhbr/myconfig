@@ -103,12 +103,83 @@
     export SHELL="$shell"
   '';
 
+  # The foreground signal handling of every entry (detach.md F1).
+  # Sourced BEFORE any multiplexer server is started so a
+  # TERM/INT/HUP during the entry's pre-start still runs the teardown
+  # of a server the entry spawned. The detached run
+  # (MYSBX_DETACHABLE=1, B7) leaves the signals at their defaults.
+  # `teardown` is the shell snippet stopping the multiplexer server
+  # this entry spawned (TERM, bounded grace, KILL); entries set
+  # `mux_server_spawned=1` only when they started the server.
+  foregroundSignals = teardown: ''
+    # mysbx:foreground-signals-begin
+    if [ "''${MYSBX_DETACHABLE:-}" != "1" ]; then
+        mux_sig=""
+        mux_client_pid=""
+        # Grace bound before escalating a stubborn child: 30 x 0.1s.
+        MUX_GRACE_TENTHS=30
+        # TERM, bounded wait, then KILL. `-0` fails once the process
+        # is gone; a `disown`ed process can still linger as a zombie,
+        # so a /proc state of Z counts as gone too.
+        # shellcheck disable=SC2329 # invoked indirectly through stop_mux_server
+        stop_mux_pid() {
+            local pid="$1" i stat st
+            [ -n "$pid" ] || return 0
+            kill -TERM "$pid" 2>/dev/null || return 0
+            i=0
+            while [ "$i" -lt "$MUX_GRACE_TENTHS" ]; do
+                if ! kill -0 "$pid" 2>/dev/null; then
+                    wait "$pid" 2>/dev/null || true
+                    return 0
+                fi
+                stat="$(cat "/proc/$pid/stat" 2>/dev/null || true)"
+                if [ -n "$stat" ]; then
+                    st="''${stat##*) }"
+                    if [ "''${st%% *}" = Z ]; then
+                        wait "$pid" 2>/dev/null || true
+                        return 0
+                    fi
+                fi
+                sleep 0.1
+                i=$((i + 1))
+            done
+            kill -KILL "$pid" 2>/dev/null || true
+            wait "$pid" 2>/dev/null || true
+        }
+        # shellcheck disable=SC2329 # called from the gate's foreground branch
+        stop_mux_server() {
+            if [ "''${mux_server_spawned:-0}" = 1 ]; then
+                ${teardown}
+            fi
+        }
+        # Before the gate starts a client (the entry's pre-start), a
+        # trapped signal ends the run at once, tearing down a server
+        # this entry already spawned. Once the client runs, the signal
+        # is forwarded to it and the gate waits out the grace.
+        mux_on_signal() {
+            mux_sig="$1"
+            if [ -z "$mux_client_pid" ]; then
+                stop_mux_server
+                case "$1" in
+                    HUP) exit 129 ;;
+                    INT) exit 130 ;;
+                    *) exit 143 ;;
+                esac
+            fi
+        }
+        trap 'mux_on_signal TERM' TERM
+        trap 'mux_on_signal INT' INT
+        trap 'mux_on_signal HUP' HUP
+    fi
+    # mysbx:foreground-signals-end
+  '';
+
   # The reattach loop of a detached run (../docs/design/detach.md
-  # B7): with `MYSBX_DETACHABLE=1` the entry loops instead of
-  # exec'ing its client, so the multiplexer's own detach does not end
-  # the sandbox. Without the variable the entry behaves exactly as
-  # before — the `else` branch carries the entry's original exec line
-  # verbatim (../docs/design/cli.md D8).
+  # B7): with `MYSBX_DETACHABLE=1` the entry loops instead of exec'ing
+  # its client, so the multiplexer's own detach does not end the sandbox.
+  # Without the variable the entry runs the client as a child behind
+  # the `foregroundSignals` traps and tears down a multiplexer server
+  # THIS entry spawned (../docs/design/detach.md F1, ../docs/design/cli.md D8).
   #
   # Decisions:
   #   * `attach` runs in the foreground WITHOUT exec — the loop must
@@ -131,11 +202,21 @@
   #   * Any non-`q` answer reattaches.
   #   * No SIGWINCH trap: a trapped WINCH interrupts `read` and would
   #     conflate with EOF (ending the sandbox on mysbx attach).
+  #   * Foreground (MYSBX_DETACHABLE unset): the client runs in a
+  #     subshell with the default dispositions restored (`&` would
+  #     leave SIGINT/SIGQUIT ignored), the trapped signal is forwarded
+  #     to the client, which gets the bounded grace before SIGKILL.
   detachableLoop =
     {
       attach,
+      # The foreground client as an executable command (not a shell
+      # function name): the gate runs it in a subshell after `unset -f
+      # attach_fn`. Defaults to `attach` (external-command entries).
+      foregroundAttach ? attach,
+      # Shell function name the foreground subshell drops before
+      # exec'ing (tmux/workmux define a `tmux()` wrapper function).
+      attach_fn ? "",
       alive,
-      execLine,
     }:
     ''
       if [ "''${MYSBX_DETACHABLE:-}" = "1" ]; then
@@ -164,7 +245,32 @@
               fi
           done
       else
-          ${execLine}
+          : "''${mux_sig:=}"
+          # The client runs in a subshell with the default
+          # dispositions restored: a background `&` child of a
+          # non-interactive shell inherits SIGINT/SIGQUIT ignored, and
+          # a disposition survives `exec`. The subshell stays in the
+          # entry's process group (the terminal's foreground group),
+          # so ^C reaches the client directly too.
+          ( trap - INT QUIT TERM HUP; ${
+            lib.optionalString (attach_fn != "") "unset -f ${attach_fn};"
+          } exec ${foregroundAttach} ) <&0 &
+          mux_client_pid=$!
+          mux_rc=0
+          wait "$mux_client_pid" || mux_rc=$?
+          if [ -n "$mux_sig" ]; then
+              # Forward the signal the ENTRY caught to the client, then
+              # give it the bounded grace before KILL.
+              kill -s "$mux_sig" "$mux_client_pid" 2>/dev/null || true
+              stop_mux_pid "$mux_client_pid"
+              case "$mux_sig" in
+                  HUP) mux_rc=129 ;;
+                  INT) mux_rc=130 ;;
+                  *) mux_rc=143 ;;
+              esac
+          fi
+          stop_mux_server
+          exit "$mux_rc"
       fi
     '';
 }

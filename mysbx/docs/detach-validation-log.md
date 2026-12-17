@@ -99,3 +99,19 @@ gone.
 
 The full terminal-close / mux-detach / `kill -9`-of-terminal matrix and
 the per-backend spot checks remain unexecuted (bd myconfig-x1ak.7).
+
+### 2026-12-17 — foreground entry teardown (F3, entry-level)
+
+Host: `(none)`, kernel 6.12.122, inside a mysbx microvm-ch sandbox; the
+rendered `mysbx-tmux-entry` (`tmux 3.8`) run in a pty with a throwaway
+`TMUX_TMPDIR`, session `mysbx-repo`, then `SIGTERM` sent to the entry:
+
+| case | entry exit | tmux server after TERM |
+| --- | --- | --- |
+| server spawned by this entry | 143 (SIGTERM forwarded) | **PASS** — `no server running` |
+| pre-existing server (started before the entry) | 143 | **PASS** — server survived (`ls` still answers) |
+
+A capturing stub of the gate (tmux stub `kill-server` counter) also
+verifies the same two cases in the `mysbx-reattach-loop-test` check
+(scenarios (j)/(k)). The full terminal-close / mux-detach matrix stays
+bd myconfig-x1ak.7.

@@ -118,9 +118,46 @@ writeShellApplication {
         [ "$found" = 1 ]
     )
 
-    # In a foreground run the `exec` form applies: `aoe` owns the
-    # terminal and its exit code propagates unchanged
-    # (../docs/design/cli.md D8). In a detached run
+    # Teardown of the tmux server(s) THIS entry started (detach.md F1).
+    # aoe may run its server on a configured socket name (see
+    # aoe_alive), and a pre-existing server must survive. Record which
+    # socket files existed before the entry started anything, then kill
+    # only live servers on socket paths that did not exist before.
+    mux_preexisting_sockets=""
+    aoe_snapshot_sockets() (
+        shopt -s dotglob nullglob
+        for sock in "''${TMUX_TMPDIR:-/tmp}/tmux-$(id -u)"/*; do
+            [ -S "$sock" ] && printf '%s\n' "$sock"
+        done
+    )
+    aoe_teardown() (
+        shopt -s dotglob nullglob
+        for sock in "''${TMUX_TMPDIR:-/tmp}/tmux-$(id -u)"/*; do
+            [ -S "$sock" ] || continue
+            case "$mux_preexisting_sockets" in
+                *"$sock"*) continue ;;
+            esac
+            srv_pid="$(tmux -S "$sock" display-message -p '#{pid}' 2>/dev/null || true)"
+            if [ -n "$srv_pid" ]; then
+                stop_mux_pid "$srv_pid"
+            else
+                tmux -S "$sock" kill-server 2>/dev/null || true
+            fi
+        done
+    )
+
+    # Record whether this entry starts aoe's tmux server for the
+    # foreground teardown (detach.md F1): a pre-existing server is
+    # never killed.
+    ${muxLib.foregroundSignals "aoe_teardown"}
+    mux_preexisting_sockets="$(aoe_snapshot_sockets)"
+    if ! aoe_alive; then
+        mux_server_spawned=1
+    fi
+
+    # In a foreground run the gate runs the client as a child, traps
+    # TERM/INT/HUP, and when this entry started aoe's tmux server tears
+    # it down on exit or signal (detach.md F1). In a detached run
     # (`MYSBX_DETACHABLE=1`, detach.md B7) the gate loops instead, so
     # quitting the aoe TUI does not end the sandbox; aoe is re-run to
     # reattach. That a re-run of aoe reattaches to its server is the
@@ -128,7 +165,6 @@ writeShellApplication {
     ${muxLib.detachableLoop {
       attach = ''aoe "$@"'';
       alive = "aoe_alive";
-      execLine = ''exec aoe "$@"'';
     }}
   '';
 

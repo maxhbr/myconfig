@@ -119,7 +119,7 @@ let
   #
   # `agent start` must stay in this background subshell because a
   # foreground one blocks up to its 30 s readiness timeout before the
-  # `exec` below and leaves the TUI blank. It needs the pane's shell
+  # client starts and leaves the TUI blank. It needs the pane's shell
   # at its interactive prompt, so `agent_not_ready` right after the
   # create is expected and retried — at a 1 s cadence, never faster:
   # every `herdr` CLI costs mediated bind/connect tokens (nono
@@ -186,6 +186,11 @@ writeShellApplication {
   text = ''
     ${muxLib.requireSocketDir "mysbx-herdr-entry"}
     ${muxLib.pinShell (if payloadShell != null then payloadShell else lib.getExe bashInteractive)}
+    ${muxLib.foregroundSignals ''
+      # The server pid is only known when THIS entry started it
+      # (mux_server_spawned); stop_mux_pid gets the pid from the start.
+      stop_mux_pid "''${mux_server_pid:-}"
+    ''}
 
     # Fresh on every start, in the tmpfs HOME: a stale session config
     # is impossible, and nothing of the host's ~/.config/herdr is read.
@@ -207,7 +212,7 @@ writeShellApplication {
     ${muxLib.worktreesSibling "mysbx-herdr-entry"}
 
     # Point herdr's worktree root at the workmux sibling — placed here,
-    # before `exec`, so it is configured once at session start. Without
+    # before the client starts, so it is configured once at session start. Without
     # the sibling the key stays unset and herdr falls back to its own
     # default (`~/.herdr/worktrees`), the ephemeral tmpfs home.
     if [ -d "$worktrees" ]; then
@@ -240,8 +245,9 @@ writeShellApplication {
     # not retry. `herdr server` is the same headless server the TUI
     # attaches to (herdr 0.9.1 prints "you do not need `herdr server`"
     # when the TUI would do this itself); its output goes to herdr's own
-    # log file next to the sockets, and `disown` keeps it past the
-    # `exec`. The poll is bounded and the loop FALLS THROUGH either way:
+    # log file next to the sockets, and the entry's foreground teardown
+    # stops it on exit or signal (detach.md F1). The poll is bounded and
+    # the loop FALLS THROUGH either way:
     # if the server is up the TUI attaches to it, if it never came up
     # the TUI's own error is the honest failure, not a second one made up
     # here. Gate the START on the socket FILE (`-S`, a pure stat — no
@@ -268,10 +274,12 @@ writeShellApplication {
     # then covers the server's bootstrap (~25ms, verified against
     # 0.9.1) and lets the bucket refill; the API probes run at 1s
     # cadence, far below the refill rate, so they cannot starve the
-    # TUI that `exec`s right after.
+    # TUI that starts right after.
     if [ ! -S "$HOME/.config/herdr/herdr.sock" ]; then
+        mux_server_spawned=1
         herdr server >"$HOME/.config/herdr/herdr-server.log" 2>&1 &
-        disown $! || true
+        mux_server_pid=$!
+        disown "$mux_server_pid" || true
     fi
     for _ in $(seq 1 50); do
         [ -S "$HOME/.config/herdr/herdr.sock" ] && break
@@ -314,9 +322,9 @@ writeShellApplication {
         ${relocationTail}
     ) >/dev/null 2>&1 &
 
-    # In a foreground run the `exec` form applies: `herdr` owns the
-    # terminal and its exit code propagates unchanged
-    # (../docs/design/cli.md D8). In a detached run
+    # In a foreground run the gate runs the client as a child, traps
+    # TERM/INT/HUP, and when this entry started the herdr server tears
+    # it down on exit or signal (detach.md F1). In a detached run
     # (`MYSBX_DETACHABLE=1`, ../docs/design/detach.md B7) the gate
     # loops instead, so leaving the herdr client does not end the
     # sandbox. Liveness is the same API probe the readiness poll above
@@ -325,7 +333,6 @@ writeShellApplication {
     ${muxLib.detachableLoop {
       attach = ''herdr "$@"'';
       alive = "herdr workspace list >/dev/null 2>&1";
-      execLine = ''exec herdr "$@"'';
     }}
   '';
 

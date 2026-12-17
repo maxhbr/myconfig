@@ -1680,7 +1680,18 @@ in
               else
                   : >"$alive_file"
               fi
+              if [ -n "''${MYSBX_STUB_ATTACH_SLEEP:-}" ]; then
+                  sleep "$MYSBX_STUB_ATTACH_SLEEP" &
+                  sp=$!
+                  trap 'kill "$sp" 2>/dev/null; exit 143' TERM
+                  wait "$sp"
+              fi
               exit "''${MYSBX_STUB_ATTACH_EXIT:-0}"
+              ;;
+          *" kill-server "*)
+              mkdir -p "$state"
+              printf 'kill-server\n' >>"$state/server-kill"
+              exit 0
               ;;
           *" has-session "*)
               [ -e "''${TMPDIR:-/tmp}/mysbx-reattach-stub/alive" ]
@@ -1705,6 +1716,51 @@ in
               ;;
         esac
       '';
+      # The foreground-lifecycle runner (detach.md F1): replays the
+      # gate's foreground branch (MYSBX_DETACHABLE unset) against the
+      # stub. `mux_server_spawned` is exported by the caller (1 = this
+      # entry started the server, unset = pre-existing). Prints
+      # `<rc> <kill-server-called>`, and for the TERM mode sends TERM
+      # to the entry after a short settle. The stub's `sleep`able
+      # attach-session (MYSBX_STUB_ATTACH_SLEEP) keeps the client alive
+      # so the trap path is the one exercised.
+      fgTermRunner = pkgs.writeShellScript "mysbx-reattach-fg-term-runner" ''
+        set -u
+        entry="$1"
+        export PATH="${tmuxStub}/bin:${pkgs.bashInteractive}/bin:${pkgs.coreutils}/bin:$PATH"
+        rm -rf "''${TMPDIR:-/tmp}/mysbx-reattach-stub"
+        gate="$(sed -n '/^if \[ "''${MYSBX_DETACHABLE:-}" = "1" \]; then$/,/^fi$/p' "$entry")"
+        [ -n "$gate" ] || {
+          echo "cannot extract the gate block" >&2
+          exit 99
+        }
+        prelude="$(sed -n '/^tmux() /p' "$entry")"
+        [ -n "$prelude" ] || {
+          echo "cannot extract the tmux() prelude" >&2
+          exit 98
+        }
+        signals="$(sed -n '/^# mysbx:foreground-signals-begin$/,/^# mysbx:foreground-signals-end$/p' "$entry")"
+        [ -n "$signals" ] || {
+          echo "cannot extract the foregroundSignals block" >&2
+          exit 97
+        }
+        export session=mysbx-test
+        export socket="''${TMPDIR:-/tmp}/mysbx-reattach-stub/socket"
+        export mux_server_spawned="''${mux_server_spawned:-}"
+        export MYSBX_STUB_ATTACH_SLEEP=30
+        MYSBX_DETACHABLE="" bash -c "set -o errexit
+        $signals
+        $prelude
+        $gate" &
+        child=$!
+        sleep 0.5
+        kill -TERM "$child"
+        wait "$child"
+        rc=$?
+        killed=0
+        [ -f "''${TMPDIR:-/tmp}/mysbx-reattach-stub/server-kill" ] && killed=1
+        printf '%s %s' "$rc" "$killed"
+      '';
       # The runner replays one entry's extracted gate block against
       # the stub with a given stdin and environment, and prints
       # `<rc> <count>' for the scenario assertions below.
@@ -1727,6 +1783,11 @@ in
           echo "cannot extract the tmux() prelude" >&2
           exit 98
         }
+        signals="$(sed -n '/^# mysbx:foreground-signals-begin$/,/^# mysbx:foreground-signals-end$/p' "$entry")"
+        [ -n "$signals" ] || {
+          echo "cannot extract the foregroundSignals block" >&2
+          exit 97
+        }
         export session=mysbx-test
         export socket="''${TMPDIR:-/tmp}/mysbx-reattach-stub/socket"
         # The gate's stderr (the prompt) passes through to the
@@ -1735,6 +1796,7 @@ in
         # errexit is the D8 propagation under test in scenario (e).
         printf '%s' "$stdin" \
           | MYSBX_DETACHABLE=''${MYSBX_DETACHABLE:-} bash -c "set -o errexit
+        $signals
         $prelude
         $gate"
         rc=$?
@@ -1935,8 +1997,9 @@ in
           scenario "$entry" "$name (b) q" $'q\n' 1 0 1 yes
           # (c) EOF (the dtach master died) ends the run like q.
           scenario "$entry" "$name (c) EOF" "" 1 0 1 yes
-          # (d) without the variable the gate execs the client; the
-          # stub's exit code must propagate (cli.md D8).
+          # (d) without the variable the foreground branch runs the
+          # client as a child; the stub's exit code must propagate
+          # (cli.md D8).
           MYSBX_STUB_ATTACH_EXIT=42 \
             scenario "$entry" "$name (d) unset" "" "" 42 1 no
           # (e) a failing attach under the variable ends the run with
@@ -2031,15 +2094,29 @@ in
           || fail "the tmux and workmux gate blocks drifted apart"
 
         # Static presence of the same fragment in aoe and herdr: the
-        # plain-path exec line survives verbatim and the gate names
-        # the entry's own attach and liveness probe. aoe's probe is
-        # the every-socket `aoe_alive()` (bd myconfig-7ioq.15), so it
-        # is pinned by its signature pieces — the probe function
-        # call in the gate, the per-user tmux dir glob, and the
-        # per-socket `ls`. The live reattach is the bead's manual
-        # acceptance.
-        grep -qF 'exec aoe "$@"' "$aoe_entry" \
-          || fail "the aoe entry lost its plain-path exec line"
+        # gate names the entry's own attach and liveness probe, the
+        # foreground teardown is wired (detach.md F1), and aoe's probe is
+        # the every-socket `aoe_alive()` (bd myconfig-7ioq.15), pinned by
+        # its signature pieces — the probe function call in the gate, the
+        # per-user tmux dir glob, and the per-socket `ls`. The live
+        # reattach is the bead's manual acceptance.
+        for e in "$aoe_entry" "$herdr_entry"; do
+          name="$(basename "$e")"
+          sed -n '/^if \[ "''${MYSBX_DETACHABLE:-}" = "1" \]; then$/,/^fi$/p' "$e" \
+            | grep -qF 'stop_mux_server' \
+            || fail "$name: the gate has no foreground teardown call"
+          grep -qF "trap 'mux_on_signal TERM' TERM" "$e" \
+            || fail "$name: the entry has no TERM trap"
+          grep -qF "trap 'mux_on_signal INT' INT" "$e" \
+            || fail "$name: the entry has no INT trap"
+          grep -qF "trap 'mux_on_signal HUP' HUP" "$e" \
+            || fail "$name: the entry has no HUP trap"
+          if grep -qE '^[[:space:]]*exec ' <(sed -n '/^if \[ "''${MYSBX_DETACHABLE:-}" = "1" \]; then$/,/^fi$/p' "$e"); then
+            fail "$name: the gate still execs a client in the foreground branch"
+          fi
+          grep -qF 'mux_server_spawned' "$e" \
+            || fail "$name: the entry never records whether it spawned the server"
+        done
         # The gate names the probe; the probe itself lives in the
         # entry body (outside the gate block), pinned by its glob and
         # its per-socket `ls`.
@@ -2053,13 +2130,51 @@ in
         sed -n '/^if \[ "''${MYSBX_DETACHABLE:-}" = "1" \]; then$/,/^fi$/p' "$aoe_entry" \
           | grep -qF "$prompt" \
           || fail "the aoe gate does not contain: $prompt"
-        grep -qF 'exec herdr "$@"' "$herdr_entry" \
-          || fail "the herdr entry lost its plain-path exec line"
         for s in 'herdr "$@"' 'herdr workspace list >/dev/null 2>&1' "$prompt"; do
           sed -n '/^if \[ "''${MYSBX_DETACHABLE:-}" = "1" \]; then$/,/^fi$/p' "$herdr_entry" \
             | grep -qF "$s" \
             || fail "the herdr gate does not contain: $s"
         done
+
+        # The aoe and herdr entries' foreground teardown wiring (detach.md
+        # F1): the key pieces live in the rendered entries. The herdr
+        # entry spawns its server explicitly (mux_server_spawned + pid),
+        # the aoe entry snapshots pre-existing tmux sockets before start.
+        grep -qF 'mux_server_spawned=1' "$herdr_entry" \
+          || fail "the herdr entry no longer records a server it spawned"
+        grep -qF 'mux_server_pid=$!' "$herdr_entry" \
+          || fail "the herdr entry no longer records the spawned server pid"
+        grep -qF 'stop_mux_pid "''${mux_server_pid:-}"' "$herdr_entry" \
+          || fail "the herdr entry's teardown does not stop the spawned server"
+        grep -qF 'aoe_snapshot_sockets' "$aoe_entry" \
+          || fail "the aoe entry no longer snapshots pre-existing sockets"
+        grep -qF 'aoe_teardown' "$aoe_entry" \
+          || fail "the aoe entry lost its teardown"
+        # The tmux-entry foreground check (j)/(k) already replay the
+        # spawn flag and the TERM path; the herdr/aoe entries share the
+        # same `foregroundSignals` fragment, pinned via the markers.
+        for e in "$tmux_entry" "$workmux_entry" "$aoe_entry" "$herdr_entry"; do
+          name="$(basename "$e")"
+          grep -qF 'mysbx:foreground-signals-begin' "$e" \
+            || fail "$name: foregroundSignals fragment missing"
+        done
+
+        # Foreground teardown (detach.md F1): (j) the entry SPAWNED the
+        # server → the gate runs the teardown on client exit; (k) a
+        # pre-existing server is NOT killed. On the tmux entry the
+        # teardown is `tmux kill-server`, recorded by the stub.
+        result="$(MYSBX_STUB_ATTACH_EXIT=0 TMPDIR="$PWD/tmpdir" mux_server_spawned=1 \
+          ${fgTermRunner} "$tmux_entry")" \
+          || fail "fg teardown (j): the runner failed"
+        rc="''${result% *}"; killed="''${result#* }"
+        [ "$killed" = 1 ] \
+          || fail "fg teardown (j): spawned server not torn down on TERM (rc=$rc)"
+        result="$(MYSBX_STUB_ATTACH_EXIT=0 TMPDIR="$PWD/tmpdir" mux_server_spawned= \
+          ${fgTermRunner} "$tmux_entry")" \
+          || fail "fg teardown (k): the runner failed"
+        rc="''${result% *}"; killed="''${result#* }"
+        [ "$killed" = 0 ] \
+          || fail "fg teardown (k): a pre-existing server was killed (rc=$rc)"
 
         mkdir "$out"
       '';
