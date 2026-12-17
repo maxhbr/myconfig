@@ -5,7 +5,8 @@ SPDX-License-Identifier: MIT
 
 # Design: detached runs — a sandbox that keeps running without a terminal
 
-Status: agreed design (bd myconfig-7ioq; acceptance: myconfig-7ioq.1).
+Status: agreed design (bd myconfig-7ioq; acceptance: myconfig-7ioq.1;
+foreground lifecycle: F1, bd myconfig-x1ak.1).
 Current dispatch accepts detach on bubblewrap, nono, direct krun and
 microvm-qemu, and refuses both modes on both Podman backends. The
 required live matrix has not been recorded; acceptance by the CLI is
@@ -42,8 +43,9 @@ foreground process:
 - The multiplexer entries (`nix/*-entry.nix`) end in
   `exec tmux attach` / `exec herdr` / `exec aoe`.
 - So a multiplexer detach ends the client, the payload, the sandbox and
-  with it the multiplexer server. Closing the terminal does the same
-  through `SIGHUP`.
+  with it the multiplexer server. Closing the terminal does the same —
+  gracefully when the entry can tear its server down, kernel-forced
+  otherwise (F1).
 - Default multiplexer sockets are guest/sandbox local. Tmux normally
   uses `/mysbx-home/.mysbx-tmux`; Podman-krun uses `/dev/shm/mysbx-tmux`.
   Herdr has a separate API directory that trusted state/mount settings
@@ -206,10 +208,10 @@ The inner mysbx **waits** for the backend instead of `exec`'ing it (the
   roots, waypipe client) is cleaned up after the run, which an exec
   cannot do;
 - the inner mysbx IS the parent that lives as long as the run, and
-  the sandbox is tied to it: the backend argv of a detached-inner
-  run carries `--die-with-parent` (the pid-namespace payload dies
-  with the bwrap supervisor; the foreground argv stays
-  byte-identical), and the waypipe client is tied by `PDEATHSIG`.
+  the sandbox is tied to it: the backend argv carries
+  `--die-with-parent` (the pid-namespace payload dies with the bwrap
+  supervisor — F1 makes this tie unconditional, so a foreground run
+  carries it too), and the waypipe client is tied by `PDEATHSIG`.
 
 Signals in the inner mysbx: `SIGINT`, `SIGQUIT` and `SIGTSTP` are
 ignored. They come from the pty and belong to the payload, which is in
@@ -312,7 +314,7 @@ itself.
 
 The argv of a detached run therefore carries `MYSBX_DETACHABLE=1`, set
 after `[env]` like `TMUX_TMPDIR`, so no configuration layer can set or
-unset it. Foreground runs do not carry it; their argv stays byte-identical.
+unset it. Foreground runs do not carry the mark.
 
 With the variable set, the entries do not `exec` their client. They
 loop: attach; when the client returns and the server still has a
@@ -432,6 +434,80 @@ on `PATH`. An unpinned, missing or non-executable dtach makes
 `--detach`, `--detachable` and `attach` fail with `70` naming the
 variable; other runs are unaffected.
 
+### F1: A foreground sandbox dies with its owning terminal
+
+The foreground contract is that a sandbox lives only as long as the
+terminal that owns it. Closing the terminal — or a terminal crash, or
+`kill -9` of the owning process — ends the sandbox, gracefully when
+possible and kernel-forced otherwise. A multiplexer detach inside a
+foreground run ends the run too. `--detach` and `--detachable` are the
+OPPOSITE contract (B1–B10: the sandbox survives the terminal by design)
+and stay untouched. This decision supersedes the sentence in "The
+problem" that claimed closing the terminal ends the sandbox through
+`SIGHUP`; it was false, and it answers bd myconfig-7ioq.21.
+
+The leak has two layers:
+
+- **No supervisor tie.** `mysbx-rs/src/bwrap.rs` armed
+  `--die-with-parent` only for a detached-inner or task run; the
+  foreground `RunMode::Exec` ends in `exec` of the backend, so no
+  mysbx process remains to clean up, and the pid-namespace init is
+  reparented to host init when the bwrap monitor dies. The tie is the
+  backstop that also covers terminal crashes and `kill -9`.
+- **A daemonized multiplexer server.** The entries start their server
+  detached (`nix/herdr-entry.nix` starts `herdr server` with `&` +
+  `disown` when the socket is absent; herdr's server ignores `SIGHUP`;
+  tmux's `new-session -d` starts its server the same daemonized way),
+  and the foreground branch of `detachableLoop`
+  (`nix/mux-entry-lib.nix`) is a bare `exec` of the client. On a
+  normal multiplexer detach the client exits and the server holds the
+  pid namespace alive.
+
+Decisions:
+
+1. **Every run carries the supervisor tie.** `--die-with-parent` is
+   armed unconditionally — `bwrap.rs` (bubblewrap and nono, via the
+   bwrap root segment) and the direct-VM outer bwrap argv in
+   `lib.rs`. This covers every run mode; the old "foreground argv
+   stays byte-identical" invariant is deliberately dropped, and argv
+   golden tests are updated with the change.
+
+   | run mode | parent | tie verdict |
+   | --- | --- | --- |
+   | foreground `RunMode::Exec` | the terminal's shell/process | armed — the backstop for terminal close, crash and `kill -9` |
+   | `run --result` | mysbx waits (same situation as the detached inner) | armed |
+   | `gui` | the setsid'd waiter | armed |
+   | `once` | mysbx-once waits | armed |
+   | task, detached-inner | `task_dir`; dtach inner | armed (already carried it) |
+   | doctor probes | probe spawns the backend | already armed, unchanged |
+
+2. **The entries tear down the server they started, gracefully
+   first.** The foreground branch of `detachableLoop` traps
+   `TERM`/`INT`/`HUP`, runs the client as a child instead of `exec`,
+   and on client exit or signal terminates *only a server this entry
+   spawned* — a pre-existing socket or session is never killed. The
+   teardown sends `SIGTERM` first, waits a bounded grace period, and
+   escalates with stronger signals (up to `SIGKILL`) if the server
+   survives. Payloads get a shutdown chance; the tie from (1) is the
+   kernel-forced backstop. There is no graceful promise beyond the
+   entry-owned multiplexer server: an arbitrary payload (a bare shell,
+   `run -- CMD`, an agent that ignores `SIGTERM`) ends through the
+   tie.
+
+3. **Per-backend orphan contract.**
+
+   | backend | contract |
+   | --- | --- |
+   | bubblewrap, nono | supervisor tie on every run (decision 1); pre-fix and future orphans found by doctor's ppid-1 scan (bd myconfig-x1ak.6) |
+   | podman-gvisor, podman-krun | cannot be tied to the pane (conmon daemonizes; `--detach` is already refused on both, bd myconfig-cad); leftovers are identified by the stable `mysbx.repo=<fnv1a10>` label (`mysbx-rs/src/podman_gvisor.rs`) and reported by doctor with the remove command, never auto-removed (bd myconfig-x1ak.5) |
+   | krun (direct) | the outer bwrap wrap carries the tie (decision 1), so the launcher/VM teardown becomes designed instead of incidental |
+   | microvm-qemu, microvm-ch | the launchers install signal handlers so the `Daemons` guard runs on signal death and arm `PDEATHSIG` on virtiofsd/past at spawn (bd myconfig-x1ak.4); the cleanup note in [backends.md](./backends.md) stays "no recorded acceptance" until live validation |
+
+Live validation of the foreground-lifecycle matrix is tracked in
+[`../detach-validation-log.md`](../detach-validation-log.md) (bd
+myconfig-x1ak.7). Implementation beads: the children of bd
+myconfig-x1ak.
+
 ## Implementation beads
 
 Children of bd myconfig-7ioq, in dependency order: `.1` accept this
@@ -440,6 +516,11 @@ mount refusal (B8); `.4` `--detach` (B2, B4, B10); `.5` `attach` and
 `--detachable`; `.6` inner-multiplexer reattach loop (B7); `.7` `status`,
 `session destroy`, `doctor` (B9); `.8` live validation per backend,
 blocked by myconfig-cad for podman.
+
+Foreground lifecycle (F1): bd myconfig-x1ak — `.1` this record, `.2`
+supervisor tie, `.3` entry server teardown, `.4` microvm signal-death
+cleanup, `.5` podman doctor sweep, `.6` bwrap orphan scan, `.7` live
+validation.
 
 ## Open follow-ups
 
