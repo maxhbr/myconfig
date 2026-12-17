@@ -127,3 +127,19 @@ Host: `(none)`, kernel 6.12.122. Both launchers (`microvm-qemu-rs`,
 | SIGKILL to launcher | killed | PASS — gone via `PR_SET_PDEATHSIG` | left behind (no guard can run) |
 
 The live kernel/VMM matrix stays bd myconfig-x1ak.7.
+
+### 2026-12-17 — bwrap orphan scan in doctor (F6, live)
+
+Host: `(none)`, kernel 6.12.122. A bwrap process with the mysbx argv
+signature (`--clearenv --unshare-all ... --bind /tmp/orphan-repo ...
+--chdir /tmp/orphan-repo`) was reparented to pid 1 (its shell parent
+exited), then `mysbx doctor bubblewrap` reported it:
+
+```
+WARN orphaned sandbox: pid 4961 (repo /tmp/orphan-repo) — a bwrap monitor died and pid 1 was reparented — kill -9 4961
+```
+
+The stub-level `bwrap_orphans` / `bwrap_orphan_checks` unit tests cover
+the discovery over a fake `/proc` (ppid 1 + signature + repo bind; live
+sandbox with ppid != 1 invisible; foreign bwrap argv invisible). The full
+F7 matrix stays bd myconfig-x1ak.7.

@@ -1101,6 +1101,137 @@ fn bwrap_checks(checks: &mut Vec<Check>, share_net: bool) {
              and that no outer sandbox forbids nesting",
         )
     });
+    checks.extend(bwrap_orphan_checks(&std::path::Path::new("/proc")));
+}
+
+/// One bwrap process whose cmdline carries the mysbx argv signature
+/// (`--clearenv --unshare-all`) and whose ppid is 1 — a sandbox whose
+/// supervisor died and was reparented to host init (detach.md F1).
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct BwrapOrphan {
+    pid: u32,
+    /// The repo root from the `--bind <src> <dest>` whose dest is the
+    /// payload's `--chdir` target, or `None` when the argv names no
+    /// such bind (a hand-made or old argv).
+    repo: Option<String>,
+}
+
+/// The ppid of a `/proc/<pid>/stat` line: the state char sits in
+/// parentheses (a comm may contain spaces or parens, so split at the
+/// LAST `)`), then the state, then the parent pid.
+fn stat_ppid(stat: &str) -> Option<u32> {
+    let (_, rest) = stat.rsplit_once(')')?;
+    let mut fields = rest.split_whitespace();
+    let _state = fields.next()?;
+    fields.next()?.parse::<u32>().ok()
+}
+
+/// Whether an argv is the bubblewrap argv of a mysbx run: `bwrap`'s
+/// `--clearenv` followed by `--unshare-all` (bwrap.rs builds both for
+/// every backend's argv). Any other bwrap invocation is not ours.
+fn is_mysbx_bwrap_argv(argv: &[String]) -> bool {
+    argv.iter().any(|a| a == "--clearenv") && argv.iter().any(|a| a == "--unshare-all")
+}
+
+/// The repo root named by a mysbx bwrap argv: the destination of a
+/// `--bind SRC DEST` that equals the payload's `--chdir` target. The
+/// live and task runs bind the repo at its own host path (`SRC ==
+/// DEST`); a clone run binds the session clone (`SRC`) at the repo's
+/// host path (`DEST`), so matching the DEST covers both. `None` when
+/// the argv carries no such bind — conservative, no guessing from
+/// unrelated paths.
+fn argv_repo(chdir: &str, argv: &[String]) -> Option<String> {
+    let mut i = 0;
+    while i + 2 < argv.len() {
+        if argv[i] == "--bind" && argv[i + 2] == chdir {
+            return Some(chdir.to_owned());
+        }
+        if argv[i] == "--" {
+            break;
+        }
+        i += 1;
+    }
+    None
+}
+
+/// The `--chdir` target of a bwrap argv, if any.
+fn argv_chdir(argv: &[String]) -> Option<&str> {
+    argv.iter()
+        .position(|a| a == "--chdir")
+        .and_then(|i| argv.get(i + 1))
+        .map(String::as_str)
+}
+
+/// The orphaned bwrap sandboxes under `proc` (detach.md F1): exe
+/// basename `bwrap`, the mysbx argv signature, and ppid 1.
+fn bwrap_orphans(proc: &Path) -> Vec<BwrapOrphan> {
+    let mut found = Vec::new();
+    let Ok(entries) = std::fs::read_dir(proc) else {
+        return found;
+    };
+    for entry in entries.flatten() {
+        let pid = match entry.file_name().to_string_lossy().parse::<u32>() {
+            Ok(pid) => pid,
+            Err(_) => continue,
+        };
+        let dir = entry.path();
+        let Ok(exe) = std::fs::read_link(dir.join("exe")) else {
+            continue;
+        };
+        if exe.file_name().and_then(|n| n.to_str()) != Some("bwrap") {
+            continue;
+        }
+        let Ok(stat) = std::fs::read_to_string(dir.join("stat")) else {
+            continue;
+        };
+        if stat_ppid(&stat) != Some(1) {
+            continue;
+        }
+        let Ok(cmdline) = std::fs::read(dir.join("cmdline")) else {
+            continue;
+        };
+        let argv: Vec<String> = cmdline
+            .split(|b: &u8| *b == 0)
+            .map(|a| String::from_utf8_lossy(a).into_owned())
+            .collect();
+        if !is_mysbx_bwrap_argv(&argv) {
+            continue;
+        }
+        let repo = argv_chdir(&argv).and_then(|chdir| argv_repo(chdir, &argv));
+        found.push(BwrapOrphan { pid, repo });
+    }
+    found.sort_by_key(|o| o.pid);
+    found
+}
+
+/// The doctor check for orphaned bwrap sandboxes: a WARN per orphan
+/// (never a FAIL — an orphan does not stop the next start), an OK
+/// when none, and no check when the proc root is unreadable.
+fn bwrap_orphan_checks(proc: &Path) -> Vec<Check> {
+    let orphans = bwrap_orphans(proc);
+    if orphans.is_empty() {
+        return vec![Check::ok(
+            "orphaned sandboxes",
+            "none (no mysbx bwrap process reparented to host init)",
+        )];
+    }
+    orphans
+        .iter()
+        .map(|o| {
+            let repo = match &o.repo {
+                Some(repo) => format!("repo {repo}"),
+                None => "repo unknown (argv names no matching bind)".to_owned(),
+            };
+            Check::warn(
+                "orphaned sandbox",
+                format!(
+                    "pid {} ({repo}) — a bwrap monitor died and pid 1 was reparented",
+                    o.pid
+                ),
+                format!("kill -9 {}", o.pid),
+            )
+        })
+        .collect()
 }
 
 /// nono binary, profile and Landlock.
@@ -3389,6 +3520,190 @@ mod tests {
                 soft: None
             }]
         );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn stat_ppid_reads_the_parent_after_a_hostile_comm() {
+        // The comm field is parenthesised and may itself contain spaces
+        // or parens (a payload can rename itself), so the split is at
+        // the LAST `)`.
+        assert_eq!(stat_ppid("123 (bwrap) S 1 123 123 0 -1"), Some(1));
+        assert_eq!(stat_ppid("123 (weird ) name) R 42 1 1 0 -1"), Some(42));
+        assert_eq!(stat_ppid("123 (bwrap) S"), None);
+        assert_eq!(stat_ppid("garbage"), None);
+    }
+
+    #[test]
+    fn is_mysbx_bwrap_argv_requires_both_signature_flags() {
+        let argv = |s: &str| -> Vec<String> { s.split_whitespace().map(str::to_owned).collect() };
+        assert!(is_mysbx_bwrap_argv(&argv(
+            "bwrap --clearenv --unshare-all --die-with-parent -- /bin/sh"
+        )));
+        assert!(!is_mysbx_bwrap_argv(&argv("bwrap --clearenv -- /bin/sh")));
+        assert!(!is_mysbx_bwrap_argv(&argv(
+            "bwrap --unshare-all -- /bin/sh"
+        )));
+        // an unrelated bwrap sandbox elsewhere on the host
+        assert!(!is_mysbx_bwrap_argv(&argv(
+            "bwrap --bind /x /x -- /bin/bash"
+        )));
+    }
+
+    #[test]
+    fn argv_repo_takes_the_bind_of_the_chdir_target_only() {
+        let argv: Vec<String> = [
+            "--clearenv",
+            "--unshare-all",
+            "--bind",
+            "/home/u/proj",
+            "/home/u/proj",
+            "--ro-bind",
+            "/nix/store",
+            "/nix/store",
+            "--chdir",
+            "/home/u/proj",
+            "--",
+            "/bin/bash",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+        let chdir = argv_chdir(&argv).expect("chdir");
+        assert_eq!(argv_repo(chdir, &argv).as_deref(), Some("/home/u/proj"));
+        // A clone run binds the clone SOURCE at the repo DEST: the dest
+        // match still names the repo root.
+        let clone: Vec<String> = [
+            "--bind",
+            "/sidecar/clones/s1",
+            "/home/u/proj",
+            "--chdir",
+            "/home/u/proj",
+            "--",
+            "/bin/bash",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+        assert_eq!(
+            argv_repo("/home/u/proj", &clone).as_deref(),
+            Some("/home/u/proj")
+        );
+        // A --chdir with no matching bind is undecided, not guessed.
+        assert_eq!(argv_repo("/tmp/other", &argv), None);
+        // Nothing after the payload `--` counts.
+        let trick: Vec<String> = ["--chdir", "/x", "--", "--bind", "/x", "/x"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        assert_eq!(argv_repo("/x", &trick), None);
+    }
+
+    #[test]
+    fn bwrap_orphans_discover_over_a_fake_proc() {
+        let root =
+            std::env::temp_dir().join(format!("mysbx-doctor-orphans-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let entry = |pid: u32, exe: &str, ppid: u32, cmdline: &[&str]| {
+            let dir = root.join(pid.to_string());
+            std::fs::create_dir_all(&dir).unwrap();
+            std::os::unix::fs::symlink(exe, dir.join("exe")).unwrap();
+            std::fs::write(
+                dir.join("stat"),
+                format!("{pid} (bwrap) S {ppid} {pid} {pid} 0 -1"),
+            )
+            .unwrap();
+            let mut cmd = Vec::new();
+            for a in cmdline {
+                cmd.extend_from_slice(a.as_bytes());
+                cmd.push(0);
+            }
+            std::fs::write(dir.join("cmdline"), cmd).unwrap();
+        };
+        // an orphan of OUR kind with a repo bind
+        entry(
+            31,
+            "/nix/store/x-bubblewrap/bin/bwrap",
+            1,
+            &[
+                "bwrap",
+                "--clearenv",
+                "--unshare-all",
+                "--bind",
+                "/home/u/proj",
+                "/home/u/proj",
+                "--chdir",
+                "/home/u/proj",
+                "--",
+                "/bin/bash",
+            ],
+        );
+        // an orphan whose argv names no matching repo bind
+        entry(
+            32,
+            "/nix/store/x-bubblewrap/bin/bwrap",
+            1,
+            &["bwrap", "--clearenv", "--unshare-all", "--", "/bin/sh"],
+        );
+        // a LIVE mysbx sandbox (ppid not 1) is not an orphan
+        entry(
+            33,
+            "/nix/store/x-bubblewrap/bin/bwrap",
+            500,
+            &["bwrap", "--clearenv", "--unshare-all", "--", "/bin/sh"],
+        );
+        // an orphan that is not a mysbx argv
+        entry(
+            34,
+            "/nix/store/x-bubblewrap/bin/bwrap",
+            1,
+            &["bwrap", "--bind", "/x", "/x", "--", "/bin/bash"],
+        );
+        // an orphan of another exe
+        entry(
+            35,
+            "/nix/store/x-bash/bin/bash",
+            1,
+            &["bash", "--clearenv", "--unshare-all"],
+        );
+
+        let found = bwrap_orphans(&root);
+        assert_eq!(
+            found,
+            vec![
+                BwrapOrphan {
+                    pid: 31,
+                    repo: Some("/home/u/proj".to_owned())
+                },
+                BwrapOrphan {
+                    pid: 32,
+                    repo: None
+                },
+            ]
+        );
+        let checks = bwrap_orphan_checks(&root);
+        assert_eq!(checks.len(), 2);
+        assert!(checks.iter().all(|c| c.level == Level::Warn));
+        assert!(checks[0].detail.contains("pid 31"));
+        assert!(checks[0].detail.contains("/home/u/proj"));
+        assert!(checks[0]
+            .hint
+            .as_deref()
+            .unwrap_or("")
+            .contains("kill -9 31"));
+        assert!(checks[1].detail.contains("repo unknown"));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn bwrap_orphan_checks_report_ok_when_the_proc_tree_has_none() {
+        let root =
+            std::env::temp_dir().join(format!("mysbx-doctor-orphans-empty-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let checks = bwrap_orphan_checks(&root);
+        assert_eq!(checks.len(), 1);
+        assert_eq!(checks[0].level, Level::Ok);
         let _ = std::fs::remove_dir_all(&root);
     }
 }
