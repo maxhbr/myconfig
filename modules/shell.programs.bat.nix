@@ -35,6 +35,9 @@
                 config = {
                   pager = "less -FR";
                   inherit theme;
+                  # drop the unicode rule/grid/header decorations so output
+                  # copy-pastes cleanly
+                  style = "plain";
                 };
               };
               programs.bash.shellAliases = aliases;
