@@ -504,14 +504,17 @@ mod tests {
         if let Some(home) = std::env::var_os("HOME") {
             roots.push(PathBuf::from(home));
         }
-        let root = roots
+        let name = format!("mysbx-description-{}-{name}", std::process::id());
+        let base = roots
             .iter()
-            .find(|root| crate::bwrap::check_dest(&root.to_string_lossy(), false).is_none())
-            .expect("no writable non-protected fixture root");
-        let base = root.join(format!("mysbx-description-{}-{name}", std::process::id()));
-        let _ = fs::remove_dir_all(&base);
-        fs::create_dir_all(base.join("bundle/inputs")).unwrap();
-        fs::create_dir_all(base.join("bundle/output")).unwrap();
+            .filter(|root| crate::bwrap::check_dest(&root.to_string_lossy(), false).is_none())
+            .map(|root| root.join(&name))
+            .find(|base| {
+                let _ = fs::remove_dir_all(base);
+                fs::create_dir_all(base.join("bundle/inputs")).is_ok()
+                    && fs::create_dir_all(base.join("bundle/output")).is_ok()
+            })
+            .unwrap_or_else(|| panic!("no writable non-protected fixture root for {name}"));
         fs::write(base.join("bundle/instructions.md"), "Review the change.").unwrap();
         fs::set_permissions(&base, fs::Permissions::from_mode(0o700)).unwrap();
         base
