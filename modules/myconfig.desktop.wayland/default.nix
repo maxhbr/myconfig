@@ -355,7 +355,6 @@ in
             [
               xwininfo # to find out if somenthing runs under xwayland
               wlopm
-              way-displays
               wdisplays
               wlr-randr
               cage
@@ -426,7 +425,6 @@ in
               # waypipe
             ];
           xdg.configFile = {
-            "way-displays/cfg.yaml".source = ./way-displays/cfg.yaml;
             "electron-flags.conf".text = ''
               --enable-features=UseOzonePlatform
               --ozone-platform=wayland
