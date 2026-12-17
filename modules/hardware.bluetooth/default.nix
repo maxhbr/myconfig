@@ -74,8 +74,12 @@ let
     '');
 in
 {
-  config = (
-    lib.mkIf config.hardware.bluetooth.enable {
+  config = lib.mkMerge [
+    # Not gated on `hardware.bluetooth.enable`: nixpkgs' home-assistant module
+    # derives that option from `services.home-assistant.config`, so reading it
+    # while defining an overlay recurses through `pkgs`.
+    { nixpkgs.overlays = [ (self: super: { helper = { inherit connectBtDevice; }; }) ]; }
+    (lib.mkIf config.hardware.bluetooth.enable {
       # hardware.bluetooth = {
       #   settings = { General = { Enable = "Source,Sink,Media,Socket"; }; };
       # };
@@ -87,7 +91,6 @@ in
         "${pkgs.bluez}/libexec/bluetooth/bluetoothd -f /etc/bluetooth/main.conf"
       ];
       home-manager.sharedModules = [ { home.packages = with pkgs; [ bluetuith ]; } ];
-      nixpkgs.overlays = [ (self: super: { helper = { inherit connectBtDevice; }; }) ];
-    }
-  );
+    })
+  ];
 }
