@@ -94,6 +94,34 @@ in
           `niri-run-or-raise`); when null, `launcherRunOrRaise` has no effect.
         '';
       };
+      wlsunset = {
+        latitude = mkOption {
+          type = types.str;
+          default = "48.3705";
+          description = lib.mdDoc ''
+            Latitude (decimal degrees) passed to wlsunset for the sun
+            curve. Without coordinates wlsunset falls into static
+            polar-night/midnight-sun states and never re-runs its
+            gamma setup. Default: Augsburg, Germany.
+          '';
+        };
+        longitude = mkOption {
+          type = types.str;
+          default = "10.8978";
+          description = lib.mdDoc ''
+            Longitude (decimal degrees) passed to wlsunset.
+          '';
+        };
+        startupDelay = mkOption {
+          type = types.int;
+          default = 2;
+          description = lib.mdDoc ''
+            Seconds the wlsunset user service waits before the first
+            bind, so kanshi can finish the login-time output
+            reconfiguration.
+          '';
+        };
+      };
       autostartCommands = mkOption {
         type = types.lines;
         default = ''
@@ -115,8 +143,6 @@ in
             })
           } \
               >/dev/null 2>&1 &
-
-          ${pkgs.wlsunset}/bin/wlsunset &
 
           ${pkgs.dbus}/bin/dbus-update-activation-environment --systemd --all
         '';
@@ -438,6 +464,25 @@ in
           # mkDefault: a host opts in with a plain `services.kanshi.enable = true`
           # plus per-host profiles in hosts/host.<host>/kanshi/.
           services.kanshi.enable = lib.mkDefault false;
+          # wlsunset runs as a systemd user service bound to
+          # graphical-session.target (not as an autostart child): its
+          # stderr lands in the journal, `systemctl --user restart
+          # wlsunset` is the manual remedy, and the ExecStartPre sleep
+          # de-races kanshi's login-time output reconfiguration — a
+          # gamma request answered with `failed` is never retried by
+          # wlsunset 0.4.0 unless the temperature changes, which the
+          # coordinates-based sun curve now provides.
+          services.wlsunset = {
+            enable = true;
+            inherit (cfg.desktop.wayland.wlsunset) latitude longitude;
+          };
+          systemd.user.services.wlsunset = {
+            Service = {
+              ExecStartPre = "${pkgs.coreutils}/bin/sleep ${toString cfg.desktop.wayland.wlsunset.startupDelay}";
+              Restart = "on-failure";
+              RestartSec = "5s";
+            };
+          };
           services.swaync.enable = cfg.desktop.wayland.notificationCenter == "swaync";
           services.mako.enable = cfg.desktop.wayland.notificationCenter == "mako";
           services.dunst.enable = cfg.desktop.wayland.notificationCenter == "dunst";
