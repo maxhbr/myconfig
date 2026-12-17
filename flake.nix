@@ -596,7 +596,7 @@
                   "scripts/mysbx.publish.sh"
                   # priv template age/agenix secret management scripts;
                   # plain scripts executed by a human in the priv repo.
-                  "scripts/priv.template/mk_age_master_key.sh"
+                  "scripts/priv.template/scripts/mk_age_master_key.sh"
                   "scripts/priv.template/scripts/secrets-migrate-from-git-crypt.sh"
                   "scripts/priv.template/scripts/secrets-encrypt.sh"
                   "scripts/priv.template/scripts/secrets-decrypt.sh"
