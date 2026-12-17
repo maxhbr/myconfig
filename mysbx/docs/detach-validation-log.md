@@ -143,3 +143,13 @@ The stub-level `bwrap_orphans` / `bwrap_orphan_checks` unit tests cover
 the discovery over a fake `/proc` (ppid 1 + signature + repo bind; live
 sandbox with ppid != 1 invisible; foreign bwrap argv invisible). The full
 F7 matrix stays bd myconfig-x1ak.7.
+
+### 2026-12-17 — podman leftover sweep in doctor (F5, stub + live not-applicable)
+
+Host: `(none)`, kernel 6.12.122. `mysbx doctor podman-gvisor` in a
+podman-less sandbox reports `OK leftover containers: not applicable: no
+podman binary` (never a FAIL). The stub-podman unit test
+(`podman_leftover_checks_reports_warn_per_container_and_ok_when_clean`)
+covers the two leftovers → WARN per container with
+`remove with: podman rm -f <name>` and the clean list → OK. A real
+podman host run stays bd myconfig-x1ak.7.

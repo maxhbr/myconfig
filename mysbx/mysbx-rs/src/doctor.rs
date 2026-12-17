@@ -1234,6 +1234,97 @@ fn bwrap_orphan_checks(proc: &Path) -> Vec<Check> {
         .collect()
 }
 
+/// `podman ps -a` over the repo's own containers: the stable
+/// `mysbx.repo=<fnv1a10>` label (podman_gvisor.rs writes it on every
+/// run) finds leftovers of a killed run — conmon daemonizes the
+/// container and `--rm` fires only when the payload exits (detach.md
+/// F1). One line per container: `<name>\t<status>`.
+fn podman_leftovers_argv(repo_id: &str) -> Vec<String> {
+    [
+        "ps",
+        "-a",
+        "--filter",
+        &format!("label=mysbx.repo={repo_id}"),
+        "--format",
+        "{{.Names}}\t{{.Status}}",
+    ]
+    .iter()
+    .map(|s| s.to_string())
+    .collect()
+}
+
+/// One leftover container of this repo: its name and podman's status
+/// text.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct PodmanLeftover {
+    name: String,
+    status: String,
+}
+
+/// Parse one `podman ps` output line (`<name>\t<status>`) — a blank
+/// line or a line without a tab is not a container row.
+fn parse_podman_leftover(line: &str) -> Option<PodmanLeftover> {
+    let (name, status) = line.split_once('\t')?;
+    let name = name.trim();
+    if name.is_empty() {
+        return None;
+    }
+    Some(PodmanLeftover {
+        name: name.to_owned(),
+        status: status.trim().to_owned(),
+    })
+}
+
+/// The leftover containers in `podman ps` output: one per non-empty
+/// line.
+fn podman_leftovers(text: &str) -> Vec<PodmanLeftover> {
+    text.lines().filter_map(parse_podman_leftover).collect()
+}
+
+/// The doctor check for leftover containers of THIS repo: a WARN per
+/// leftover with the remove command (read-only: doctor never removes
+/// anything), an OK when the list is clean. `podman` is `None` when the
+/// runtime binary is missing (not applicable). `repo_id` is `None`
+/// outside a repo (nothing to filter by — not applicable).
+fn podman_leftover_checks(podman: Option<&Path>, repo_id: Option<&str>) -> Vec<Check> {
+    let Some(podman) = podman else {
+        return vec![Check::ok(
+            "leftover containers",
+            "not applicable: no podman binary",
+        )];
+    };
+    let Some(repo_id) = repo_id else {
+        return vec![Check::ok(
+            "leftover containers",
+            "not applicable: no repository in the current directory",
+        )];
+    };
+    let answer = run_probe(podman, &podman_leftovers_argv(repo_id));
+    if !answer.ok {
+        return vec![Check::ok(
+            "leftover containers",
+            format!("not applicable: podman ps failed: {}", answer.error()),
+        )];
+    }
+    let leftovers = podman_leftovers(&answer.stdout);
+    if leftovers.is_empty() {
+        return vec![Check::ok(
+            "leftover containers",
+            format!("none for repo label mysbx.repo={repo_id}"),
+        )];
+    }
+    leftovers
+        .iter()
+        .map(|l| {
+            Check::warn(
+                "leftover container",
+                format!("{} ({}) — label mysbx.repo={repo_id}", l.name, l.status),
+                format!("remove with: podman rm -f {}", l.name),
+            )
+        })
+        .collect()
+}
+
 /// nono binary, profile and Landlock.
 fn nono_checks(checks: &mut Vec<Check>, merged: &merge::Merged) {
     binary_check(
@@ -2032,6 +2123,14 @@ fn podman_checks(
             None
         }
     };
+
+    let repo_id = crate::repo::resolve_cwd()
+        .ok()
+        .map(|repo| crate::repo::fnv1a10(&repo.root.to_string_lossy()));
+    checks.extend(podman_leftover_checks(
+        podman.as_deref(),
+        repo_id.as_deref(),
+    ));
 
     if !merged.network.is_shared() {
         checks.push(Check::ok(
@@ -3705,5 +3804,99 @@ mod tests {
         assert_eq!(checks.len(), 1);
         assert_eq!(checks[0].level, Level::Ok);
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn podman_leftovers_argv_filters_by_the_repo_label() {
+        assert_eq!(
+            podman_leftovers_argv("abc1234567"),
+            vec![
+                "ps",
+                "-a",
+                "--filter",
+                "label=mysbx.repo=abc1234567",
+                "--format",
+                "{{.Names}}\t{{.Status}}",
+            ]
+        );
+    }
+
+    #[test]
+    fn podman_leftovers_parse_name_and_status_per_line() {
+        let out = "mysbx-proj-abc-42\tUp 2 hours\nmysbx-proj-abc-41\tExited (0) 3 hours ago\n";
+        assert_eq!(
+            podman_leftovers(out),
+            vec![
+                PodmanLeftover {
+                    name: "mysbx-proj-abc-42".into(),
+                    status: "Up 2 hours".into()
+                },
+                PodmanLeftover {
+                    name: "mysbx-proj-abc-41".into(),
+                    status: "Exited (0) 3 hours ago".into()
+                },
+            ]
+        );
+        assert!(podman_leftovers("").is_empty());
+        assert!(podman_leftovers("no tab here").is_empty());
+        assert!(podman_leftovers("\tUp").is_empty());
+    }
+
+    #[test]
+    fn podman_leftover_checks_report_not_applicable_without_a_binary_or_repo() {
+        let none = podman_leftover_checks(None, Some("abc"));
+        assert_eq!(none.len(), 1);
+        assert_eq!(none[0].level, Level::Ok);
+        assert!(none[0].detail.contains("not applicable"));
+        let no_repo = podman_leftover_checks(Some(Path::new("/usr/bin/podman")), None);
+        assert_eq!(no_repo.len(), 1);
+        assert_eq!(no_repo[0].level, Level::Ok);
+        assert!(no_repo[0].detail.contains("not applicable"));
+    }
+
+    #[test]
+    fn podman_leftover_checks_reports_warn_per_container_and_ok_when_clean() {
+        use std::os::unix::fs::PermissionsExt;
+        let suffix = std::process::id();
+        let dir = std::env::temp_dir().join(format!("mysbx-doctor-leftover-{suffix}"));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        // A stub podman: prints two leftover rows on ps -a (or nothing
+        // when the marker file is present), records its argv.
+        let stub = dir.join("podman");
+        let mode = dir.join("clean");
+        std::fs::write(
+            &stub,
+            format!(
+                "#!/bin/sh\nif [ -e {mode} ]; then exit 0; fi\nprintf 'mysbx-proj-abc-42\\tUp 2 hours\\nmysbx-proj-abc-41\\tExited (0) 3 hours ago\\n'\n",
+                mode = mode.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let checks = podman_leftover_checks(Some(&stub), Some("abc1234567"));
+        assert_eq!(checks.len(), 2);
+        for c in &checks {
+            assert_eq!(c.level, Level::Warn);
+            assert!(c.detail.contains("mysbx.repo=abc1234567"));
+            assert_eq!(
+                c.hint.as_deref().unwrap_or(""),
+                format!(
+                    "remove with: podman rm -f {}",
+                    c.detail.split(' ').next().unwrap()
+                )
+            );
+        }
+        assert!(checks[0].detail.contains("mysbx-proj-abc-42"));
+        assert!(checks[0].detail.contains("Up 2 hours"));
+        assert!(checks[1].detail.contains("Exited (0)"));
+
+        std::fs::write(&mode, "").unwrap();
+        let clean = podman_leftover_checks(Some(&stub), Some("abc1234567"));
+        assert_eq!(clean.len(), 1);
+        assert_eq!(clean[0].level, Level::Ok);
+        assert!(clean[0].detail.contains("none"));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

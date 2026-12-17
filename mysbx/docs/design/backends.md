@@ -421,6 +421,14 @@ The shared dispatch consumes `MYSBX_PODMAN_ENV` and
 and network pins are not gVisor-only, though actual reachability still
 depends on the selected network transport and policy.
 
+Container lifecycle: conmon daemonizes every container, so a killed
+launcher/payload can leave a running container behind — podman cannot
+be tied to the pane (`--detach` is refused on both Podman backends for
+that reason). Every run carries the stable `mysbx.repo=<fnv1a10>`
+label (`podman_gvisor.rs`); `mysbx doctor` lists the containers of the
+current repo found by that label and prints the remove command, never
+removing anything itself ([detach.md](./detach.md) F1).
+
 The enumerated krun differences are:
 
 - `--annotation run.oci.handler=krun` — crun runs the libkrun VM
