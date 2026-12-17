@@ -2826,7 +2826,7 @@ in
       # the mounted file itself, via `mountedFile`.)
       piMcp = (
         import (fixture "piMcpServers") {
-          inherit (mountedCfg) config;
+          config = mountedCfg;
           inherit lib pkgs;
         }
       );
@@ -3117,6 +3117,7 @@ in
         inherit evalGate launcher;
         seed = launcher.seed;
         baseUrl = expectedBaseUrl;
+        defaultModel = cfg.myconfig.ai.dev.hermes.model.default;
         nativeBuildInputs = with pkgs; [
           gnugrep
           coreutils
@@ -3147,7 +3148,7 @@ in
                   || fail "the seeded config does not name the LiteLLM route"
                 grep -q 'api_key: local-key' "$fresh/.hermes/config.yaml" \
                   || fail "the seeded config does not carry the placeholder key"
-                grep -q 'default: hermes' "$fresh/.hermes/config.yaml" \
+                grep -q "default: $defaultModel" "$fresh/.hermes/config.yaml" \
                   || fail "the seeded config does not name the default model"
 
                 # An existing config (the payload's own, persisted in the sidecar
@@ -3172,7 +3173,7 @@ in
                 HERMES_HOME="$fresh/.hermes" "$seed/bin/hermes-mysbx-seed-config"
                 grep -q "base_url: $baseUrl" "$fresh/.hermes/config.yaml" \
                   || fail "the seeder did not heal a wiped model route"
-                grep -q 'default: hermes' "$fresh/.hermes/config.yaml" \
+                grep -q "default: $defaultModel" "$fresh/.hermes/config.yaml" \
                   || fail "the healed config does not name the default model"
                 grep -q 'command: ' "$fresh/.hermes/config.yaml" \
                   || fail "the repair dropped a foreign key (hooks)"

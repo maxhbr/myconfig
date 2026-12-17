@@ -1256,7 +1256,7 @@ fn bwrap_orphan_checks(proc: &Path) -> Vec<Check> {
 /// run) finds leftovers of a killed run — conmon daemonizes the
 /// container and `--rm` fires only when the payload exits (detach.md
 /// F1). One line per container: `<name>\t<status>`.
-fn podman_leftovers_argv(repo_id: &str) -> Vec<String> {
+pub fn podman_leftovers_argv(repo_id: &str) -> Vec<String> {
     [
         "ps",
         "-a",
