@@ -2826,7 +2826,7 @@ in
       # the mounted file itself, via `mountedFile`.)
       piMcp = (
         import (fixture "piMcpServers") {
-          inherit (mountedCfg) config;
+          config = mountedCfg;
           inherit lib pkgs;
         }
       );
