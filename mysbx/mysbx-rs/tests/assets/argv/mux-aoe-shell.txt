@@ -1,5 +1,6 @@
 --clearenv
 --unshare-all
+--die-with-parent
 --share-net
 --ro-bind-try
 /etc/hosts

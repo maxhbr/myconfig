@@ -15303,11 +15303,11 @@ fn a_waypipe_display_is_refused_on_the_microvm_qemu_backend() {
 
 #[test]
 fn a_detached_krun_wrap_carries_die_with_parent() {
-    // The supervisor tie of a detached-inner krun run (detach.md B4,
-    // the same flag the bubblewrap backend's argv carries): the bwrap
-    // wrap of the launcher — and with it the in-process microVM —
-    // dies with the supervisor, so an abruptly dead inner orphans no
-    // live VM. The foreground argv stays byte-identical.
+    // The supervisor tie of every krun run (detach.md F1, the same
+    // flag the bubblewrap backend's argv carries): the bwrap wrap of
+    // the launcher — and with it the in-process microVM — dies with
+    // the supervisor, so an abruptly dead supervisor orphans no live
+    // VM. Both the detached and the foreground form carry it.
     let Some((inv, _, sidecar)) = krun_fixture("krun-detach-die-with-parent", &[]) else {
         return; // no placeable krun fixture root here
     };
@@ -15364,8 +15364,8 @@ fn a_detached_krun_wrap_carries_die_with_parent() {
     assert_eq!(out.status.code(), Some(0));
     let plain = String::from_utf8_lossy(&out.stdout).into_owned();
     assert!(
-        !plain.lines().any(|l| l == "--die-with-parent"),
-        "the foreground krun argv stays byte-identical: {plain}"
+        plain.lines().any(|l| l == "--die-with-parent"),
+        "the foreground krun wrap carries the supervisor tie too: {plain}"
     );
 }
 
@@ -18065,10 +18065,11 @@ fn detach_with_the_one_shot_outcome_flags_is_a_usage_error() {
 
 #[test]
 fn a_foreground_dry_run_carries_no_detached_mark() {
-    // B7 end to end: the foreground argv is byte-identical to the
-    // pre-detach one — no `MYSBX_DETACHABLE` in the environment of a
+    // B7 end to end: no `MYSBX_DETACHABLE` in the environment of a
     // run that was NOT started by `--detach`, so the multiplexer
-    // entries' reattach loop never fires for a foreground run.
+    // entries' reattach loop never fires for a foreground run. (The
+    // supervisor tie is unconditional since detach.md F1; the mark is
+    // what distinguishes a detached run.)
     let (inv, _, _) = fixture_with_backend("detach-foreground-mark", &["--dry-run"]);
     let mut cmd = spawn_with_args(&inv, &["--dry-run"]);
     cmd.env_remove("XDG_RUNTIME_DIR");

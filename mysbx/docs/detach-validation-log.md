@@ -69,3 +69,33 @@ and append a block per host run (host, date, kernel, PASS/FAIL per
 scenario). Record refusals and failures separately. Design B9 requires
 failed combinations to remain unavailable; the currently enabled paths
 must not be described as validated before their results are recorded.
+
+## Foreground lifecycle (detach.md F1)
+
+This is a separate matrix from the detached-run scenarios above: a
+foreground sandbox must die with its owning terminal (F1). The full
+matrix — terminal close, multiplexer detach, `kill -9` of the owning
+terminal, per-backend spot checks — is bd myconfig-x1ak.7 and is NOT
+recorded here yet. The block below is the unit-level supervisor-tie
+check of bd myconfig-x1ak.2 (bubblewrap argv `--die-with-parent`).
+
+### 2026-12-17 — supervisor tie of the bubblewrap argv (F2, unit-level)
+
+Host: `(none)`, kernel 6.12.122, inside a mysbx microvm-ch sandbox;
+hostname for this log is the sandbox's. Backend: bubblewrap 0.13.1
+(`/nix/store/6ilvnj7fp3gpgsigkxa23bnvxnxbl0d9-bubblewrap-0.13.1/bin/bwrap`).
+
+Method: a `bwrap --clearenv --unshare-all ...` run with an inner
+`/core/bin/sleep` payload was started, the bwrap pid `kill -9`'d, and
+`/proc/<pid>/cmdline` scanned for the payload. Before F2 (no flag) the
+inner process survived the monitor's death (reparented); with
+`--die-with-parent` (what F2 now emits unconditionally) the inner was
+gone.
+
+| case | bwrap argv | after `kill -9` of the monitor |
+| --- | --- | --- |
+| pre-F2 / foreground (no flag) | `--clearenv --unshare-all ...` | **FAIL** — inner `sleep` alive (leak) |
+| F2 tie (unconditional) | `--clearenv --unshare-all --die-with-parent ...` | **PASS** — inner gone |
+
+The full terminal-close / mux-detach / `kill -9`-of-terminal matrix and
+the per-backend spot checks remain unexecuted (bd myconfig-x1ak.7).

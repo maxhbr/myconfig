@@ -308,8 +308,8 @@ pub struct Params<'a> {
     /// (docs/design/detach.md B7): the guest environment then carries
     /// `MYSBX_DETACHABLE=1`, set after `[env]`/`TMUX_TMPDIR` in
     /// `sandbox_env` — the krun spelling of
-    /// bwrap::Params::detachable. Foreground runs pass `false` and
-    /// their argv stays byte-identical.
+    /// bwrap::Params::detachable. Foreground runs pass `false` and do
+    /// not carry the mark.
     pub detachable: bool,
     /// The `network = "proxy-only"` channel, MICROVM-QEMU ONLY (bd
     /// myconfig-krab — n8kv.2 C4): `Some` carries the per-run
@@ -1524,7 +1524,7 @@ fn sandbox_env(
     // spelling of the bwrap backend's `--setenv`, set after the
     // layers and the infrastructure block so no configuration layer
     // can set or unset it — foreground runs pass `detachable: false`
-    // and their argv stays byte-identical.
+    // and do not carry the mark.
     if params.detachable {
         set("MYSBX_DETACHABLE", "1".to_owned());
     }

@@ -4855,9 +4855,9 @@ fn sandbox_pipeline(
     let pid = std::process::id();
     // The detached-run mark of the argv (docs/design/detach.md B7):
     // `MYSBX_DETACHABLE=1` rides the argv of (the inner of) a
-    // detached run only — a foreground run's argv stays
-    // byte-identical, and no configuration layer can set or unset it
-    // (it is emitted after `[env]` in every backend).
+    // detached run only — a foreground run does not carry the mark, and
+    // no configuration layer can set or unset it (it is emitted after
+    // `[env]` in every backend).
     let detachable = matches!(
         mode,
         RunMode::Detached | RunMode::Detachable | RunMode::DetachedInner
@@ -6029,15 +6029,13 @@ fn sandbox_pipeline(
             inner_argv.push(krun_launcher.clone());
             inner_argv.extend(krun_argv);
             let mut argv: Vec<String> = vec!["--clearenv".into()];
-            // The supervisor tie of a detached-inner run (detach.md
-            // B4, the same flag the bubblewrap backend's argv
-            // carries): the launcher — and with it the in-process
-            // microVM — dies with the bwrap supervisor, so an
-            // abruptly dead inner orphans no live VM. The foreground
-            // argv stays byte-identical.
-            if detachable {
-                argv.push("--die-with-parent".into());
-            }
+            // The supervisor tie (detach.md F1, B4, task.md T4, the
+            // same flag the bubblewrap backend's argv carries): the
+            // launcher — and with it the in-process microVM — dies with
+            // the bwrap supervisor, so an abruptly dead supervisor
+            // orphans no live VM. Unconditional for every run mode
+            // (detach.md F1).
+            argv.push("--die-with-parent".into());
             argv.extend([
                 "--ro-bind".into(),
                 "/nix/store".into(),
