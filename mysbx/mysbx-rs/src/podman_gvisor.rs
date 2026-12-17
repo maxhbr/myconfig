@@ -391,7 +391,7 @@ pub struct Params<'a> {
     /// `--env MYSBX_DETACHABLE=1` after the `[env]` entries, the
     /// podman spelling of bwrap::Params::detachable — no
     /// configuration layer can set or unset it, and foreground runs
-    /// pass `false` with a byte-identical argv.
+    /// pass `false` and do not carry the mark.
     pub detachable: bool,
     /// Which tree this run works in (workspace.md D1): the live repo
     /// (the default, unchanged) or a named session's clone (D3/D4 —
@@ -1474,7 +1474,7 @@ pub fn podman_run_argv(
     // `--setenv`, emitted after the layers' `[env]` entries like
     // every infrastructure variable, so no configuration layer can
     // set or unset it. Foreground runs pass `detachable: false`
-    // and their argv stays byte-identical.
+    // and do not carry the mark.
     if params.detachable {
         argv.extend(["--env".into(), "MYSBX_DETACHABLE=1".to_owned()]);
     }

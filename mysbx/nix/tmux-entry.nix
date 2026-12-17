@@ -46,6 +46,15 @@ writeShellApplication {
     # Pin the private socket for every tmux call in this script.
     tmux() { command tmux -S "$socket" "$@"; }
 
+    ${muxLib.foregroundSignals ''
+      mux_srv_pid="$(tmux display-message -p '#{pid}' 2>/dev/null || true)"
+      if [ -n "$mux_srv_pid" ] && kill -0 "$mux_srv_pid" 2>/dev/null; then
+          stop_mux_pid "$mux_srv_pid"
+      else
+          tmux kill-server 2>/dev/null || true
+      fi
+    ''}
+
     # Create the session detached if it does not exist yet. This MUST be
     # a single tmux invocation: tmux defaults to `exit-empty on`, so a
     # server started with no sessions exits again immediately, and a
@@ -57,6 +66,13 @@ writeShellApplication {
     # the first `.` — a repo basename containing one would otherwise be
     # parsed as window.pane, and every `=$session` lookup would fail.
     if ! tmux has-session -t "=$session:" 2>/dev/null; then
+      # This entry starts the server itself only when no LIVE server
+      # answers on the socket (a stale socket file left by a killed
+      # server proves nothing — detach.md F1); a pre-existing live
+      # server is never killed.
+      if ! tmux display-message -p '#{pid}' >/dev/null 2>&1; then
+        mux_server_spawned=1
+      fi
       tmux \
         set-option -g default-shell "$shell" \; \
         set-option -g default-command "$shell" \; \
@@ -65,17 +81,16 @@ writeShellApplication {
 
     # In a detached run (`MYSBX_DETACHABLE=1`, detach.md B7) the gate
     # loops instead of exec'ing the client, so a `prefix d` inside the
-    # session does not end the sandbox. The attach form is SHORT
-    # (`tmux attach-session`): without `exec` it resolves through the
-    # `tmux()` wrapper above, so the private socket is pinned. The
-    # `else` branch still `exec`s, which bypasses shell functions, so
-    # `-S "$socket"` is repeated there — otherwise it would attach to
-    # tmux's DEFAULT socket. A fresh sandbox is never already inside
-    # tmux, so it always attaches, never switches.
+    # session does not end the sandbox. Without the variable the gate
+    # runs the client as a child and, when this entry started the
+    # server, tears it down on exit or TERM/INT/HUP (detach.md F1).
+    # The foreground client spells `tmux -S "$socket"` because the
+    # subshell drops the `tmux()` function before exec'ing.
     ${muxLib.detachableLoop {
       attach = ''tmux attach-session -t "=$session:"'';
+      foregroundAttach = ''tmux -S "$socket" attach-session -t "=$session:"'';
+      attach_fn = "tmux";
       alive = ''tmux has-session -t "=$session:"'';
-      execLine = ''exec tmux -S "$socket" attach-session -t "=$session:"'';
     }}
   '';
 

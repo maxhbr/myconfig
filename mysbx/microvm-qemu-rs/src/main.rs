@@ -44,16 +44,18 @@
 //! (nix/microvm-qemu-launcher.nix). A missing pin is a 125 with a
 //! diagnosis, never a silent PATH guess.
 //!
-//! Zero dependencies by design: qemu and virtiofsd are separate
-//! PROCESSES invoked by absolute paths — no FFI, no dlopen. The one
-//! unsafe block is the raw setrlimit(2) fd-ceiling raise (the krun
-//! launcher's twin, bd myconfig-qq3i).
+//! Zero dependencies by design: the VMM and its daemons are separate
+//! PROCESSES invoked by absolute paths — no crates, no dlopen. The raw
+//! `extern "C"` surface is the fd-ceiling raise (setrlimit(2), the krun
+//! launcher's twin, bd myconfig-qq3i), the signal handlers and the
+//! `PR_SET_PDEATHSIG` child pin (detach.md F1).
 
 use std::collections::VecDeque;
 use std::io::{BufRead, BufReader};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -77,6 +79,153 @@ struct Rlimit {
 unsafe extern "C" {
     fn getrlimit(resource: std::ffi::c_int, rlim: *mut Rlimit) -> std::ffi::c_int;
     fn setrlimit(resource: std::ffi::c_int, rlim: *const Rlimit) -> std::ffi::c_int;
+    fn signal(signum: std::ffi::c_int, handler: usize) -> usize;
+    fn kill(pid: i32, sig: i32) -> std::ffi::c_int;
+    fn prctl(option: std::ffi::c_int, ...) -> std::ffi::c_int;
+    fn getppid() -> i32;
+    fn getpid() -> i32;
+}
+
+const SIGHUP: i32 = 1;
+const SIGINT: i32 = 2;
+const SIGKILL: i32 = 9;
+const SIGTERM: i32 = 15;
+/// `SIG_DFL`, the default disposition.
+const SIG_DFL: usize = 0;
+/// `prctl(2)`'s option: the signal delivered to a child when its
+/// parent dies.
+const PR_SET_PDEATHSIG: i32 = 1;
+/// How long a caught stop signal waits for the VMM to exit before
+/// escalating to SIGKILL.
+const STOP_GRACE: Duration = Duration::from_secs(3);
+
+/// The signal the launcher caught (0 while none): the handler only
+/// records it (async-signal-safe) — the wait loop reacts, so the
+/// cleanup stays on the normal path through `Daemons::drop`
+/// (detach.md F1).
+static STOP_SIGNAL: AtomicI32 = AtomicI32::new(0);
+/// Whether the run actually took the stop path (the wait loop saw the
+/// flag); a signal that lands after a normal VMM exit must not turn
+/// that exit into a signal death.
+static STOP_TAKEN: AtomicBool = AtomicBool::new(false);
+
+extern "C" fn on_stop_signal(sig: i32) {
+    // Keep the FIRST signal: an operator's escalation must not
+    // rename the cause.
+    let _ = STOP_SIGNAL.compare_exchange(0, sig, Ordering::SeqCst, Ordering::SeqCst);
+}
+
+/// Install TERM/INT/HUP handlers before any daemon is spawned, so a
+/// killed launcher still tears its daemons down (detach.md F1).
+fn install_signal_handlers() {
+    let handler = on_stop_signal as *const () as usize;
+    for (sig, name) in [(SIGHUP, "HUP"), (SIGINT, "INT"), (SIGTERM, "TERM")] {
+        let previous = unsafe { signal(sig, handler) };
+        if previous == usize::MAX {
+            eprintln!("mysbx-microvm-qemu: WARNING: cannot install the SIG{name} handler");
+        }
+    }
+}
+
+/// The caught stop signal, or 0.
+fn stop_signal() -> i32 {
+    STOP_SIGNAL.load(Ordering::SeqCst)
+}
+
+/// Die by the signal the run caught: after `run()` returned (the
+/// `Daemons` guard already dropped) the default disposition is
+/// restored and the signal re-raised, so the parent sees a genuine
+/// signal death rather than a normal exit with a made-up code.
+fn die_by_caught_signal() -> ! {
+    let sig = stop_signal();
+    if sig != 0 {
+        unsafe {
+            signal(sig, SIG_DFL);
+            kill(getpid(), sig);
+        }
+    }
+    std::process::exit(EXIT_SETUP)
+}
+
+/// Arm `prctl(PR_SET_PDEATHSIG, SIGKILL)` on a child: the daemon dies
+/// with the launcher even when the launcher is killed outright
+/// (detach.md F1). The expected parent is captured before the fork
+/// (the closure runs in the child and cannot re-derive it) and
+/// re-checked after arming for the canonical fork race.
+unsafe fn die_with_parent(expected_parent: u32) -> std::io::Result<()> {
+    if prctl(PR_SET_PDEATHSIG, SIGKILL as i64) != 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    if getppid() != expected_parent as i32 {
+        return Err(std::io::Error::other(
+            "the spawning process died before the child could pin itself to it",
+        ));
+    }
+    Ok(())
+}
+
+/// Pin `cmd`'s child to this process with `PR_SET_PDEATHSIG` and
+/// restore the default dispositions in it: dispositions cross
+/// `fork()` until `exec()`, and the launcher's handlers in the child
+/// would swallow a signal arriving in that window.
+fn pin_to_parent(cmd: &mut Command) {
+    use std::os::unix::process::CommandExt;
+    let parent = std::process::id();
+    unsafe {
+        cmd.pre_exec(move || {
+            signal(SIGHUP, SIG_DFL);
+            signal(SIGINT, SIG_DFL);
+            signal(SIGTERM, SIG_DFL);
+            die_with_parent(parent)
+        });
+    }
+}
+
+/// Wait for a child while observing the launcher's stop signals: on
+/// TERM/INT/HUP the VMM gets SIGTERM, the bounded grace, then
+/// SIGKILL, and the wait returns after reaping it so `Daemons::drop`
+/// runs.
+fn wait_observing_stop(child: &mut Child) -> std::io::Result<std::process::ExitStatus> {
+    loop {
+        if let Some(status) = child.try_wait()? {
+            return Ok(status);
+        }
+        if stop_signal() != 0 {
+            STOP_TAKEN.store(true, Ordering::SeqCst);
+            unsafe {
+                kill(child.id() as i32, SIGTERM);
+            }
+            let deadline = Instant::now() + STOP_GRACE;
+            loop {
+                if let Some(status) = child.try_wait()? {
+                    return Ok(status);
+                }
+                if Instant::now() >= deadline {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            let _ = child.kill();
+            return child.wait();
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// Abort a setup phase when a stop signal already arrived (a signal
+/// during daemon setup must not launch the VMM): the run returns to
+/// the guard, then `main` re-raises the signal.
+fn stop_requested_during_setup() -> Option<i32> {
+    if stop_signal() == 0 {
+        return None;
+    }
+    STOP_TAKEN.store(true, Ordering::SeqCst);
+    Some(EXIT_SETUP)
+}
+
+/// Whether the run ended through a caught stop signal.
+fn stop_was_taken() -> bool {
+    STOP_TAKEN.load(Ordering::SeqCst)
 }
 
 /// The fd-ceiling raise (the krun launcher's raise_nofile twin):
@@ -986,6 +1135,10 @@ fn wait_for_socket(path: &Path, what: &str, log: &DaemonLog) -> Result<(), ()> {
         if path.exists() {
             return Ok(());
         }
+        if stop_signal() != 0 {
+            STOP_TAKEN.store(true, Ordering::SeqCst);
+            return Err(());
+        }
         std::thread::sleep(Duration::from_millis(10));
     }
     eprintln!(
@@ -1059,6 +1212,9 @@ impl Drop for Daemons {
 
 fn main() {
     let boot_started = Instant::now();
+    // Before any daemon is spawned (detach.md F1): a killed launcher
+    // still unwinds through the Daemons guard.
+    install_signal_handlers();
     let cfg = parse_args_result(std::env::args().skip(1)).unwrap_or_else(|e| {
         eprintln!("mysbx-microvm-qemu: {e}");
         usage();
@@ -1067,8 +1223,13 @@ fn main() {
     // fires AFTER run() returned — after the Daemons guard DROPPED,
     // so the virtiofsd children die and the runtime dir is swept on
     // every path, success and failure alike. Every exit inside run()
-    // is a plain `return`, which unwinds through the guard.
-    std::process::exit(run(cfg, boot_started));
+    // is a plain `return`, which unwinds through the guard. A run
+    // that took a caught signal dies by that signal after the guard.
+    let code = run(cfg, boot_started);
+    if stop_was_taken() {
+        die_by_caught_signal();
+    }
+    std::process::exit(code);
 }
 
 /// The run path (the old main body): owns the Daemons guard for its
@@ -1210,17 +1371,23 @@ fn run(cfg: Config, boot_started: Instant) -> i32 {
     all_devices.extend(cfg.devices.iter().cloned());
     let mut device_logs = Vec::with_capacity(all_devices.len());
     for device in &all_devices {
+        if stop_requested_during_setup().is_some() {
+            return EXIT_SETUP;
+        }
         let socket = socket_of(&device.tag);
         let argv = virtiofsd_argv(&virtiofsd, &socket, device);
         if cfg.verbose {
             eprintln!("mysbx-microvm-qemu: spawning {:?}", argv);
         }
-        match Command::new(&virtiofsd)
+        let mut virtiofsd_cmd = Command::new(&virtiofsd);
+        virtiofsd_cmd
             .args(&argv[1..])
             .stdout(Stdio::null())
-            .stderr(Stdio::piped())
-            .spawn()
-        {
+            .stderr(Stdio::piped());
+        // The daemon dies with the launcher even on SIGKILL (detach.md
+        // F1).
+        pin_to_parent(&mut virtiofsd_cmd);
+        match virtiofsd_cmd.spawn() {
             Ok(mut child) => {
                 device_logs.push(drain_stderr(
                     &mut child,
@@ -1301,7 +1468,15 @@ fn run(cfg: Config, boot_started: Instant) -> i32 {
     // host connection that never comes — PID 1, and with it qemu,
     // would never exit. The child stays a zombie until the wait()
     // below reaps it, so /proc/<pid> reliably says "still alive".
-    let mut qemu_child = match Command::new(&qemu).args(&argv[1..]).spawn() {
+    // The qemu child dies with the launcher even on SIGKILL (detach.md
+    // F1); a caught TERM/INT/HUP is forwarded by wait_observing_stop.
+    if stop_requested_during_setup().is_some() {
+        return EXIT_SETUP;
+    }
+    let mut qemu_cmd = Command::new(&qemu);
+    qemu_cmd.args(&argv[1..]);
+    pin_to_parent(&mut qemu_cmd);
+    let mut qemu_child = match qemu_cmd.spawn() {
         Ok(child) => child,
         Err(e) => {
             eprintln!(
@@ -1316,13 +1491,20 @@ fn run(cfg: Config, boot_started: Instant) -> i32 {
         std::thread::spawn(move || read_exit_code(&sock, qemu_pid))
     });
 
-    let vm = match qemu_child.wait() {
+    let vm = match wait_observing_stop(&mut qemu_child) {
         Ok(status) => status,
         Err(e) => {
             eprintln!("mysbx-microvm-qemu: waiting on qemu failed: {e}");
             return EXIT_SETUP;
         }
     };
+    if stop_was_taken() {
+        eprintln!(
+            "mysbx-microvm-qemu: stopped by a signal after {:?}",
+            boot_started.elapsed()
+        );
+        return EXIT_SETUP;
+    }
     eprintln!(
         "mysbx-microvm-qemu: qemu exited with {} after {:?} total",
         vm.code().unwrap_or(-1),

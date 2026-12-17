@@ -354,7 +354,8 @@ pub struct Params<'a> {
     /// `MYSBX_DETACHABLE=1`, set after `[env]` like `TMUX_TMPDIR`,
     /// so no configuration layer can set or unset it — the entry
     /// scripts' reattach loop keys on it. Foreground runs pass
-    /// `false` and their argv stays byte-identical.
+    /// `false` and do not carry the mark (the supervisor tie
+    /// `--die-with-parent` is unconditional, F1).
     pub detachable: bool,
     /// Which tree this run works in (workspace.md D1): the live repo
     /// (the default, unchanged) or a named session's clone (D3/D4 —
@@ -557,7 +558,9 @@ impl PolicyPath {
 /// binds — do not reorder):
 ///
 /// 1. `--clearenv`
-/// 2. `--unshare-all`, then `--share-net` unless `cfg.network` is `none`
+/// 2. `--unshare-all`, then `--die-with-parent` (the supervisor tie,
+///    detach.md F1, unconditional for every run), then `--share-net`
+///    unless `cfg.network` is `none`
 ///    (the spec's `network = false` row: "network = false adds
 ///    `--unshare-net`" is realised as *absence of the re-share*, so
 ///    either direction is assertable in the golden tests)
@@ -706,13 +709,12 @@ pub(crate) fn build_argv(
             && cfg.connect_ports.is_empty()
             && cfg.listen_ports.is_empty());
     let mut argv: Vec<String> = vec!["--clearenv".into(), "--unshare-all".into()];
-    // The supervisor tie of a detached-inner or task run (detach.md
-    // B4, task.md T4): the payload dies with the bwrap supervisor, so
-    // a killed supervisor cannot leave a live payload behind. Foreground
-    // interactive runs pass `false` and their argv stays byte-identical.
-    if params.detachable || task_dir.is_some() {
-        argv.push("--die-with-parent".into());
-    }
+    // The supervisor tie (detach.md F1, B4, task.md T4): the
+    // pid-namespace payload dies with the bwrap supervisor, so a killed
+    // or crashed supervisor — including a closed terminal — cannot
+    // leave a live payload behind. Unconditional for every run mode
+    // (detach.md F1).
+    argv.push("--die-with-parent".into());
     if cfg.network.is_shared() {
         argv.push("--share-net".into());
         // Sharing the network namespace alone does not give the new
@@ -1684,8 +1686,8 @@ pub(crate) fn build_argv(
         // entry scripts loop on their client's return instead of
         // exec'ing it, so the session survives its own detach. Set
         // after `[env]` like `TMUX_TMPDIR`, so no configuration layer
-        // can set or unset it; foreground runs pass `false` and
-        // their argv stays byte-identical.
+        // can set or unset it; foreground runs pass `false` and do
+        // not carry the mark.
         if params.detachable {
             argv.push("--setenv".into());
             argv.push("MYSBX_DETACHABLE".into());
@@ -3331,7 +3333,10 @@ mod tests {
         let argv = bwrap_argv(&cfg, &repo, &Payload::Shell, &HostEnv::new(), &p).unwrap();
         assert_eq!(argv[0], "--clearenv");
         assert_eq!(argv[1], "--unshare-all");
-        assert_eq!(argv[2], "--share-net");
+        // The supervisor tie is unconditional (detach.md F1) and sits
+        // right after the namespace flags, before the network block.
+        assert_eq!(argv[2], "--die-with-parent");
+        assert_eq!(argv[3], "--share-net");
         assert!(pos(&argv, "/nix/store") < pos(&argv, "/usr/bin"));
         assert!(pos(&argv, "--proc") < pos(&argv, "--dev"));
         assert!(pos(&argv, "--dev") < pos(&argv, "/etc/localtime"));

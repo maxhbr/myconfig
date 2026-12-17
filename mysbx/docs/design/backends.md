@@ -421,6 +421,14 @@ The shared dispatch consumes `MYSBX_PODMAN_ENV` and
 and network pins are not gVisor-only, though actual reachability still
 depends on the selected network transport and policy.
 
+Container lifecycle: conmon daemonizes every container, so a killed
+launcher/payload can leave a running container behind — podman cannot
+be tied to the pane (`--detach` is refused on both Podman backends for
+that reason). Every run carries the stable `mysbx.repo=<fnv1a10>`
+label (`podman_gvisor.rs`); `mysbx doctor` lists the containers of the
+current repo found by that label and prints the remove command, never
+removing anything itself ([detach.md](./detach.md) F1).
+
 The enumerated krun differences are:
 
 - `--annotation run.oci.handler=krun` — crun runs the libkrun VM
@@ -1298,7 +1306,7 @@ What differs from `krun`, stated honestly:
 | --- | --- | --- |
 | VMM | libkrun, in-process (the launcher IS the VMM) | qemu-system, out-of-process |
 | kernel | libkrunfw's stock kernel, bundled | a PINNED nixpkgs kernel (`microvm-qemu.kernel`, a bzImage) |
-| virtiofs server | in-process, per `krun_add_virtiofs3` tag | one rootless virtiofsd per device, including root (`--sandbox none`); per-run sockets and Drop cleanup on ordinary exit/error paths; abrupt-death cleanup unverified |
+| virtiofs server | in-process, per `krun_add_virtiofs3` tag | one rootless virtiofsd per device, including root (`--sandbox none`); per-run sockets and Drop cleanup on ordinary exit/error paths, plus signal-death cleanup and `PDEATHSIG` on spawn (stub-tested; live VMM matrix unrecorded, contract [detach.md](./detach.md) F1) |
 | rootfs read-only flag | the virtiofs device's own ro flag | virtiofsd `--readonly` for the root and the ro stage device |
 | network = shared | TSI vsock proxy (D6) | SLiRP user mode (`-netdev user`), the qemu tier's model — the guest init configures the NIC statically (10.0.2.15/24, default route 10.0.2.2, DNS 10.0.2.3 — qemu's fixed SLiRP defaults), gated on the `MYSBX_MICROVM_NET` manifest marker (bd myconfig-k106), and rewrites the guest resolver to the SLiRP DNS proxy — the host's own nameservers are host-local and dead behind the NAT (bd myconfig-m0to); libslirp's upstream discovery reads the host resolv.conf through a `--ro-bind-try` in the qemu arm's bwrap wrap |
 | network = false | implicit vsock disabled — NO socket path | NO netdev at all; bwrap additionally `--unshare-net`s the chain |
@@ -1420,9 +1428,16 @@ byte pipe is transparent, the broker's table polices it — the
 forwards-only netdev never needs to express the table itself.
 
 Cleanup is implemented with `Drop` for ordinary return/error paths,
-including daemon termination and runtime-directory removal. It is not
-evidence of cleanup after launcher SIGKILL or other abrupt death; that
-lifecycle case has no recorded acceptance.
+including daemon termination and runtime-directory removal, and on
+signal death (TERM/INT/HUP handlers in both launchers set a stop flag,
+the wait loop forwards TERM to the VMM, and the run dies by the caught
+signal after the guard — `tests/teardown.rs` in both crates proves it
+with stubs). The daemons and the VMM also carry
+`PR_SET_PDEATHSIG(SIGKILL)` armed at spawn, so a SIGKILL of the
+launcher takes them with it. The live matrix (a real VMM, not stubs)
+remains "no recorded acceptance"; contract:
+[detach.md](./detach.md) F1, stub-level evidence in
+[../detach-validation-log.md](../detach-validation-log.md).
 
 #### Refusals
 

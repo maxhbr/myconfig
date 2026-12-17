@@ -1,5 +1,6 @@
 --clearenv
 --unshare-all
+--die-with-parent
 --ro-bind
 /nix/store
 /nix/store

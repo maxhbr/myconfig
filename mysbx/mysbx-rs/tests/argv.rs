@@ -976,10 +976,13 @@ fn network_share_binds_the_resolver_set() {
     .unwrap();
     assert_eq!(argv[0], "--clearenv");
     assert_eq!(argv[1], "--unshare-all");
-    assert_eq!(argv[2], "--share-net");
+    // The supervisor tie is unconditional (detach.md F1) and sits
+    // right after the namespace flags, before the network block.
+    assert_eq!(argv[2], "--die-with-parent");
+    assert_eq!(argv[3], "--share-net");
     // The resolver block starts immediately: nothing ro-bind-try may
     // sneak in ahead of it (so the slice below is unambiguous).
-    assert_eq!(argv[3], "--ro-bind-try");
+    assert_eq!(argv[4], "--ro-bind-try");
     let resolver_binds: Vec<&str> = argv
         .windows(3)
         .filter(|w| w[0] == "--ro-bind-try")
@@ -1001,7 +1004,7 @@ fn network_share_binds_the_resolver_set() {
     // daemon socket, which rides with the network switch (review-2
     // item 3). No sanitized nix.conf is pinned in these tests, so
     // nothing else follows.
-    let after_resolver = &argv[3 + 3 * 6..];
+    let after_resolver = &argv[4 + 3 * 6..];
     let base_try: Vec<&str> = after_resolver
         .windows(3)
         .filter(|w| w[0] == "--ro-bind-try")
@@ -1100,8 +1103,8 @@ fn a_detached_run_sets_mysbx_detachable_after_the_config_env() {
     // docs/design/detach.md B7: the argv of a detached run carries
     // `MYSBX_DETACHABLE=1` — set after `[env]` like `TMUX_TMPDIR`, so
     // no configuration layer can set or unset it — and a foreground
-    // run's argv does not carry it at all (B7's byte-identity
-    // promise, checked against the same fixture with the flag off).
+    // run's argv does not carry the mark at all (checked against the
+    // same fixture with the flag off).
     let params = Params {
         detachable: true,
         egress: None,
@@ -1139,8 +1142,7 @@ fn a_detached_run_sets_mysbx_detachable_after_the_config_env() {
         .expect("the infrastructure spelling is there too");
     assert!(config_at < infra_at, "after `[env]`");
     // The foreground twin: the same argv without the flag has NO
-    // spelling beyond the `[env]` one — byte-identity of the
-    // foreground argv is the acceptance test of B7.
+    // spelling beyond the `[env]` one (B7's mark boundary).
     let plain = bwrap_argv(
         &cfg,
         &synth_repo(),
@@ -1159,11 +1161,10 @@ fn a_detached_run_sets_mysbx_detachable_after_the_config_env() {
     );
 }
 
-// The supervisor tie of a detached-inner run's argv (detach.md B4):
-// detached-inner run's bwrap argv carries `--die-with-parent`, so
-// the pid-namespace payload dies with the bwrap supervisor when the
-// run is cancelled — while the foreground twin stays byte-identical,
-// the same acceptance shape as B7's mark test above.
+// The supervisor tie of every run's argv (detach.md F1): every bwrap
+// argv carries `--die-with-parent`, so the pid-namespace payload dies
+// with the bwrap supervisor — a detached-inner run on its cancellation,
+// a foreground one on its terminal close or crash.
 #[test]
 fn a_detached_run_carries_die_with_parent_before_the_first_dashdash() {
     let params = Params {
@@ -1199,8 +1200,8 @@ fn a_detached_run_carries_die_with_parent_before_the_first_dashdash() {
         flag_at < first_dashdash,
         "a root option, before the payload `--`: {argv:?}"
     );
-    // The foreground twin: byte-identity — no `--die-with-parent` at
-    // all in a foreground run's argv.
+    // The foreground twin carries it too (detach.md F1: the tie is
+    // unconditional).
     let plain = bwrap_argv(
         &base(true),
         &synth_repo(),
@@ -1209,9 +1210,17 @@ fn a_detached_run_carries_die_with_parent_before_the_first_dashdash() {
         &crate::params(),
     )
     .unwrap();
+    let plain_flag_at = plain
+        .iter()
+        .position(|a| a == "--die-with-parent")
+        .expect("the foreground argv carries the supervisor tie");
+    let plain_first_dashdash = plain
+        .iter()
+        .position(|a| a == "--")
+        .expect("the payload separator");
     assert!(
-        !plain.contains(&"--die-with-parent".to_owned()),
-        "the foreground argv stays byte-identical: {plain:?}"
+        plain_flag_at < plain_first_dashdash,
+        "a root option in the foreground argv too, before the payload `--`: {plain:?}"
     );
 }
 
@@ -1251,7 +1260,8 @@ fn a_detached_nono_run_carries_die_with_parent_in_the_bwrap_root_segment() {
         flag_at < first_dashdash,
         "a root option, before the payload `--`: {argv:?}"
     );
-    // The foreground twin carries it not.
+    // The foreground twin carries it too (detach.md F1: the tie is
+    // unconditional).
     let p = Params {
         inner: Some(Inner {
             argv: &["nono".to_owned(), "run".to_owned()],
@@ -1267,9 +1277,17 @@ fn a_detached_nono_run_carries_die_with_parent_in_the_bwrap_root_segment() {
         &p,
     )
     .unwrap();
+    let plain_first_dashdash = argv
+        .iter()
+        .position(|a| a == "--")
+        .expect("the payload separator");
+    let plain_flag_at = argv
+        .iter()
+        .position(|a| a == "--die-with-parent")
+        .expect("the foreground layered argv carries the tie");
     assert!(
-        !argv.contains(&"--die-with-parent".to_owned()),
-        "the foreground layered argv stays byte-identical: {argv:?}"
+        plain_flag_at < plain_first_dashdash,
+        "a root option, before the payload `--`: {argv:?}"
     );
 }
 
@@ -5805,7 +5823,7 @@ fn podman_attached_run_wires_stdio() {
 fn a_detached_podman_run_carries_the_mark_after_the_config_env() {
     // B7 on the podman backends: `--env MYSBX_DETACHABLE=1` after the
     // `[env]` entries — the podman spelling of the bwrap `--setenv`,
-    // with the same foreground byte-identity promise.
+    // with the same foreground mark boundary.
     let mut params = podman_params();
     params.detachable = true;
     let mut cfg = podman_base(true);

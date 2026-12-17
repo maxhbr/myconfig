@@ -1,5 +1,6 @@
 --clearenv
 --unshare-all
+--die-with-parent
 --ro-bind
 /run/mysbx-egress
 /run/mysbx-egress
