@@ -1,5 +1,6 @@
 #!/usr/bin/env nix-shell
 #! nix-shell -i bash -p syncthing
+# shellcheck shell=bash
 
 set -ex
 hostname="$1"
