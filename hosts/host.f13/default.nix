@@ -205,15 +205,20 @@ in
                     command = tmuxSessionScript;
                   });
                 in
-                pkgs.writeShellScriptBin "gui-et-${host}${suffix}" ''
-                  set -euo pipefail
-                  set -x
-                  # the new terminal window is its own terminal, not a tmux
-                  # pane — drop the inherited tmux markers so the et script
-                  # does not refuse to run and tools inside see the truth
-                  unset TMUX TMUX_P
-                  exec ${terminalArgs} "$@"
-                '';
+                [
+                  # also expose the plain et script, so the session can
+                  # be started from within an existing terminal
+                  (mkTmuxSession host useWg ports)
+                  (pkgs.writeShellScriptBin "gui-et-${host}${suffix}" ''
+                    set -euo pipefail
+                    set -x
+                    # the new terminal window is its own terminal, not a tmux
+                    # pane — drop the inherited tmux markers so the et script
+                    # does not refuse to run and tools inside see the truth
+                    unset TMUX TMUX_P
+                    exec ${terminalArgs} "$@"
+                  '')
+                ];
               mkGuiSshSession =
                 host:
                 let
@@ -238,7 +243,7 @@ in
                   exec ${terminalArgs} "$@"
                 '';
             in
-            [
+            lib.flatten [
               (mkGuiTmuxSession "p14" false [
               ])
               (mkGuiTmuxSession "p14" true [
