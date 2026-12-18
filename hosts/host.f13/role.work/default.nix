@@ -44,9 +44,9 @@
         ];
         home.packages = with pkgs; [
           exiftool
-          libreoffice
           subversion
         ];
+        programs.libreoffice.enable = true;
       }
 
       ./home-manager.dotnet.nix
