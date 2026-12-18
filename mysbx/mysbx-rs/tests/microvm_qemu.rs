@@ -133,11 +133,14 @@ fn assert_golden(rel: &str, argv: &[String]) {
 
 fn run(cfg: &Merged, repo: &Repo, payload: &Payload, params: &Params<'_>) -> Vec<String> {
     // The resolver fixture pins the goldens (the shared spec builder
-    // reads the host resolver when the network is shared).
+    // reads the host resolver when the network is shared); the outer
+    // host's name is pinned the same way (MYSBX_HOST, the
+    // `MYSBX_RESOLV_SOURCE` pattern).
     std::env::set_var(
         "MYSBX_RESOLV_SOURCE",
         "tests/assets/microvm-qemu/resolv.conf",
     );
+    std::env::set_var("MYSBX_HOSTNAME", "localhost");
     let host_env = BTreeMap::new();
     microvm_qemu_argv(cfg, repo, payload, &host_env, params, KERNEL, &[])
         .unwrap_or_else(|e| panic!("the argv builds: {e}"))
@@ -637,6 +640,7 @@ fn krun_parity_argv(cfg: &Merged, payload: &Payload, params: &Params<'_>) -> Vec
         "MYSBX_RESOLV_SOURCE",
         "tests/assets/microvm-qemu/resolv.conf",
     );
+    std::env::set_var("MYSBX_HOSTNAME", "localhost");
     let host_env = BTreeMap::new();
     let mut cfg = cfg.clone();
     cfg.backend = Some("krun".into());

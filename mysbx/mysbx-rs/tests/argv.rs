@@ -366,6 +366,10 @@ fn assert_golden(rel: &str, argv: &[String]) {
 /// A fixed `HostEnv`; the builder is pure, so the host variables come in
 /// as a parameter and the tests pin whatever subset they pass.
 fn host_env(pairs: &[(&str, &str)]) -> HostEnv {
+    // The goldens bake this machine-dependent input (the
+    // `MYSBX_RESOLV_SOURCE` pattern): the argv builders are otherwise
+    // pure, and a CI runner's name differs from the blessing host's.
+    std::env::set_var("MYSBX_HOSTNAME", "localhost");
     pairs
         .iter()
         .map(|(k, v)| (k.to_string(), v.to_string()))

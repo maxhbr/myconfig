@@ -104,6 +104,11 @@ fn spawn_with_args<S: AsRef<std::ffi::OsStr>>(inv: &Invocation, args: &[S]) -> C
         .env("XDG_CONFIG_HOME", &inv.xdg)
         .env("MYSBX_SHELL", "/synth/bin/bash")
         .env("MYSBX_TOOLS_PATH", "/synth/bin")
+        // The goldens and expected argvs below bake one fixed outer
+        // host name — the subprocess would otherwise read the test
+        // machine's own (a CI runner's differs), the argv suites'
+        // `MYSBX_RESOLV_SOURCE` pattern for MYSBX_HOST.
+        .env("MYSBX_HOSTNAME", "localhost")
         // The `gui` closing-message shell is a SEPARATE pin (a POSIX
         // `sh`, never the payload shell): unpinned here, so the tests
         // get the crate's `sh` fallback unless they pin it themselves.

@@ -85,11 +85,14 @@ fn params() -> Params<'static> {
 
 fn assert_parity(cfg: &Merged, params: &Params<'_>) -> Vec<String> {
     // The shared spec builder reads the host resolver when the
-    // network is shared: the qemu fixture pins it for both.
+    // network is shared: the qemu fixture pins it for both. The
+    // outer host's name is pinned the same way (MYSBX_HOST, the
+    // `MYSBX_RESOLV_SOURCE` pattern).
     std::env::set_var(
         "MYSBX_RESOLV_SOURCE",
         "tests/assets/microvm-qemu/resolv.conf",
     );
+    std::env::set_var("MYSBX_HOSTNAME", "localhost");
     let host_env = BTreeMap::new();
     let repo = synth_repo();
     let ch = microvm_ch_argv(cfg, &repo, &Payload::Shell, &host_env, params, KERNEL, &[])
@@ -155,6 +158,7 @@ fn proxy_only_is_accepted_by_the_builder_with_the_vsock_channel() {
         "MYSBX_RESOLV_SOURCE",
         "tests/assets/microvm-qemu/resolv.conf",
     );
+    std::env::set_var("MYSBX_HOSTNAME", "localhost");
     let host_env = BTreeMap::new();
     let argv = microvm_ch_argv(
         &cfg,

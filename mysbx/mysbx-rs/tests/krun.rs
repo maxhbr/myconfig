@@ -128,8 +128,11 @@ fn assert_golden(rel: &str, argv: &[String]) {
 
 fn run(cfg: &Merged, repo: &Repo, payload: &Payload, params: &Params<'_>) -> Vec<String> {
     // The resolver fixture pins the goldens — the host's real
-    // /etc/resolv.conf differs per machine (bd myconfig-dak.6).
+    // /etc/resolv.conf differs per machine (bd myconfig-dak.6) — and
+    // so does the outer host's name (MYSBX_HOST, the same
+    // `MYSBX_RESOLV_SOURCE` pattern).
     std::env::set_var("MYSBX_RESOLV_SOURCE", "tests/assets/krun/resolv.conf");
+    std::env::set_var("MYSBX_HOSTNAME", "localhost");
     let host_env = BTreeMap::new();
     krun_argv(cfg, repo, payload, &host_env, params).expect("the argv builds")
 }

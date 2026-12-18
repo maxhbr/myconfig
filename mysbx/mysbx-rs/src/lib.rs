@@ -144,7 +144,15 @@ pub const FORWARDED_ENV_VARS: &[&str] =
 /// Unset only when the libc call fails, in which case the variable is
 /// omitted rather than set empty — an empty `MYSBX_HOST` would read as
 /// a value.
+///
+/// `MYSBX_HOSTNAME` overrides the libc call, the golden-argv suites'
+/// pin of this machine-dependent input (the `MYSBX_RESOLV_SOURCE`
+/// pattern): the goldens bake one fixed name, a CI runner has its own.
 pub fn host_hostname() -> Option<String> {
+    if let Some(pinned) = std::env::var_os("MYSBX_HOSTNAME") {
+        let name = pinned.to_string_lossy().into_owned();
+        return (!name.is_empty()).then_some(name);
+    }
     use std::os::raw::c_char;
     // 256 is large enough for a Linux hostname (the kernel caps the
     // UTS name at 64 bytes; HOST_NAME_MAX-style buffers are
