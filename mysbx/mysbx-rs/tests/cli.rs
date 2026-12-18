@@ -11826,6 +11826,10 @@ fn proxy_only_on_podman_gvisor_refuses_a_socket_in_another_bind() {
     let planted = socket_dir.join("planted.sock");
     let _ = std::os::unix::net::UnixListener::bind(&planted);
     let mut cmd = spawn_proxy_only(&inv, &["run", "--", "/bin/true"]);
+    // The audit is a REAL-RUN check, so the channel's runtime root must
+    // exist — like every real-run sibling, created here (the helper only
+    // pins the path; `ensure_egress_run_dir` creates one level).
+    std::fs::create_dir_all(std::env::temp_dir().join("mysbx-egress-test-rt")).unwrap();
     cmd.env("MYSBX_PODMAN_IMAGE", "localhost/agent-gvisor:latest")
         .env("MYSBX_PODMAN_EGRESS_RELAY", "/synth/relay")
         .env("MYSBX_TOOLS_PATH", "/bin")
