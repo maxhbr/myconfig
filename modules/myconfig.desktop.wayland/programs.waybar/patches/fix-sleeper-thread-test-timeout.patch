@@ -1,0 +1,61 @@
+From 7edd207e443916aa99a89446e201c4eeddae3a54 Mon Sep 17 00:00:00 2001
+From: guttermonk <guttermonk@protonmail.com>
+Date: Thu, 19 Nov 2026 21:04:20 -0600
+Subject: [PATCH] test(sleeper_thread): raise the subprocess watchdog from 5s
+ to 60s
+
+run_in_subprocess() arms alarm(5) to stop a deadlocked child hanging the
+suite. "SleeperThread control flags are stable under concurrent wake and
+stop" does 200 rounds of: a 2ms sleep, a SleeperThread created/stopped/
+joined, a waker thread created/joined, and 100 wake_up() calls each
+followed by yield(). That is 400 thread create/join pairs and 20,000
+sched_yield() calls.
+
+Both are cheap with free cores and ruinous without: an oversubscribed
+yield costs a scheduling quantum instead of nanoseconds. Measured on a
+16-thread machine:
+
+  idle (load 0.4)            0.44s per run, 25/25 passed
+  all 16 cores busy          over 5s, 12/12 killed by the alarm
+  pinned to 4 cores, idle    over 5s, killed
+  pinned to 2 cores, idle    over 5s, killed
+
+So an 11x idle margin is not enough, and the failure mode is ugly:
+WIFEXITED is false for an alarmed child, run_in_subprocess returns its
+-1 sentinel, and the assertion reports "-1 == 0" with no hint that a
+timeout was involved. It reads exactly like a deadlock.
+
+It is not one. Under gdb, at the instant the alarm fires:
+
+  main thread   std::thread::join() -> __pthread_clockjoin_ex
+                (the waker.join() at the end of a round)
+  waker thread  sched_yield(), inside its own loop
+
+Nothing is blocked on the SleeperThread mutex, nothing is in condvar
+wait, and no thread holds a lock another wants. The waker is simply
+still working when the clock runs out.
+
+60s keeps the guard meaningful -- a real deadlock still fails in bounded
+time rather than hanging CI -- while leaving roughly 140x headroom idle.
+No test logic changes.
+---
+ test/utils/sleeper_thread.cpp | 6 +++++-
+ 1 file changed, 5 insertions(+), 1 deletion(-)
+
+diff --git a/test/utils/sleeper_thread.cpp b/test/utils/sleeper_thread.cpp
+index b27441bcf7..89431b4e75 100644
+--- a/test/utils/sleeper_thread.cpp
++++ b/test/utils/sleeper_thread.cpp
+@@ -34,7 +34,11 @@ int run_in_subprocess(int (*task)()) {
+     return -1;
+   }
+   if (pid == 0) {
+-    alarm(5);
++    // A watchdog against a genuine hang, not a time budget for the work. The
++    // control-flag stress case is 400 thread create/join pairs and 20,000
++    // sched_yield() calls: 0.44s on an idle 16-thread machine, but well past
++    // 5s once the cores are contended, which on CI they routinely are.
++    alarm(60);
+     _exit(task());
+   }
+ 

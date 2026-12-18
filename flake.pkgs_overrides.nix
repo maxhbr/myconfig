@@ -25,6 +25,10 @@
 # |                  | niri/workspaces text hugs the module's start edge and CSS  |
 # |                  | backgrounds cover only the glyph. Patched until fixed      |
 # |                  | upstream.                                                  |
+# | waybar (tests)   | The SleeperThread stress test arms `alarm(5)`, which is    |
+# |                  | too tight under parallel build load and fails the build    |
+# |                  | with `-1 == 0`. Upstream raised it to 60s; backport the    |
+# |                  | test-only fix.                                             |
 # | gcc-arm-         | The prebuilt tarball bundles its own gdb 17.2 plus         |
 # | embedded         | `include/gdb/`, `share/gdb/**` and gdb info pages, which |
 # |                  | conflict with the multitarget `pkgs.gdb` in the same      |
@@ -117,6 +121,13 @@
       waybar = prev.waybar.overrideAttrs (old: {
         patches = (old.patches or [ ]) ++ [
           ./modules/myconfig.desktop.wayland/programs.waybar/patches/fix-0.16-label-centering.patch
+          # test/utils/sleeper_thread.cpp: raise the subprocess watchdog from
+          # 5s to 60s (upstream 7edd207e). The stress test does 400 thread
+          # create/join pairs and 20,000 sched_yield() calls and overruns 5s
+          # when the build host's cores are busy, failing with `-1 == 0`.
+          #
+          # See doc/TODOs/drop-waybar-sleeper-thread-test-timeout-patch.md.
+          ./modules/myconfig.desktop.wayland/programs.waybar/patches/fix-sleeper-thread-test-timeout.patch
         ];
       });
     })
