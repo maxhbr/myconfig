@@ -177,6 +177,41 @@ let
         }
     ) modelNames;
 
+  # The sandbox `OPENCODE_CONFIG_CONTENT` fragment (see the mysbx block
+  # below): `baseURL` repoints the litellm provider on the backends whose
+  # loopback is not the host's, and the `model` keys pin the defaults the
+  # umbrella seeds on the host (`defaultHugeModel`/`defaultFastModel`
+  # through the `<hostname>-litellm` provider). The model keys are why the
+  # fragment exists beyond the URL repoint: pi and hermes pin their model
+  # defaults into sandbox sessions too (pi's `myconfig-default-model.ts`
+  # extension, hermes' launcher repair-merge), while opencode would
+  # otherwise inherit whatever the mounted host config carries — including
+  # a host-side per-tool override naming a model whose provider needs
+  # credentials the sandbox does not have (observed as `Bearer
+  # Authorization header is missing` on every session). opencode merges
+  # `OPENCODE_CONFIG_CONTENT` over its config files, so the fragment
+  # replaces exactly the keys it names and leaves the mounted
+  # configuration in place.
+  mkSandboxConfigFragment =
+    baseURL:
+    builtins.toJSON (
+      (lib.optionalAttrs (baseURL != null) {
+        providers."${osconfig.networking.hostName}-litellm".settings.baseURL = baseURL;
+      })
+      // (lib.optionalAttrs (osconfig.myconfig.ai.dev.defaultHugeModel != null) {
+        model = "${osconfig.networking.hostName}-litellm/${osconfig.myconfig.ai.dev.defaultHugeModel}";
+      })
+      // (lib.optionalAttrs (osconfig.myconfig.ai.dev.defaultFastModel != null) {
+        agents.title.model = "${osconfig.networking.hostName}-litellm/${osconfig.myconfig.ai.dev.defaultFastModel}";
+      })
+    );
+
+  # True when the fragment carries anything (a repointed URL is not part
+  # of the gate: the backends that need it set their own `mkIf`).
+  sandboxModelDefaultsSet =
+    osconfig.myconfig.ai.dev.defaultHugeModel != null
+    || osconfig.myconfig.ai.dev.defaultFastModel != null;
+
   # Build a lookup: model name (raw or provider-prefixed) -> contextWindow.
   contextWindowLookup = lib.listToAttrs (
     lib.concatMap (
@@ -248,14 +283,22 @@ in
         ".local/share/opencode"
         ".local/state/opencode"
       ];
+      # The model defaults of the umbrella (`defaultHugeModel`,
+      # `defaultFastModel`), pinned into EVERY sandbox — the backends that
+      # share the host network namespace (bubblewrap, krun, nono) need no
+      # URL repoint, so their fragment carries nothing but the model keys.
+      # The per-backend fragments below override this pin on their own
+      # backends (a backend pin is emitted after the config layers'
+      # `[env]` and wins), each with its own repointed `baseURL` prepended
+      # by `mkSandboxConfigFragment`.
+      config.env = lib.mkIf sandboxModelDefaultsSet {
+        OPENCODE_CONFIG_CONTENT = mkSandboxConfigFragment null;
+      };
       # The litellm endpoint of the podman-gvisor backend: the mounted
       # configuration names the host loopback, which inside a container
       # is the container's own, so the sandboxed session needs the
       # host-side forwarder's URL instead
-      # (../../myconfig.ai.dev.litellm-forwarder.nix). opencode merges
-      # `OPENCODE_CONFIG_CONTENT` over its config files, so a fragment
-      # carrying nothing but the provider's `baseURL` replaces that one
-      # key and leaves the rest of the mounted configuration in place.
+      # (../../myconfig.ai.dev.litellm-forwarder.nix).
       #
       # Same native-v2 `providers.<id>.settings` shape as the `settings`
       # block below (a v1 `provider.<id>.options` fragment would still merge,
@@ -265,28 +308,18 @@ in
       # `podman.env` reaches that backend ALONE / the bubblewrap backend
       # shares the host network namespace, where the baked URL is right.
       podman.env = lib.mkIf osconfig.myconfig.ai.dev.litellm-forwarder.enable {
-        OPENCODE_CONFIG_CONTENT = builtins.toJSON {
-          providers."${osconfig.networking.hostName}-litellm".settings.baseURL =
-            osconfig.myconfig.ai.dev.litellm-forwarder.endpoint;
-        };
+        OPENCODE_CONFIG_CONTENT = mkSandboxConfigFragment osconfig.myconfig.ai.dev.litellm-forwarder.endpoint;
       };
       # The litellm endpoint of the microvm-qemu backend (bd
       # myconfig-mzys): the SLiRP gateway `10.0.2.2` maps to the host
-      # loopback — the same `OPENCODE_CONFIG_CONTENT` override as the
-      # podman one above, with the qemu-guest URL instead of the
-      # forwarder's.
+      # loopback — the same fragment as the podman one above, with the
+      # qemu-guest URL instead of the forwarder's.
       microvm-qemu.env = lib.mkIf osconfig.services.litellm.enable {
-        OPENCODE_CONFIG_CONTENT = builtins.toJSON {
-          providers."${osconfig.networking.hostName}-litellm".settings.baseURL =
-            "http://10.0.2.2:${toString osconfig.services.litellm.port}/v1";
-        };
+        OPENCODE_CONFIG_CONTENT = mkSandboxConfigFragment "http://10.0.2.2:${toString osconfig.services.litellm.port}/v1";
       };
       # The microvm-ch backend's passt guest uses the same address plan.
       microvm-ch.env = lib.mkIf osconfig.services.litellm.enable {
-        OPENCODE_CONFIG_CONTENT = builtins.toJSON {
-          providers."${osconfig.networking.hostName}-litellm".settings.baseURL =
-            "http://10.0.2.2:${toString osconfig.services.litellm.port}/v1";
-        };
+        OPENCODE_CONFIG_CONTENT = mkSandboxConfigFragment "http://10.0.2.2:${toString osconfig.services.litellm.port}/v1";
       };
     };
 

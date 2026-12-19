@@ -3181,6 +3181,117 @@ in
                 mkdir "$out"
       '';
 
+  # The opencode tier (programs.opencode of myconfig), evaluated against
+  # the REAL reference host that enables both halves (`test-f13`:
+  # opencode and mysbx on, `defaultHugeModel` set). The sandbox pins
+  # opencode's model defaults through `OPENCODE_CONFIG_CONTENT`: the
+  # mounted host configuration stays the single source of truth for
+  # everything else, but its `model`/`agents.title.model` keys can name
+  # a host-side per-tool override whose provider needs credentials the
+  # sandbox does not have — the same gap pi (default-model extension)
+  # and hermes (launcher repair-merge) close for their sessions.
+  # Asserted:
+  #
+  #   * the user-layer `config.env` fragment names the huge model (and
+  #     the fast model for the title agent, when the host sets one)
+  #     through the `<hostname>-litellm` provider — this reaches EVERY
+  #     backend;
+  #   * the per-backend fragments additionally carry the repointed
+  #     `baseURL`, so the VM/podman backends — whose loopback is not
+  #     the host's — merge both the URL and the model pins over the
+  #     mounted configuration;
+  #   * the shared fragment carries no key beyond the pinned ones (an
+  #     accidental extra key would leak into every sandbox session).
+  mysbx-opencode-test =
+    let
+      lib = inputs.nixpkgs.lib;
+      cfg = self.nixosConfigurations.test-f13.config;
+      mysbxCfg = cfg.myconfig.ai.dev.mysbx;
+      huge = cfg.myconfig.ai.dev.defaultHugeModel;
+      fast = cfg.myconfig.ai.dev.defaultFastModel;
+      litellmProvider = "f13-litellm";
+      expectedModel = "${litellmProvider}/${huge}";
+      parseFragment =
+        raw:
+        let
+          parsed = builtins.fromJSON raw;
+        in
+        {
+          model = parsed.model or null;
+          titleModel = (parsed.agents or { }).title or null;
+          baseURL = ((parsed.providers or { }).${litellmProvider} or { }).settings or null;
+          keys = builtins.attrNames parsed;
+        };
+      sharedFragment = parseFragment mysbxCfg.config.env.OPENCODE_CONFIG_CONTENT;
+      vmFragment = parseFragment mysbxCfg.microvm-ch.env.OPENCODE_CONFIG_CONTENT;
+      evalAssertions = [
+        {
+          assertion = huge != null;
+          message = "mysbx-opencode-test: test-f13 sets no defaultHugeModel — the reference host must set one for this check to mean anything";
+        }
+        {
+          assertion = sharedFragment.model == expectedModel;
+          message = "mysbx-opencode-test: the shared config.env fragment does not pin the huge model (got ${toString sharedFragment.model})";
+        }
+        {
+          assertion = (fast == null) -> sharedFragment.titleModel == null;
+          message = "mysbx-opencode-test: the shared fragment pins a title model although the host sets no defaultFastModel";
+        }
+        {
+          assertion = (fast != null) -> sharedFragment.titleModel.model == "${litellmProvider}/${fast}";
+          message = "mysbx-opencode-test: the shared fragment does not pin the title agent's fast model (got ${toString sharedFragment.titleModel})";
+        }
+        {
+          assertion = sharedFragment.baseURL == null;
+          message = "mysbx-opencode-test: the shared fragment carries a baseURL — the backends that share the host network namespace must keep the mounted URL";
+        }
+        {
+          assertion = vmFragment.model == expectedModel;
+          message = "mysbx-opencode-test: the microvm-ch fragment lost the model pin";
+        }
+        {
+          assertion = vmFragment.baseURL.baseURL == "http://10.0.2.2:4000/v1";
+          message = "mysbx-opencode-test: the microvm-ch fragment does not repoint the litellm baseURL";
+        }
+        {
+          assertion = builtins.all (
+            k:
+            builtins.elem k [
+              "model"
+              "agents"
+              "providers"
+            ]
+          ) sharedFragment.keys;
+          message = "mysbx-opencode-test: the shared fragment carries a key beyond the pinned ones: ${
+            toString (
+              builtins.filter (
+                k:
+                !builtins.elem k [
+                  "model"
+                  "agents"
+                  "providers"
+                ]
+              ) sharedFragment.keys
+            )
+          }";
+        }
+      ];
+      failures = builtins.filter (a: !a.assertion) evalAssertions;
+      evalGate =
+        if failures != [ ] then
+          throw "mysbx-opencode-test: ${lib.concatMapStringsSep "\n  - " (f: f.message) failures}"
+        else
+          "ok";
+    in
+    pkgs.runCommand "mysbx-opencode-test"
+      {
+        inherit evalGate;
+      }
+      ''
+        [ "$evalGate" = ok ] || { echo "mysbx-opencode-test: eval gate: $evalGate" >&2; exit 1; }
+        touch "$out"
+      '';
+
   mysbx-completions =
     let
       completion = ../mysbx-rs/completions/mysbx.fish;

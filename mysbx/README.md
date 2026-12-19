@@ -794,9 +794,16 @@ namespace, where the baked URLs are already right.
    `OPENAI_BASE_URL` plus the variables the generated agent
    configurations read — `MYCONFIG_LITELLM_BASE_URL` for pi's provider
    extensions and `OPENCODE_CONFIG_CONTENT` for opencode's provider
-   `baseURL`. Those pins exist only on this backend's `podman run`
-   argv, after the config layers' `[env]` and before the sandbox's own
-   `HOME`/`PATH`/XDG variables.
+   `baseURL` and model defaults. Those pins exist only on this backend's
+   `podman run` argv, after the config layers' `[env]` and before the
+   sandbox's own `HOME`/`PATH`/XDG variables. The user layer's
+   `[env]` itself carries an `OPENCODE_CONFIG_CONTENT` fragment
+   naming only opencode's model defaults
+   (`myconfig.ai.dev.defaultHugeModel`/`defaultFastModel`), so every
+   backend — including the ones that share the host network namespace
+   and need no URL repoint — starts a sandboxed opencode session on
+   the global default model instead of whatever the mounted host
+   configuration carries (see `mysbx-opencode-test`).
 
 No credential travels with them: the proxy this repo configures is
 keyless, and API keys reach a sandbox only through
