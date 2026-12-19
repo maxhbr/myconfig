@@ -45,6 +45,15 @@ in
         pv
         entr
 
+        (writeShellApplication {
+          name = "git-entr";
+          runtimeInputs = with pkgs; [
+            git
+            util-linux
+          ];
+          text = builtins.readFile ./bin/git-entr.sh;
+        })
+
         # admin:
         btop
         iftop
