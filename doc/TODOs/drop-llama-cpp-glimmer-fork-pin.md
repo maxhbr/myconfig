@@ -18,7 +18,16 @@
   `pkgs.llama-cpp-glimmer-cuda`).
 - The `glimmerFork` / `glimmerForkVulkan` parameters of the
   `import ./Muse-Glimmer-1.5-30B.nix` call in
-  `hosts/host.thing/myconfig.ai.llmops.llama-cpp/default.nix`.
+  `hosts/host.thing/myconfig.ai.llmops.llama-cpp/default.nix`
+  (the conditional `if config.services.llama-cpp.package ==
+  pkgs.llama-cpp-glimmer-cuda then null else …` that special-cases
+  the glimmer specialisation — once mainline can load the mmproj,
+  every entry is served fine on the device-default build and the
+  conditional, the parameters and the specialisation itself all go).
+- In the same file: the `rtx-llama-cpp-config` block forcing the
+  Muse-Glimmer rtx models' devices — after the drop, entries without
+  a `serverPackage` can go through the regular `devices =
+  ["Vulkan0" "CUDA0"]` map like the other rtx models.
 
 ## When
 
