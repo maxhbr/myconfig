@@ -127,16 +127,18 @@ let
   # vLLM section (GETTING_STARTED.md, PR vllm-project/vllm#75696):
   # --kv-cache-dtype auto by default, `nvfp4_swa_fp8` for the 4-bit
   # hybrid cache, DFlash-2 speculative decoding opt-in via
-  # SPECULATIVE_CONFIG. The `vllm/vllm-openai:muse-glimmer` image is
-  # the official nightly carrying the (still-unmerged) model support;
-  # DOCKER_IMAGE still overrides per launch.
+  # SPECULATIVE_CONFIG. The plain `muse-glimmer` tag is stale (built
+  # from 99a10304d, predating the ModelOpt-quantized-embedding fix
+  # 0302f31b, so weight loading crashes on the packed NVFP4
+  # embed_tokens); the `muse-glimmer-15` tag carries it. DOCKER_IMAGE
+  # still overrides per launch.
   vllmMuseGlimmer15_30B_NVFP4 = mkVllm {
     modelHostPath = "/models/meta-models-Muse-Glimmer-1.5-30B-NVFP4";
     modelHfRepo = "meta-models/Muse-Glimmer-1.5-30B-NVFP4";
     servedModelName = "Muse-Glimmer-1.5-30B-NVFP4";
     containerName = "vllm-dockerized-Muse-Glimmer-1.5-30B-NVFP4";
     port = 22545;
-    dockerImage = "docker.io/vllm/vllm-openai:muse-glimmer";
+    dockerImage = "docker.io/vllm/vllm-openai:muse-glimmer-15";
     maxModelLen = 131072;
     dtype = "auto";
     gpuMemoryUtilization = 0.92;
