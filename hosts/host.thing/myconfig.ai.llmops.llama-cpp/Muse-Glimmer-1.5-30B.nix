@@ -225,20 +225,32 @@ let
     // lib.optionalAttrs (ctxSize != null) { inherit ctxSize; };
 in
 {
-  # RTX 5090 (32 GB VRAM): the Q6_K weights (~23.4 GB) + Q4_0 drafter
-  # (~1.6 GB) + q8_0 KV at 65536 ctx (~2.1 GB) ≈ 27 GB; the mmproj
-  # variant adds ~1.7 GB, so 131072-ctx (≈ 4.2 GB KV) does not fit.
-  # The Q4_K_M twin (~17.3 GB weights) fits the same 131072 ctx as the
-  # INT4 entry even with the mmproj variant mounted.
-  # Served via the fork pin on CUDA0; serverPackage excludes the entry
-  # from the rtx INI router (which runs one build per device) —
-  # correct, since the router's binary cannot load the 1.5 projector.
+  # RTX 5090 (32 GB VRAM). Measured (llama.cpp v1.1.1, -fa on,
+  # parallel 1, q8_0 KV, batch 2048/ubatch 512): the hybrid SWA cache
+  # puts only the 13 global layers on the ctx-sized pool at
+  # ~7.04 KiB/token (7072 MiB per 1M ctx) plus a constant ~52 MiB for
+  # the 39 SWA layers — so even the model's full native 1048576 ctx
+  # costs only ~7 GB. Budgets incl. mmproj (INT4: 14.6 GB weights +
+  # 1.8 GB drafter + 7.0 GB KV + 1.6 GB mmproj + ~2.6 GB compute/
+  # CUDA-graph/fragmentation reserve ≈ 27.6 GB; Q4_K_M: ≈ 29.1 GB) —
+  # both fit, so every rtx entry serves the full 1M native context.
+  # Q6_K (~23.8 GB weights + drafter) only fits 512k with mmproj; its
+  # mmproj variant shrinks to 256k to keep vision headroom.
+  #
+  # NOTE: the pre-2026-12 sizing comments assumed a full-depth KV
+  # cache (~13x too large); the llama_kv_cache_iswa split is what
+  # makes 1M ctx viable.
+  # Outside the glimmer specialisation serverPackage is the fork pin
+  # (excludes the entry from the rtx INI router, which runs the
+  # mainline build that cannot load the 1.5 projector); inside it
+  # the service IS the fork and the entries join the router
+  # (see ../default.nix).
   rtxModels = [
     (mkGlimmer {
       name = "Muse-Glimmer-1.5-30B-INT4";
       serverPackage = glimmerFork;
       devices = [ "CUDA0" ];
-      ctxSize = 131072;
+      ctxSize = 1048576;
       cacheType = "q8_0";
       weights = metaWeights;
       drafter = metaDrafter;
@@ -258,7 +270,7 @@ in
       name = "Muse-Glimmer-1.5-30B-Q6_K";
       serverPackage = glimmerFork;
       devices = [ "CUDA0" ];
-      ctxSize = 65536;
+      ctxSize = 524288;
       cacheType = "q8_0";
       weights = bartowskiWeights;
       drafter = bartowskiDrafterQ4;
@@ -271,14 +283,14 @@ in
         "512"
       ];
       variants = {
-        mmproj = mkVisionVariant 32768;
+        mmproj = mkVisionVariant 262144;
       };
     })
     (mkGlimmer {
       name = "Muse-Glimmer-1.5-30B-Q4_K_M";
       serverPackage = glimmerFork;
       devices = [ "CUDA0" ];
-      ctxSize = 131072;
+      ctxSize = 1048576;
       cacheType = "q8_0";
       weights = bartowskiWeightsQ4KM;
       drafter = bartowskiDrafterQ4;
@@ -297,9 +309,9 @@ in
   ];
 
   # gfx1151 (124 GiB GTT pool): same weights fit easily; text loads on
-  # the mainline pin (no fork) with double the context. Vision rides
-  # along as a separate single-device Vulkan candidate below (the
-  # projector needs the fork; variants cannot override serverPackage).
+  # the mainline pin (no fork). Vision rides along as a separate
+  # single-device Vulkan candidate below (the projector needs the
+  # fork; variants cannot override serverPackage).
   amdModels = [
     (mkGlimmer {
       name = "Muse-Glimmer-1.5-30B-INT4";
