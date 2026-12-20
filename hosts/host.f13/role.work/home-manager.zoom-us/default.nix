@@ -51,7 +51,15 @@ in
     xdg.mimeApps = {
       defaultApplications."x-scheme-handler/zoommtg" = [ "us.zoom.Zoom.desktop" ];
     };
-    myconfig.persistence.work-directories = [ ".zoom/data" ];
+    # cefcache holds the CEF webview profile with the auth/SSO cookies;
+    # without it (together with the login DB in .zoom/data) the login is
+    # lost on every boot, because /home is tmpfs on f13.
+    myconfig.persistence.work-directories = [
+      ".zoom/data"
+      ".zoom/cefcache"
+      ".zoom/im"
+      ".zoom/plugins"
+    ];
     myconfig.persistence.work-files = [
       ".config/zoom.conf"
       ".config/zoomus.conf"
