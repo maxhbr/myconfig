@@ -80,6 +80,27 @@
     capabilities = [ "thinking" ];
   }
   {
+    name = "gfx1151:Muse-Glimmer-1.5-30B-INT4";
+    contextWindow = 262144;
+    maxOutputTokens = 65536;
+    capabilities = [
+      "thinking"
+      "tools"
+      "agentic"
+    ];
+  }
+  {
+    name = "gfx1151:Muse-Glimmer-1.5-30B-INT4-mmproj";
+    contextWindow = 131072;
+    maxOutputTokens = 32768;
+    capabilities = [
+      "thinking"
+      "tools"
+      "agentic"
+      "vision"
+    ];
+  }
+  {
     name = "gfx1151:Nex-N2.5-mini-Q4_K_L";
     capabilities = [
       "thinking"
@@ -114,136 +135,6 @@
   }
   {
     name = "gfx1151:Qwen3.5-9B-Q5_K_M";
-    contextWindow = 262144;
-    maxOutputTokens = 65536;
-    capabilities = [ "thinking" ];
-  }
-  {
-    name = "gfx1151:Qwen3.6-35B-A3B-BF16";
-    contextWindow = 262144;
-    maxOutputTokens = 65536;
-    capabilities = [ "thinking" ];
-  }
-  {
-    name = "gfx1151:Qwen3.6-35B-A3B-BF16-instruct-general";
-    contextWindow = 262144;
-    maxOutputTokens = 65536;
-    capabilities = [ "thinking" ];
-  }
-  {
-    name = "gfx1151:Qwen3.6-35B-A3B-BF16-instruct-reasoning";
-    contextWindow = 262144;
-    maxOutputTokens = 65536;
-    capabilities = [ "thinking" ];
-  }
-  {
-    name = "gfx1151:Qwen3.6-35B-A3B-BF16-thinking-coding";
-    contextWindow = 262144;
-    maxOutputTokens = 65536;
-    capabilities = [ "thinking" ];
-  }
-  {
-    name = "gfx1151:Qwen3.6-35B-A3B-BF16-thinking-general";
-    contextWindow = 262144;
-    maxOutputTokens = 65536;
-    capabilities = [ "thinking" ];
-  }
-  {
-    name = "gfx1151:Qwen3.6-35B-A3B-MTP-BF16";
-    contextWindow = 262144;
-    maxOutputTokens = 65536;
-    capabilities = [ "thinking" ];
-  }
-  {
-    name = "gfx1151:Qwen3.6-35B-A3B-MTP-BF16-instruct-general";
-    contextWindow = 262144;
-    maxOutputTokens = 65536;
-    capabilities = [ "thinking" ];
-  }
-  {
-    name = "gfx1151:Qwen3.6-35B-A3B-MTP-BF16-instruct-reasoning";
-    contextWindow = 262144;
-    maxOutputTokens = 65536;
-    capabilities = [ "thinking" ];
-  }
-  {
-    name = "gfx1151:Qwen3.6-35B-A3B-MTP-BF16-thinking-coding";
-    contextWindow = 262144;
-    maxOutputTokens = 65536;
-    capabilities = [ "thinking" ];
-  }
-  {
-    name = "gfx1151:Qwen3.6-35B-A3B-MTP-BF16-thinking-general";
-    contextWindow = 262144;
-    maxOutputTokens = 65536;
-    capabilities = [ "thinking" ];
-  }
-  {
-    name = "gfx1151:Qwen3.6-35B-A3B-Q8_0";
-    contextWindow = 262144;
-    maxOutputTokens = 65536;
-    capabilities = [ "thinking" ];
-  }
-  {
-    name = "gfx1151:Qwen3.6-35B-A3B-Q8_0-instruct-general";
-    contextWindow = 262144;
-    maxOutputTokens = 65536;
-    capabilities = [ "thinking" ];
-  }
-  {
-    name = "gfx1151:Qwen3.6-35B-A3B-Q8_0-instruct-reasoning";
-    contextWindow = 262144;
-    maxOutputTokens = 65536;
-    capabilities = [ "thinking" ];
-  }
-  {
-    name = "gfx1151:Qwen3.6-35B-A3B-Q8_0-thinking-coding";
-    contextWindow = 262144;
-    maxOutputTokens = 65536;
-    capabilities = [ "thinking" ];
-  }
-  {
-    name = "gfx1151:Qwen3.6-35B-A3B-Q8_0-thinking-general";
-    contextWindow = 262144;
-    maxOutputTokens = 65536;
-    capabilities = [ "thinking" ];
-  }
-  {
-    name = "gfx1151:Qwen3.6-35B-A3B-UD-Q5_K_XL";
-    capabilities = [ "thinking" ];
-  }
-  {
-    name = "gfx1151:Qwen3.6-35B-A3B-UD-Q5_K_XL-MTP";
-    contextWindow = 184320;
-    maxOutputTokens = 46080;
-    capabilities = [ "thinking" ];
-  }
-  {
-    name = "gfx1151:Qwen3.6-35B-A3B-UD-Q8_K_XL-MTP";
-    contextWindow = 262144;
-    maxOutputTokens = 65536;
-    capabilities = [ "thinking" ];
-  }
-  {
-    name = "gfx1151:Qwen3.6-35B-A3B-UD-Q8_K_XL-MTP-instruct-general";
-    contextWindow = 262144;
-    maxOutputTokens = 65536;
-    capabilities = [ "thinking" ];
-  }
-  {
-    name = "gfx1151:Qwen3.6-35B-A3B-UD-Q8_K_XL-MTP-instruct-reasoning";
-    contextWindow = 262144;
-    maxOutputTokens = 65536;
-    capabilities = [ "thinking" ];
-  }
-  {
-    name = "gfx1151:Qwen3.6-35B-A3B-UD-Q8_K_XL-MTP-thinking-coding";
-    contextWindow = 262144;
-    maxOutputTokens = 65536;
-    capabilities = [ "thinking" ];
-  }
-  {
-    name = "gfx1151:Qwen3.6-35B-A3B-UD-Q8_K_XL-MTP-thinking-general";
     contextWindow = 262144;
     maxOutputTokens = 65536;
     capabilities = [ "thinking" ];
@@ -584,6 +475,16 @@
     ];
   }
   {
+    name = "gfx1151:ROCm0:Muse-Glimmer-1.5-30B-INT4";
+    contextWindow = 262144;
+    maxOutputTokens = 65536;
+    capabilities = [
+      "thinking"
+      "tools"
+      "agentic"
+    ];
+  }
+  {
     name = "gfx1151:ROCm0:Nex-N2.5-mini-Q4_K_L";
     capabilities = [
       "thinking"
@@ -618,136 +519,6 @@
   }
   {
     name = "gfx1151:ROCm0:Qwen3.5-9B-Q5_K_M";
-    contextWindow = 262144;
-    maxOutputTokens = 65536;
-    capabilities = [ "thinking" ];
-  }
-  {
-    name = "gfx1151:ROCm0:Qwen3.6-35B-A3B-BF16";
-    contextWindow = 262144;
-    maxOutputTokens = 65536;
-    capabilities = [ "thinking" ];
-  }
-  {
-    name = "gfx1151:ROCm0:Qwen3.6-35B-A3B-BF16-instruct-general";
-    contextWindow = 262144;
-    maxOutputTokens = 65536;
-    capabilities = [ "thinking" ];
-  }
-  {
-    name = "gfx1151:ROCm0:Qwen3.6-35B-A3B-BF16-instruct-reasoning";
-    contextWindow = 262144;
-    maxOutputTokens = 65536;
-    capabilities = [ "thinking" ];
-  }
-  {
-    name = "gfx1151:ROCm0:Qwen3.6-35B-A3B-BF16-thinking-coding";
-    contextWindow = 262144;
-    maxOutputTokens = 65536;
-    capabilities = [ "thinking" ];
-  }
-  {
-    name = "gfx1151:ROCm0:Qwen3.6-35B-A3B-BF16-thinking-general";
-    contextWindow = 262144;
-    maxOutputTokens = 65536;
-    capabilities = [ "thinking" ];
-  }
-  {
-    name = "gfx1151:ROCm0:Qwen3.6-35B-A3B-MTP-BF16";
-    contextWindow = 262144;
-    maxOutputTokens = 65536;
-    capabilities = [ "thinking" ];
-  }
-  {
-    name = "gfx1151:ROCm0:Qwen3.6-35B-A3B-MTP-BF16-instruct-general";
-    contextWindow = 262144;
-    maxOutputTokens = 65536;
-    capabilities = [ "thinking" ];
-  }
-  {
-    name = "gfx1151:ROCm0:Qwen3.6-35B-A3B-MTP-BF16-instruct-reasoning";
-    contextWindow = 262144;
-    maxOutputTokens = 65536;
-    capabilities = [ "thinking" ];
-  }
-  {
-    name = "gfx1151:ROCm0:Qwen3.6-35B-A3B-MTP-BF16-thinking-coding";
-    contextWindow = 262144;
-    maxOutputTokens = 65536;
-    capabilities = [ "thinking" ];
-  }
-  {
-    name = "gfx1151:ROCm0:Qwen3.6-35B-A3B-MTP-BF16-thinking-general";
-    contextWindow = 262144;
-    maxOutputTokens = 65536;
-    capabilities = [ "thinking" ];
-  }
-  {
-    name = "gfx1151:ROCm0:Qwen3.6-35B-A3B-Q8_0";
-    contextWindow = 262144;
-    maxOutputTokens = 65536;
-    capabilities = [ "thinking" ];
-  }
-  {
-    name = "gfx1151:ROCm0:Qwen3.6-35B-A3B-Q8_0-instruct-general";
-    contextWindow = 262144;
-    maxOutputTokens = 65536;
-    capabilities = [ "thinking" ];
-  }
-  {
-    name = "gfx1151:ROCm0:Qwen3.6-35B-A3B-Q8_0-instruct-reasoning";
-    contextWindow = 262144;
-    maxOutputTokens = 65536;
-    capabilities = [ "thinking" ];
-  }
-  {
-    name = "gfx1151:ROCm0:Qwen3.6-35B-A3B-Q8_0-thinking-coding";
-    contextWindow = 262144;
-    maxOutputTokens = 65536;
-    capabilities = [ "thinking" ];
-  }
-  {
-    name = "gfx1151:ROCm0:Qwen3.6-35B-A3B-Q8_0-thinking-general";
-    contextWindow = 262144;
-    maxOutputTokens = 65536;
-    capabilities = [ "thinking" ];
-  }
-  {
-    name = "gfx1151:ROCm0:Qwen3.6-35B-A3B-UD-Q5_K_XL";
-    capabilities = [ "thinking" ];
-  }
-  {
-    name = "gfx1151:ROCm0:Qwen3.6-35B-A3B-UD-Q5_K_XL-MTP";
-    contextWindow = 184320;
-    maxOutputTokens = 46080;
-    capabilities = [ "thinking" ];
-  }
-  {
-    name = "gfx1151:ROCm0:Qwen3.6-35B-A3B-UD-Q8_K_XL-MTP";
-    contextWindow = 262144;
-    maxOutputTokens = 65536;
-    capabilities = [ "thinking" ];
-  }
-  {
-    name = "gfx1151:ROCm0:Qwen3.6-35B-A3B-UD-Q8_K_XL-MTP-instruct-general";
-    contextWindow = 262144;
-    maxOutputTokens = 65536;
-    capabilities = [ "thinking" ];
-  }
-  {
-    name = "gfx1151:ROCm0:Qwen3.6-35B-A3B-UD-Q8_K_XL-MTP-instruct-reasoning";
-    contextWindow = 262144;
-    maxOutputTokens = 65536;
-    capabilities = [ "thinking" ];
-  }
-  {
-    name = "gfx1151:ROCm0:Qwen3.6-35B-A3B-UD-Q8_K_XL-MTP-thinking-coding";
-    contextWindow = 262144;
-    maxOutputTokens = 65536;
-    capabilities = [ "thinking" ];
-  }
-  {
-    name = "gfx1151:ROCm0:Qwen3.6-35B-A3B-UD-Q8_K_XL-MTP-thinking-general";
     contextWindow = 262144;
     maxOutputTokens = 65536;
     capabilities = [ "thinking" ];
@@ -1236,66 +1007,6 @@
     name = "rtx5090:Qwen3.5-9B-Q5_K_M";
     contextWindow = 262144;
     maxOutputTokens = 65536;
-    capabilities = [ "thinking" ];
-  }
-  {
-    name = "rtx5090:Qwen3.6-35B-A3B-UD-Q5_K_XL";
-    contextWindow = 262144;
-    maxOutputTokens = 262144;
-    capabilities = [ "thinking" ];
-  }
-  {
-    name = "rtx5090:Qwen3.6-35B-A3B-UD-Q5_K_XL-MTP";
-    contextWindow = 184320;
-    maxOutputTokens = 46080;
-    capabilities = [ "thinking" ];
-  }
-  {
-    name = "rtx5090:Qwen3.6-35B-A3B-UD-Q5_K_XL-MTP-instruct-general";
-    contextWindow = 184320;
-    maxOutputTokens = 46080;
-    capabilities = [ "thinking" ];
-  }
-  {
-    name = "rtx5090:Qwen3.6-35B-A3B-UD-Q5_K_XL-MTP-instruct-reasoning";
-    contextWindow = 184320;
-    maxOutputTokens = 46080;
-    capabilities = [ "thinking" ];
-  }
-  {
-    name = "rtx5090:Qwen3.6-35B-A3B-UD-Q5_K_XL-MTP-thinking-coding";
-    contextWindow = 184320;
-    maxOutputTokens = 46080;
-    capabilities = [ "thinking" ];
-  }
-  {
-    name = "rtx5090:Qwen3.6-35B-A3B-UD-Q5_K_XL-MTP-thinking-general";
-    contextWindow = 184320;
-    maxOutputTokens = 46080;
-    capabilities = [ "thinking" ];
-  }
-  {
-    name = "rtx5090:Qwen3.6-35B-A3B-UD-Q5_K_XL-instruct-general";
-    contextWindow = 262144;
-    maxOutputTokens = 262144;
-    capabilities = [ "thinking" ];
-  }
-  {
-    name = "rtx5090:Qwen3.6-35B-A3B-UD-Q5_K_XL-instruct-reasoning";
-    contextWindow = 262144;
-    maxOutputTokens = 262144;
-    capabilities = [ "thinking" ];
-  }
-  {
-    name = "rtx5090:Qwen3.6-35B-A3B-UD-Q5_K_XL-thinking-coding";
-    contextWindow = 262144;
-    maxOutputTokens = 262144;
-    capabilities = [ "thinking" ];
-  }
-  {
-    name = "rtx5090:Qwen3.6-35B-A3B-UD-Q5_K_XL-thinking-general";
-    contextWindow = 262144;
-    maxOutputTokens = 262144;
     capabilities = [ "thinking" ];
   }
   {
@@ -1790,6 +1501,11 @@
   }
   {
     name = "trustedtokens/deepseek-ai/DeepSeek-V4.1-Flash-1017";
+    contextWindow = 1048576;
+    maxOutputTokens = 1048576;
+  }
+  {
+    name = "trustedtokens/deepseek-ai/DeepSeek-V4.1-Flash-1214";
     contextWindow = 1048576;
     maxOutputTokens = 1048576;
   }

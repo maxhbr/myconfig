@@ -120,6 +120,49 @@ let
     # runtimeLayers = [ "<pool-layer-name>" ];
     extraConfig = { };
   };
+  # --- Variant 9: Muse-Glimmer-1.5-30B-NVFP4 (meta-models, Blackwell) ---
+  # https://huggingface.co/meta-models/Muse-Glimmer-1.5-30B-NVFP4
+  # ModelOpt NVFP4 checkpoint (QAD), native only on Blackwell NVFP4
+  # tensor cores — RTX 5090 only. The recipe follows the model card's
+  # vLLM section (GETTING_STARTED.md, PR vllm-project/vllm#75696):
+  # --kv-cache-dtype auto by default, `nvfp4_swa_fp8` for the 4-bit
+  # hybrid cache, DFlash-2 speculative decoding opt-in via
+  # SPECULATIVE_CONFIG. The plain `muse-glimmer` tag is stale (built
+  # from 99a10304d, predating the ModelOpt-quantized-embedding fix
+  # 0302f31b, so weight loading crashes on the packed NVFP4
+  # embed_tokens); the `muse-glimmer-15` tag carries it. DOCKER_IMAGE
+  # still overrides per launch.
+  vllmMuseGlimmer15_30B_NVFP4 = mkVllm {
+    modelHostPath = "/models/meta-models-Muse-Glimmer-1.5-30B-NVFP4";
+    modelHfRepo = "meta-models/Muse-Glimmer-1.5-30B-NVFP4";
+    servedModelName = "Muse-Glimmer-1.5-30B-NVFP4";
+    containerName = "vllm-dockerized-Muse-Glimmer-1.5-30B-NVFP4";
+    port = 22545;
+    dockerImage = "docker.io/vllm/vllm-openai:muse-glimmer-15";
+    maxModelLen = 131072;
+    dtype = "auto";
+    gpuMemoryUtilization = 0.92;
+    maxNumSeqs = 4;
+    # `auto` = BF16 KV cache (model default); set KV_CACHE_DTYPE=nvfp4_swa_fp8
+    # per launch for the 4-bit hybrid cache (NVFP4 global / FP8 SWA;
+    # needs flashinfer-cubin, bundled in the muse-glimmer image).
+    kvCacheDtype = "auto";
+    # Multimodal: --language-model-only would strip the vision tower.
+    languageModelOnly = false;
+    # The chat template emits <atem:function_calls> for tool calls; vLLM
+    # has no parser for it yet (the model support is still a draft PR),
+    # so pass tool definitions via the template instead of the parser.
+    toolCallParser = "";
+    # Model-specific defaults from the model card; the chat template
+    # uses <atem:function_calls> for tool calls.
+    generationConfig = "vllm";
+    extraConfig = {
+      aliases = [
+        "vllm:muse-glimmer"
+        "vllm:glimmer"
+      ];
+    };
+  };
 in
 {
   imports = [
@@ -140,13 +183,15 @@ in
       # vllmQwen36_27B_int4_AutoRound.vllmPkg
       # vllmQwen36_27B_int4_AutoRound_Lorbus.vllmPkg
       vllmQwen38_27B_NVFP4_Cuda.vllmPkg
+      vllmMuseGlimmer15_30B_NVFP4.vllmPkg
     ];
     services.llama-swap.settings.models =
       vllmQwen38_27B_NVFP4.modelConfig
       // vllmQwen38_27B_MTP_NVFP4.modelConfig
       # // vllmQwen36_27B_int4_AutoRound.modelConfig
       # // vllmQwen36_27B_int4_AutoRound_Lorbus.modelConfig
-      // vllmQwen38_27B_NVFP4_Cuda.modelConfig;
+      // vllmQwen38_27B_NVFP4_Cuda.modelConfig
+      // vllmMuseGlimmer15_30B_NVFP4.modelConfig;
 
     # Pull specs declared next to the variants above (rather than in
     # host.thing/default.nix) so a spec isn't silently left behind
@@ -157,6 +202,7 @@ in
       "unsloth/Qwen3.8-27B-NVFP4" # vllmQwen38_27B_NVFP4
       "sakamakismile/Qwen3.8-27B-MTP-NVFP4" # vllmQwen38_27B_MTP_NVFP4
       "gittensor-model-hub/Qwen3.8-27B-NVFP4-RTX5090" # vllmQwen38_27B_NVFP4_Cuda
+      "meta-models/Muse-Glimmer-1.5-30B-NVFP4" # vllmMuseGlimmer15_30B_NVFP4
     ];
     home-manager.sharedModules = [
       {
@@ -176,6 +222,7 @@ in
               # a second client pointing at 22549 to reach it from aichat
               # { name = "Qwen3.8-27B-FP8"; }
               { name = "Qwen3.8-27B-NVFP4-RTX5090"; }
+              { name = "Muse-Glimmer-1.5-30B-NVFP4"; }
             ];
           }
         ];
