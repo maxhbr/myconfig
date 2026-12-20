@@ -43,6 +43,13 @@ let
       compilationConfig ? null,
       speculativeConfig ? null,
       enableEnforceEager ? null, # null = keep existing default (0)
+      # Multimodal models must NOT pass --language-model-only (it strips
+      # the vision tower); null = keep the existing "1" default.
+      languageModelOnly ? null,
+      # Tool-call parser for --tool-call-parser; null = keep the "qwen3_xml"
+      # default, "" disables the flag entirely (models whose template
+      # emits a format vLLM has no parser for).
+      toolCallParser ? null,
 
       # Hugging Face repo for on-demand download (null = skip download)
       modelHfRepo ? null,
@@ -125,15 +132,19 @@ let
 
           # Toggle flags.
           TRUST_REMOTE_CODE="''${TRUST_REMOTE_CODE:-1}"
-          LANGUAGE_MODEL_ONLY="''${LANGUAGE_MODEL_ONLY:-1}"
+          LANGUAGE_MODEL_ONLY="''${LANGUAGE_MODEL_ONLY-${
+            if languageModelOnly != null then (if languageModelOnly then "1" else "0") else "1"
+          }}"
           ENFORCE_EAGER="''${ENFORCE_EAGER-${
             if enableEnforceEager != null then (if enableEnforceEager then "1" else "0") else "0"
           }}"
           REMOVE_EXISTING_CONTAINER="''${REMOVE_EXISTING_CONTAINER:-1}"
 
           # Tool calling flags (required for "auto" tool_choice in OpenAI API).
-          ENABLE_AUTO_TOOL_CHOICE="''${ENABLE_AUTO_TOOL_CHOICE:-1}"
-          TOOL_CALL_PARSER="''${TOOL_CALL_PARSER:-qwen3_xml}"
+          ENABLE_AUTO_TOOL_CHOICE="''${ENABLE_AUTO_TOOL_CHOICE-${if toolCallParser == "" then "0" else "1"}}"
+          TOOL_CALL_PARSER="''${TOOL_CALL_PARSER-${
+            if toolCallParser != null then toolCallParser else "qwen3_xml"
+          }}"
 
           MODEL_HF_REPO="''${MODEL_HF_REPO:-${if modelHfRepo != null then modelHfRepo else ""}}"
 
@@ -330,6 +341,13 @@ in
       compilationConfig ? null,
       speculativeConfig ? null,
       enableEnforceEager ? null,
+      # Multimodal models must NOT pass --language-model-only (it strips
+      # the vision tower); null = keep the "1" default.
+      languageModelOnly ? null,
+      # Tool-call parser override; "" disables --tool-call-parser entirely
+      # (models whose template emits a format vLLM has no parser for —
+      # also disables --enable-auto-tool-choice, which requires a parser).
+      toolCallParser ? null,
       # Hugging Face repo for on-demand download (null = skip download)
       modelHfRepo ? null,
       dockerImage ? null,
@@ -365,6 +383,8 @@ in
         compilationConfig
         speculativeConfig
         enableEnforceEager
+        languageModelOnly
+        toolCallParser
         modelHfRepo
         dockerImage
         runtimeLayers
@@ -393,6 +413,11 @@ in
       compilationConfig ? null,
       speculativeConfig ? null,
       enableEnforceEager ? null,
+      # Multimodal models must NOT pass --language-model-only; see the
+      # factory's parameter doc. null = keep the "1" default.
+      languageModelOnly ? null,
+      # Tool-call parser override; "" disables --tool-call-parser.
+      toolCallParser ? null,
       # Hugging Face repo for on-demand download (null = skip download)
       modelHfRepo ? null,
       # ROCm: override GFX version (e.g. "11.5.1")
@@ -427,6 +452,8 @@ in
         compilationConfig
         speculativeConfig
         enableEnforceEager
+        languageModelOnly
+        toolCallParser
         modelHfRepo
         dockerImage
         quantization
