@@ -283,13 +283,14 @@ let
                 ];
           }
         )
-        # Muse-Glimmer carries its own single-backend devices (CUDA0 for
-        # the vision fork; the amd twin in scriptOnlyModels already owns
-        # the Vulkan side), like the multi-GPU and candidate models
-        # below — it must not be force-mapped onto Vulkan0, whose
-        # ad-hoc wrapper would otherwise resolve to a backendless fork
-        # build (the fork pin has no Vulkan flavor at pkgs.llama-cpp-glimmer).
-        (builtins.filter (m: !lib.elem m.name [ "Muse-Glimmer-1.5-30B-INT4" ]) rtxModels)
+        # The Muse-Glimmer rtx entries carry their own single-backend
+        # devices (CUDA0 for the vision fork; the amd twins in
+        # scriptOnlyModels already own the Vulkan side), like the
+        # multi-GPU and candidate models below — they must not be
+        # force-mapped onto Vulkan0, whose ad-hoc wrapper would
+        # otherwise resolve to a backendless fork build (the fork pin
+        # has no Vulkan flavor at pkgs.llama-cpp-glimmer).
+        (builtins.filter (m: !lib.hasPrefix "Muse-Glimmer-1.5-30B" m.name) rtxModels)
       # Models that carry their own `devices` (multi-GPU, single-backend
       # fork pins) are appended AFTER the map so it does not override them.
       ++ museGlimmer.rtxModels;
