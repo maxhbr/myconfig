@@ -80,6 +80,27 @@
     capabilities = [ "thinking" ];
   }
   {
+    name = "gfx1151:Muse-Glimmer-1.5-30B-INT4";
+    contextWindow = 262144;
+    maxOutputTokens = 65536;
+    capabilities = [
+      "thinking"
+      "tools"
+      "agentic"
+    ];
+  }
+  {
+    name = "gfx1151:Muse-Glimmer-1.5-30B-INT4-mmproj";
+    contextWindow = 131072;
+    maxOutputTokens = 32768;
+    capabilities = [
+      "thinking"
+      "tools"
+      "agentic"
+      "vision"
+    ];
+  }
+  {
     name = "gfx1151:Nex-N2.5-mini-Q4_K_L";
     capabilities = [
       "thinking"
@@ -580,6 +601,16 @@
     name = "gfx1151:ROCm0:InternScience-Agents-A1-Q8_0";
     capabilities = [
       "vision"
+      "agentic"
+    ];
+  }
+  {
+    name = "gfx1151:ROCm0:Muse-Glimmer-1.5-30B-INT4";
+    contextWindow = 262144;
+    maxOutputTokens = 65536;
+    capabilities = [
+      "thinking"
+      "tools"
       "agentic"
     ];
   }
