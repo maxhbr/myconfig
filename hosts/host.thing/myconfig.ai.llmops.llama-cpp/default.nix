@@ -18,7 +18,7 @@ let
   };
   museGlimmer = import ./Muse-Glimmer-1.5-30B.nix {
     inherit lib modelsPullDir;
-    glimmerFork = pkgs.llama-cpp-glimmer;
+    glimmerFork = pkgs.llama-cpp-glimmer-cuda; # CUDA0 needs a CUDA backend in the binary
     glimmerForkVulkan = pkgs.llama-cpp-glimmer-vulkan;
   };
   # mimoV2_6_flash = import ./MiMo-V2.6-Flash.nix { inherit modelsPullDir; };

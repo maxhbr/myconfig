@@ -6,7 +6,7 @@
   overlay file (pins llama.cpp to ggml-org/llama.cpp commit `b4db4eb`
   = merge of PR ggml-org/llama.cpp#35153, "model : support Glimmer 1.5
   vision and video").
-- The `serverPackage = pkgs.llama-cpp-glimmer` /
+- The `serverPackage = pkgs.llama-cpp-glimmer-cuda` /
   `glimmerForkVulkan` wiring in
   `hosts/host.thing/myconfig.ai.llmops.llama-cpp/Muse-Glimmer-1.5-30B.nix`
   (drop the `serverPackage` arguments; the `mmproj` variants then load on
@@ -14,7 +14,8 @@
 - The `./nixpkgs.overlays.llama-cpp-glimmer.nix` import in
   `hosts/host.thing/default.nix`.
 - The `glimmer` specialization in `hosts/host.thing/specialisation.nix`
-  (sets `services.llama-cpp.package` to `pkgs.llama-cpp-glimmer`).
+  (sets `services.llama-cpp.package` to
+  `pkgs.llama-cpp-glimmer-cuda`).
 - The `glimmerFork` / `glimmerForkVulkan` parameters of the
   `import ./Muse-Glimmer-1.5-30B.nix` call in
   `hosts/host.thing/myconfig.ai.llmops.llama-cpp/default.nix`.

@@ -70,7 +70,10 @@
     glimmer = {
       inheritParentConfig = true;
       configuration = {
-        services.llama-cpp.package = lib.mkForce pkgs.llama-cpp-glimmer;
+        # CUDA flavor: the router passes `--device CUDA0`, so the fork
+        # build must have a CUDA backend (the plain `llama-cpp-glimmer`
+        # has none and fails with "invalid device: CUDA0").
+        services.llama-cpp.package = lib.mkForce pkgs.llama-cpp-glimmer-cuda;
       };
     };
 
