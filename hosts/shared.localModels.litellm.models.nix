@@ -1505,6 +1505,11 @@
     maxOutputTokens = 1048576;
   }
   {
+    name = "trustedtokens/deepseek-ai/DeepSeek-V4.1-Flash-1214";
+    contextWindow = 1048576;
+    maxOutputTokens = 1048576;
+  }
+  {
     name = "trustedtokens/google/gemma-4-26B-A4B-it";
     contextWindow = 262144;
     maxOutputTokens = 262144;
