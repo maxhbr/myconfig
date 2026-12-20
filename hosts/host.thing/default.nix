@@ -56,6 +56,7 @@
       }
     )
     ./nixpkgs.overlays.llama-cpp-kolibri.nix
+    ./nixpkgs.overlays.llama-cpp-glimmer.nix
     ./myconfig.ai.llmops.llama-cpp
     ./myconfig.observability.llama-swap-metrics.nix
     ./myconfig.ai.vllm
