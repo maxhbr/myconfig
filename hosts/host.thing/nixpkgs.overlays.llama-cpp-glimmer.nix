@@ -82,7 +82,7 @@ in
               tar xf $spirv_headers_tar -C $out/third_party/spirv-headers --strip-components=1
             '';
 
-        # Build all three flavors under this pin; the vision variants run on
+        # Build all four flavors under this pin; the vision variants run on
         # CUDA0 (RTX 5090) but a Vulkan/ROCm fallback keeps the ad-hoc
         # wrappers usable on the iGPU too. `extraAttrs` appends per-flavor
         # overrides on top of the pin.
@@ -108,6 +108,10 @@ in
       in
       {
         llama-cpp-glimmer = mk { } (_: { });
+        # The glimmer specialisation runs this build with the router's
+        # `--device CUDA0`; without cudaSupport the binary has no CUDA
+        # backend and llama-server exits with "invalid device: CUDA0".
+        llama-cpp-glimmer-cuda = mk { cudaSupport = true; } (_: { });
         llama-cpp-glimmer-vulkan = mk { vulkanSupport = true; } (oldAttrs: {
           cmakeFlags = (oldAttrs.cmakeFlags or [ ]) ++ [
             "-DGGML_VULKAN_SHADERC_SOURCE_DIR=${ggmlVulkanShadercSrc}"

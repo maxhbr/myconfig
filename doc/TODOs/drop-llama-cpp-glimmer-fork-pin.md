@@ -6,16 +6,28 @@
   overlay file (pins llama.cpp to ggml-org/llama.cpp commit `b4db4eb`
   = merge of PR ggml-org/llama.cpp#35153, "model : support Glimmer 1.5
   vision and video").
-- The `serverPackage = pkgs.llama-cpp-glimmer` /
+- The `serverPackage = pkgs.llama-cpp-glimmer-cuda` /
   `glimmerForkVulkan` wiring in
   `hosts/host.thing/myconfig.ai.llmops.llama-cpp/Muse-Glimmer-1.5-30B.nix`
   (drop the `serverPackage` arguments; the `mmproj` variants then load on
   the device-default builds).
 - The `./nixpkgs.overlays.llama-cpp-glimmer.nix` import in
   `hosts/host.thing/default.nix`.
+- The `glimmer` specialization in `hosts/host.thing/specialisation.nix`
+  (sets `services.llama-cpp.package` to
+  `pkgs.llama-cpp-glimmer-cuda`).
 - The `glimmerFork` / `glimmerForkVulkan` parameters of the
   `import ./Muse-Glimmer-1.5-30B.nix` call in
-  `hosts/host.thing/myconfig.ai.llmops.llama-cpp/default.nix`.
+  `hosts/host.thing/myconfig.ai.llmops.llama-cpp/default.nix`
+  (the conditional `if config.services.llama-cpp.package ==
+  pkgs.llama-cpp-glimmer-cuda then null else …` that special-cases
+  the glimmer specialisation — once mainline can load the mmproj,
+  every entry is served fine on the device-default build and the
+  conditional, the parameters and the specialisation itself all go).
+- In the same file: the `rtx-llama-cpp-config` block forcing the
+  Muse-Glimmer rtx models' devices — after the drop, entries without
+  a `serverPackage` can go through the regular `devices =
+  ["Vulkan0" "CUDA0"]` map like the other rtx models.
 
 ## When
 
