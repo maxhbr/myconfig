@@ -60,5 +60,19 @@
         myconfig.ai.dev.defaultFastModel = lib.mkForce "ninfer:Qwen4-35B-A3B-NVFP4-Abliterated-HC8";
       };
     };
+
+    # Glimmer: serve the host's llama-cpp service from the fork pin
+    # (../nixpkgs.overlays.llama-cpp-glimmer.nix) so the RTX 5090
+    # router can load the Muse-Glimmer 1.5 vision projector. Only
+    # the service package changes; the fork-pinned model entries keep
+    # their per-model serverPackage. Drop with
+    # doc/TODOs/drop-llama-cpp-glimmer-fork-pin.md.
+    glimmer = {
+      inheritParentConfig = true;
+      configuration = {
+        services.llama-cpp.package = lib.mkForce pkgs.llama-cpp-glimmer;
+      };
+    };
+
   };
 }

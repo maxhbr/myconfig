@@ -101,6 +101,46 @@
     ];
   }
   {
+    name = "gfx1151:Muse-Glimmer-1.5-30B-Q4_K_M";
+    contextWindow = 262144;
+    maxOutputTokens = 65536;
+    capabilities = [
+      "thinking"
+      "tools"
+      "agentic"
+    ];
+  }
+  {
+    name = "gfx1151:Muse-Glimmer-1.5-30B-Q6_K";
+    contextWindow = 262144;
+    maxOutputTokens = 65536;
+    capabilities = [
+      "thinking"
+      "tools"
+      "agentic"
+    ];
+  }
+  {
+    name = "gfx1151:Muse-Glimmer-1.5-30B-Q8_0";
+    contextWindow = 262144;
+    maxOutputTokens = 65536;
+    capabilities = [
+      "thinking"
+      "tools"
+      "agentic"
+    ];
+  }
+  {
+    name = "gfx1151:Muse-Glimmer-1.5-30B-Q8_0-dflash";
+    contextWindow = 262144;
+    maxOutputTokens = 65536;
+    capabilities = [
+      "thinking"
+      "tools"
+      "agentic"
+    ];
+  }
+  {
     name = "gfx1151:Nex-N2.5-mini-Q4_K_L";
     capabilities = [
       "thinking"
@@ -476,6 +516,46 @@
   }
   {
     name = "gfx1151:ROCm0:Muse-Glimmer-1.5-30B-INT4";
+    contextWindow = 262144;
+    maxOutputTokens = 65536;
+    capabilities = [
+      "thinking"
+      "tools"
+      "agentic"
+    ];
+  }
+  {
+    name = "gfx1151:ROCm0:Muse-Glimmer-1.5-30B-Q4_K_M";
+    contextWindow = 262144;
+    maxOutputTokens = 65536;
+    capabilities = [
+      "thinking"
+      "tools"
+      "agentic"
+    ];
+  }
+  {
+    name = "gfx1151:ROCm0:Muse-Glimmer-1.5-30B-Q6_K";
+    contextWindow = 262144;
+    maxOutputTokens = 65536;
+    capabilities = [
+      "thinking"
+      "tools"
+      "agentic"
+    ];
+  }
+  {
+    name = "gfx1151:ROCm0:Muse-Glimmer-1.5-30B-Q8_0";
+    contextWindow = 262144;
+    maxOutputTokens = 65536;
+    capabilities = [
+      "thinking"
+      "tools"
+      "agentic"
+    ];
+  }
+  {
+    name = "gfx1151:ROCm0:Muse-Glimmer-1.5-30B-Q8_0-dflash";
     contextWindow = 262144;
     maxOutputTokens = 65536;
     capabilities = [

@@ -13,6 +13,8 @@
   the device-default builds).
 - The `./nixpkgs.overlays.llama-cpp-glimmer.nix` import in
   `hosts/host.thing/default.nix`.
+- The `glimmer` specialization in `hosts/host.thing/specialisation.nix`
+  (sets `services.llama-cpp.package` to `pkgs.llama-cpp-glimmer`).
 - The `glimmerFork` / `glimmerForkVulkan` parameters of the
   `import ./Muse-Glimmer-1.5-30B.nix` call in
   `hosts/host.thing/myconfig.ai.llmops.llama-cpp/default.nix`.
