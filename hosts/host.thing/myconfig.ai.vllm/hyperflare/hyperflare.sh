@@ -362,34 +362,113 @@ checkpoint_present() {
     [ "${#weights[@]}" -gt 0 ]
 }
 
+checkpoint_stamp_file() {
+    local dir="$1"
+    local safe
+    safe="$(printf '%s' "$dir" | sed 's|^/||; s|/|_|g')"
+    printf '%s/checkpoints/%s.json' "$STORAGE_DIR" "$safe"
+}
+
+# Resolve the commit hash recorded by huggingface_hub for a local download
+# (or by a previous hyperflare download stamp). Prints nothing when unknown.
+checkpoint_known_commit() {
+    local dir="$1" stamp commits
+    stamp="$(checkpoint_stamp_file "$dir")"
+    if [ -f "$stamp" ]; then
+        jq -r '.resolvedCommit // empty' "$stamp" 2>/dev/null || true
+    fi
+    if [ -d "$dir/.cache/huggingface" ]; then
+        commits="$(find "$dir/.cache/huggingface" -type f -name '*.metadata' -print0 2>/dev/null \
+            | xargs -0 -r jq -r '.commit_hash // empty' 2>/dev/null | sort -u)"
+        if [ -n "$commits" ]; then
+            if [ "$(printf '%s\n' "$commits" | wc -l)" -gt 1 ]; then
+                log "warning: $dir contains multiple checkpoint commits in its Hugging Face metadata"
+            fi
+            printf '%s\n' "$commits" | tail -1
+        fi
+    fi
+}
+
+write_checkpoint_stamp() {
+    local dir="$1" label="$2" target="$STORAGE_DIR/checkpoints/$(printf '%s' "$1" | sed 's|^/||; s|/|_|g').json"
+    local commit=""
+    commit="$(checkpoint_known_commit "$dir" | tail -1)"
+    mkdir -p "$STORAGE_DIR/checkpoints"
+    jq -n --arg label "$label" --arg path "$dir" --arg repo "$3" --arg revision "$4" \
+        --arg resolvedCommit "$commit" \
+        '{label: $label, path: $path, repo: $repo, revision: $revision,
+          resolvedCommit: (if $resolvedCommit == "" then null else $resolvedCommit end),
+          recordedAt: (now | strftime("%Y-%m-%dT%H:%M:%SZ"))}' >"$target"
+}
+
+# Verify that an existing checkpoint directory corresponds to the requested
+# revision (which is part of the export identity). "main" is unpinned and
+# accepted without verification; any pinned revision must be backed by a
+# matching commit hash from the HF metadata or a hyperflare download stamp.
+verify_checkpoint_revision() {
+    local dir="$1" label="$2" repo="$3" revision="$4"
+    case "$revision" in
+        "" | main | HEAD) return 0 ;;
+    esac
+    local commit stamp_file
+    commit="$(checkpoint_known_commit "$dir" | tail -1)"
+    stamp_file="$(checkpoint_stamp_file "$dir")"
+    if [ -n "$commit" ]; then
+        if [[ "$commit" == "$revision"* ]] || [[ "$revision" == "$commit"* ]]; then
+            return 0
+        fi
+        # A pinned tag/branch (not a hex prefix) cannot be compared to the
+        # commit by prefix; accept only if a stamp says the revision matched.
+        if [ -f "$stamp_file" ] && [ "$(jq -r '.revision // empty' "$stamp_file")" = "$revision" ] \
+            && [ "$(jq -r '.resolvedCommit // empty' "$stamp_file")" = "$commit" ]; then
+            return 0
+        fi
+        die "$label checkpoint at $dir is commit ${commit:0:12}, but revision '$revision' is required (re-download it: remove the directory and run 'hyperflare download $PROFILE')"
+    fi
+    if [ -f "$stamp_file" ] && [ "$(jq -r '.revision // empty' "$stamp_file")" = "$revision" ]; then
+        return 0
+    fi
+    die "$label checkpoint at $dir has no recorded commit for pinned revision '$revision' (unverified weights); remove it and re-run 'hyperflare download $PROFILE'"
+}
+
+download_checkpoint() {
+    local label="$1" repo="$2" dir="$3" revision="$4" download_dir
+    download_dir="$(model_download_dir "$dir")"
+    if [ "$DRY_RUN" = "1" ]; then
+        printf 'hf download %q --revision %q --local-dir %q\n' "$repo" "$revision" "$download_dir"
+        return 0
+    fi
+    log "downloading $label checkpoint: $repo@$revision -> $download_dir"
+    hf download "$repo" --revision "$revision" --local-dir "$download_dir"
+    checkpoint_present "$dir" || die "$label checkpoint still incomplete at $dir after download"
+    write_checkpoint_stamp "$dir" "$label" "$repo" "$revision"
+    verify_checkpoint_revision "$dir" "$label" "$repo" "$revision"
+}
+
 ensure_downloads() {
     local missing=0
     if checkpoint_present "$MODEL_HOST_PATH"; then
         log "main checkpoint present: $MODEL_HOST_PATH"
+        log "verifying main checkpoint revision: $MODEL_REVISION"
+        if [ "$DRY_RUN" != "1" ]; then
+            verify_checkpoint_revision "$MODEL_HOST_PATH" main "$MODEL_HF_REPO" "$MODEL_REVISION"
+        fi
     else
         missing=1
         [ -n "$MODEL_HF_REPO" ] || die "main checkpoint missing at $MODEL_HOST_PATH and no MODEL_HF_REPO configured"
-        if [ "$DRY_RUN" = "1" ]; then
-            printf 'hf download %q --local-dir %q\n' "$MODEL_HF_REPO" "$(model_download_dir "$MODEL_HOST_PATH")"
-        else
-            log "downloading main checkpoint: $MODEL_HF_REPO -> $(model_download_dir "$MODEL_HOST_PATH")"
-            hf download "$MODEL_HF_REPO" --local-dir "$(model_download_dir "$MODEL_HOST_PATH")"
-            checkpoint_present "$MODEL_HOST_PATH" || die "main checkpoint still incomplete at $MODEL_HOST_PATH after download"
-        fi
+        download_checkpoint main "$MODEL_HF_REPO" "$MODEL_HOST_PATH" "$MODEL_REVISION"
     fi
     if [ "$NEEDS_ASSISTANT" = "1" ]; then
         if checkpoint_present "$ASSISTANT_HOST_PATH"; then
             log "assistant checkpoint present: $ASSISTANT_HOST_PATH"
+            log "verifying assistant checkpoint revision: $ASSISTANT_REVISION"
+            if [ "$DRY_RUN" != "1" ]; then
+                verify_checkpoint_revision "$ASSISTANT_HOST_PATH" assistant "$ASSISTANT_HF_REPO" "$ASSISTANT_REVISION"
+            fi
         else
             missing=1
             [ -n "$ASSISTANT_HF_REPO" ] || die "assistant checkpoint missing at $ASSISTANT_HOST_PATH and no ASSISTANT_HF_REPO configured"
-            if [ "$DRY_RUN" = "1" ]; then
-                printf 'hf download %q --local-dir %q\n' "$ASSISTANT_HF_REPO" "$(model_download_dir "$ASSISTANT_HOST_PATH")"
-            else
-                log "downloading assistant checkpoint: $ASSISTANT_HF_REPO -> $(model_download_dir "$ASSISTANT_HOST_PATH")"
-                hf download "$ASSISTANT_HF_REPO" --local-dir "$(model_download_dir "$ASSISTANT_HOST_PATH")"
-                checkpoint_present "$ASSISTANT_HOST_PATH" || die "assistant checkpoint still incomplete at $ASSISTANT_HOST_PATH after download"
-            fi
+            download_checkpoint assistant "$ASSISTANT_HF_REPO" "$ASSISTANT_HOST_PATH" "$ASSISTANT_REVISION"
         fi
     fi
     [ "$missing" -eq 0 ] || log "checkpoint prerequisites were missing (resolve with 'hyperflare download' or run 'run')"
@@ -572,8 +651,10 @@ cmd_export() {
 
     podman image exists "$EXPORT_IMAGE" || die "export image missing: $EXPORT_IMAGE (run 'hyperflare build-images' first)"
     checkpoint_present "$MODEL_HOST_PATH" || die "main checkpoint missing at $MODEL_HOST_PATH (run 'hyperflare download $PROFILE' first)"
+    verify_checkpoint_revision "$MODEL_HOST_PATH" main "$MODEL_HF_REPO" "$MODEL_REVISION"
     if [ "$NEEDS_ASSISTANT" = "1" ]; then
         checkpoint_present "$ASSISTANT_HOST_PATH" || die "assistant checkpoint missing at $ASSISTANT_HOST_PATH (run 'hyperflare download $PROFILE' first)"
+        verify_checkpoint_revision "$ASSISTANT_HOST_PATH" assistant "$ASSISTANT_HF_REPO" "$ASSISTANT_REVISION"
     fi
 
     local lock_dir="$CORES_DIR/.locks/${CORE_KEY}.lock"

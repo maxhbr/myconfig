@@ -189,28 +189,43 @@ def choose_core_path(
 
     parsed = [p for p in parse_candidate_paths(output) if acceptable(p)]
     if parsed:
-        # Prefer paths outside the home/work scaffolding when both appear.
-        parsed.sort(key=lambda p: (str(p.resolve()).startswith(str(home_dir.resolve())), len(str(p))))
-        return parsed[0].resolve()
+        resolved = [p.resolve() for p in parsed]
+        # Prefer top-level directories: drop paths that are descendants of
+        # another candidate. If one root remains, use it; otherwise prefer
+        # non-home paths and the shallowest, but refuse ambiguity at the
+        # same depth.
+        roots = [p for p in resolved if not any(q != p and q in p.parents for q in resolved)]
+        if len(roots) == 1:
+            return roots[0]
+        candidates = roots if roots else resolved
+        candidates.sort(key=lambda p: (str(p).startswith(str(home_dir.resolve())), len(p.parts), str(p)))
+        shallow = [p for p in candidates if len(p.parts) == len(candidates[0].parts)]
+        if len(shallow) == 1:
+            return shallow[0]
+        raise SystemExit(
+            "[hyperflare-export] ignition output named multiple possible core "
+            "directories: " + ", ".join(str(p) for p in shallow)
+        )
 
     after_cores = snapshot_dirs(CORES)
     new_dirs = sorted(
         (p for p in after_cores - before_cores if acceptable(p)),
-        key=lambda p: len(str(p)),
+        key=lambda p: len(p.parts),
     )
-    if len(new_dirs) == 1:
-        return new_dirs[0].resolve()
-    # If new dirs form a single ancestor chain, take the shallowest one.
-    if new_dirs:
-        roots = [
-            p for p in new_dirs
-            if not any(q != p and p in q.parents for q in new_dirs)
-        ]
-        if len(roots) == 1:
-            return roots[0].resolve()
+    # Take the SHALLOWEST newly-created directory under /cores (never a
+    # nested subdirectory like core/weights). If several sibling roots were
+    # created, the export is ambiguous and no manifest is written.
+    roots = [
+        p for p in new_dirs
+        if not any(q != p and q in p.parents for q in new_dirs)
+    ]
+    if len(roots) == 1:
+        return roots[0].resolve()
+    if len(roots) > 1:
         raise SystemExit(
             "[hyperflare-export] could not unambiguously determine the exported core "
-            "directory; candidates: " + ", ".join(str(p) for p in new_dirs)
+            "directory (multiple new roots under /cores): "
+            + ", ".join(str(p) for p in roots)
         )
     raise SystemExit(
         "[hyperflare-export] ignition succeeded but no exported core directory was "

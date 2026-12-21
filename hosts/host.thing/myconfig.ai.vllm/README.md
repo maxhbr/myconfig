@@ -200,7 +200,7 @@ production state.
 | `GENERATION_CONFIG` | `--generation-config` (empty = omitted) | `vllm` |
 | `COMPILATION_CONFIG` | `--compilation-config.cudagraph_mode` | empty |
 | `SPECULATIVE_CONFIG` | `--speculative-config` JSON | empty |
-| `ENABLE_DFLASH` | `1` builds the DFlash speculative config | `0` |
+| `ENABLE_DFLASH` | `1` builds the DFlash speculative config; `0` disables speculation and drops any SPECULATIVE_CONFIG | `0` |
 | `NUM_SPECULATIVE_TOKENS` | DFlash token count | `15` |
 | `DRAFT_MODEL_HOST_PATH` | Assistant checkpoint host dir | `/models/meta-models-Muse-Glimmer-1.5-30B-NVFP4-assistant` |
 | `DRAFT_MODEL_HF_REPO` | Assistant HF repo | `meta-models/Muse-Glimmer-1.5-30B-NVFP4-assistant` |
@@ -377,10 +377,12 @@ outside the tracked repository; do not commit measurements.
 
 ## Result interpretation
 
-- **Client-side timings** (TTFT, inter-token latency, output tok/s) are
-  streaming-client approximations; label them separately from server-side
-  metrics (vLLM `/metrics`, startup logs). Do not present client numbers as
-  exact server measurements.
+- **Client-side timings** (TTFT, inter-token latency) are streaming-client
+  approximations; label them separately from server-side metrics (vLLM
+  `/metrics`, startup logs). Decode tok/s excludes prefill (first token to
+  last); the end-to-end column divides output tokens by total request time.
+  SSE error events, non-200 JSON errors and truncated streams (no `[DONE]`
+  and no `finish_reason`) are recorded as failed requests.
 - Failed candidates are valid data: record the failure and reason.
 - Watch for early EOS: compare `completion_tokens` to the requested output
   budget; deterministic prompts/generation parameters keep candidates

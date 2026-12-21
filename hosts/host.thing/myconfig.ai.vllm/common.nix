@@ -171,25 +171,12 @@ let
           parent = p.parent or null;
           base = if parent == null then { } else resolveProfile parent;
           own = builtins.removeAttrs p profileMetaKeys;
+          # Profiles never bake a derived SPECULATIVE_CONFIG: leaving it out
+          # keeps ENABLE_DFLASH / NUM_SPECULATIVE_TOKENS overrides effective.
+          # An explicit profile speculativeConfig is still passed through.
           effective = base // own;
-          # Precompute the DFlash speculative JSON in Nix (builtins.toJSON)
-          # when a profile turns DFlash on without an explicit override.
-          effective' =
-            if own ? speculativeConfig then
-              effective
-            else if effective.enableDflash or false then
-              effective
-              // {
-                speculativeConfig = builtins.toJSON {
-                  method = "dflash";
-                  model = "/draft-model";
-                  num_speculative_tokens = effective.numSpeculativeTokens or 15;
-                };
-              }
-            else
-              builtins.removeAttrs effective [ "speculativeConfig" ];
         in
-        builtins.seq (checkProfile name p) effective';
+        builtins.seq (checkProfile name p) effective;
 
       normalizeProfileValue =
         v:
@@ -255,18 +242,10 @@ let
 
       defaultProfileStr = if defaultProfile != null then defaultProfile else "";
 
-      # Model-level DFlash default (Nix-computed JSON) unless a Nix
-      # speculativeConfig was provided explicitly.
-      defaultSpeculativeConfig =
-        if enableDflash != null && enableDflash && speculativeConfig == null then
-          builtins.toJSON {
-            method = "dflash";
-            model = "/draft-model";
-            num_speculative_tokens =
-              if numSpeculativeTokens != null then numSpeculativeTokens else 15;
-          }
-        else
-          speculativeConfig;
+      # Only a genuinely explicit Nix speculativeConfig is baked as the
+      # default; DFlash JSON is built at run time from ENABLE_DFLASH and
+      # NUM_SPECULATIVE_TOKENS (so env/profile overrides stay effective).
+      defaultSpeculativeConfig = speculativeConfig;
 
       vllmPkg = pkgs.writeShellApplication {
         name = containerName;
@@ -444,9 +423,7 @@ let
           }}"
 
           # DFlash-2 speculative decoding.
-          ENABLE_DFLASH="''${ENABLE_DFLASH-${
-            if enableDflash != null then boolFlag enableDflash else "0"
-          }}"
+          ENABLE_DFLASH="''${ENABLE_DFLASH-${if enableDflash != null then boolFlag enableDflash else "0"}}"
           NUM_SPECULATIVE_TOKENS="''${NUM_SPECULATIVE_TOKENS-${
             if numSpeculativeTokens != null then toString numSpeculativeTokens else "15"
           }}"
@@ -485,10 +462,14 @@ let
             esac
           }
 
-          # Build DFlash speculative config unless the user overrode it.
-          # (Computed before validation so --effective-config-json works
-          # without the model directories present.)
-          if [ "$ENABLE_DFLASH" = "1" ] && [ -z "$SPECULATIVE_CONFIG" ]; then
+          # DFlash / speculative config.
+          # ENABLE_DFLASH=0 explicitly disables speculation (drops any
+          # profile/speculative JSON so no draft model is mounted).
+          # ENABLE_DFLASH=1 builds the DFlash JSON from NUM_SPECULATIVE_TOKENS
+          # unless an explicit SPECULATIVE_CONFIG override was supplied.
+          if [ "$ENABLE_DFLASH" = "0" ]; then
+            SPECULATIVE_CONFIG=""
+          elif [ "$ENABLE_DFLASH" = "1" ] && [ -z "$SPECULATIVE_CONFIG" ]; then
             if ! [[ "$NUM_SPECULATIVE_TOKENS" =~ ^[0-9]+$ ]]; then
               echo "invalid NUM_SPECULATIVE_TOKENS: '$NUM_SPECULATIVE_TOKENS'" >&2
               exit 2

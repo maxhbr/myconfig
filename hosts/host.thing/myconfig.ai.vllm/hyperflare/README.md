@@ -204,7 +204,12 @@ curl -s http://127.0.0.1:22550/v1/chat/completions \
   -d '{"model":"Muse-Glimmer-1.5-30B-EXL3","messages":[{"role":"user","content":"hi"}],"max_tokens":32}'
 ```
 
-`flare` does not support vLLM's `--served-model-name`; use the model
+Checkpoint downloads pass `--revision <rev>` to `hf download` and record a
+stamp under `$STORAGE_DIR/checkpoints/`; when `HYPERFLARE_MODEL_REVISION` /
+`HYPERFLARE_ASSISTANT_REVISION` is pinned to a non-`main` revision, existing
+checkpoint directories are verified against the recorded Hugging Face commit
+before an export/serve proceeds (mismatching or unverified weights are
+refused). `flare` does not support vLLM's `--served-model-name`; use the model
 identity Hyperflare exposes (the launcher records it as
 `served_model_name` in `--effective-config-json`). Bind change:
 `HOST_BIND_ADDRESS=0.0.0.0` for LAN access (default is `127.0.0.1`).
@@ -258,7 +263,10 @@ dtype, extra export args, runtime revision, recipe repo/branch/revision,
 export image, GPU architecture and container-definition hash. Serving-only
 knobs are not in the key.
 
-- Export writes a manifest atomically only on success
+- Export writes a manifest atomically only on success; the exported core is
+  the shallowest new top-level directory found under `/cores` (nested
+  subdirectories are never recorded, and multiple new sibling roots refuse
+  the export rather than guessing)
   (`manifests/<coreKey>.json` and `manifests/by-profile/<profile>.json`)
   with `status: ready`. A failed export leaves previous cores/manifests
   untouched.

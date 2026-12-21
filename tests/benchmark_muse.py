@@ -125,12 +125,21 @@ EXTENDED_SUITE = STANDARD_SUITE + [
     ("ext-1m", 900000, 64, 1, 1, False),
 ]
 
+# Agentic workloads: each tuple is (name, input_tokens, max_output, concurrency,
+# repeats, shared_prefix). The cached turns share the same prefix but change
+# the user message per turn (variant index below); the uncached turn changes
+# the prefix as well.
 AGENTIC_SUITE = [
     ("agent-cached-1", 8192, 256, 1, 1, True),
     ("agent-cached-2", 8192, 256, 1, 1, True),
     ("agent-cached-3", 8192, 256, 1, 1, True),
     ("agent-uncached", 8192, 256, 1, 1, False),
 ]
+AGENTIC_VARIANT_OFFSET = {
+    "agent-cached-1": 1,
+    "agent-cached-2": 2,
+    "agent-cached-3": 3,
+}
 
 SUITES = {
     "quick": QUICK_SUITE,
@@ -459,19 +468,39 @@ def stream_request(base: str, model: str, prompt: str, max_tokens: int, timeout:
     prompt_tokens = None
     finish_reason = None
     error = None
+    saw_done = False
     try:
         with urllib.request.urlopen(req, timeout=timeout) as resp:
+            if getattr(resp, "status", 200) != 200:
+                error = f"HTTP {getattr(resp, 'status', 'unknown')}"
             for raw in resp:
                 line = raw.decode("utf-8", "replace").strip()
+                if not line:
+                    continue
+                # Non-SSE JSON error body (some backends return this instead
+                # of an SSE error event).
+                if line.startswith("{") and not line.startswith("data:"):
+                    try:
+                        obj = json.loads(line)
+                    except json.JSONDecodeError:
+                        obj = None
+                    if isinstance(obj, dict) and obj.get("error"):
+                        error = f"server error: {json.dumps(obj.get('error'))[:500]}"
+                        break
+                    continue
                 if not line.startswith("data:"):
                     continue
                 data_str = line[len("data:"):].strip()
                 if data_str == "[DONE]":
+                    saw_done = True
                     break
                 try:
                     chunk = json.loads(data_str)
                 except json.JSONDecodeError:
                     continue
+                if isinstance(chunk, dict) and chunk.get("error"):
+                    error = f"SSE error event: {json.dumps(chunk.get('error'))[:500]}"
+                    break
                 usage = chunk.get("usage") or {}
                 if usage:
                     completion_tokens = usage.get("completion_tokens", completion_tokens)
@@ -490,22 +519,41 @@ def stream_request(base: str, model: str, prompt: str, max_tokens: int, timeout:
         error = str(exc)
     t_end = time.perf_counter()
     total = t_end - t0
+    if error is None and not saw_done and finish_reason is None:
+        error = "stream ended before [DONE] or finish_reason (truncated/failed response)"
+    if error is None and not token_times and completion_tokens not in (None, 0):
+        error = "stream reported completion tokens but yielded no content chunks"
     itls = []
     for a, b in zip(token_times, token_times[1:]):
         itls.append((b - a) * 1000.0)
+    # Decode throughput excluding prefill: time from first token to last.
+    decode_s = None
+    if ttft is not None and token_times:
+        decode_s = token_times[-1] - (t0 + ttft)
+    decode_tokens = None
+    if completion_tokens is not None:
+        decode_tokens = max(0, completion_tokens - 1)
+    elif len(token_times) > 1:
+        decode_tokens = len(token_times) - 1
+    decode_tps = None
+    if decode_tokens and decode_s is not None and decode_s > 0:
+        decode_tps = decode_tokens / decode_s
     return {
         "success": error is None,
         "error": error,
         "client_total_s": total,
         "client_ttft_s": ttft,
+        "client_decode_s": decode_s,
         "client_itl_ms_mean": (sum(itls) / len(itls)) if itls else None,
         "client_itl_ms_p95": (sorted(itls)[int(len(itls) * 0.95)] if itls else None),
         "client_output_chunks": len(token_times),
         "prompt_tokens": prompt_tokens,
         "completion_tokens": completion_tokens,
         "finish_reason": finish_reason,
+        "saw_done": saw_done,
         "hit_max_tokens": (finish_reason == "length"),
-        "client_marks": "client-side approximation; server-side metrics may differ",
+        "client_output_tps": decode_tps,
+        "client_marks": "client-side approximation; decode tps excludes prefill (first token to last)",
     }
 
 
@@ -681,12 +729,16 @@ def run_candidate(args: argparse.Namespace, launcher: str, profile: str, profile
                     "reason": f"input+output ~{itoks + maxtok} exceeds max_model_len {max_len}",
                 })
                 continue
+            base_variant = AGENTIC_VARIANT_OFFSET.get(name, 0)
             for rep in range(repeats):
-                def one(variant: int) -> dict:
+                def one(idx: int, base_variant: int = base_variant, rep: int = rep) -> dict:
+                    variant = base_variant + (idx if conc > 1 else rep)
                     prompt = make_prompt(itoks, shared, name=name, variant=variant)
                     res = stream_request(base, cfg["served_model_name"], prompt, maxtok, timeout=args.request_timeout)
                     if res["success"] and res["client_total_s"] > 0 and res["completion_tokens"]:
-                        res["client_output_tps"] = res["completion_tokens"] / res["client_total_s"]
+                        # End-to-end rate (prefill included), kept distinct
+                        # from the decode rate computed in stream_request.
+                        res["client_e2e_output_tps"] = res["completion_tokens"] / res["client_total_s"]
                     if res["success"] and res["prompt_tokens"] and res["client_ttft_s"]:
                         res["client_prompt_tps"] = res["prompt_tokens"] / res["client_ttft_s"]
                     return res
@@ -697,6 +749,8 @@ def run_candidate(args: argparse.Namespace, launcher: str, profile: str, profile
                         results = list(pool.map(one, range(conc)))
                 for idx, res in enumerate(results):
                     entry = {"workload": name, "repeat": rep, "concurrency": conc, "request_index": idx, **res}
+                    if name.startswith("agent-cached") and not shared:
+                        entry["warning"] = "agentic cached workload without shared prefix"
                     if conc > max_seqs:
                         entry["warning"] = f"concurrency {conc} exceeds max_num_seqs {max_seqs}; requests may queue"
                     workload_results.append(entry)
@@ -739,20 +793,22 @@ def write_summary(outdir: Path, records: list[dict]) -> None:
         "",
         f"Generated: {now_iso()}",
         "",
-        "| Candidate | Backend | Startup (s) | TTFT (s) | Prefill tok/s | Decode tok/s | VRAM (MiB) | Status |",
-        "|-----------|---------|-------------|----------|---------------|--------------|------------|--------|",
+        "| Candidate | Backend | Startup (s) | TTFT (s) | Prefill tok/s | Decode tok/s (post-TTFT) | E2E tok/s | VRAM (MiB) | Status |",
+        "|-----------|---------|-------------|----------|---------------|--------------------------|------------|------------|--------|",
     ]
     for r in records:
         works = [w for w in r.get("workloads", []) if w.get("success")]
         ttfts = [w["client_ttft_s"] for w in works if w.get("client_ttft_s")]
         ptps = [w["client_prompt_tps"] for w in works if w.get("client_prompt_tps")]
         dtps = [w["client_output_tps"] for w in works if w.get("client_output_tps")]
+        e2e = [w["client_e2e_output_tps"] for w in works if w.get("client_e2e_output_tps")]
         vram = (r.get("gpu_during_workload") or {}).get("memory_used_mib_max") or (
             (r.get("gpu_after_workload") or {}).get("memory_used_mib")) or (
             (r.get("gpu_after_start") or {}).get("memory_used_mib"))
         lines.append(
             f"| {r.get('candidate')} | {r.get('backend', 'vllm')} | {_fmt(r.get('startup_seconds'))} | "
-            f"{_fmt(_median(ttfts))} | {_fmt(_median(ptps))} | {_fmt(_median(dtps))} | {_fmt(vram)} | {r.get('status')} |"
+            f"{_fmt(_median(ttfts))} | {_fmt(_median(ptps))} | {_fmt(_median(dtps))} | {_fmt(_median(e2e))} | "
+            f"{_fmt(vram)} | {r.get('status')} |"
         )
     md.write_text("\n".join(lines) + "\n")
 
@@ -870,15 +926,16 @@ def main(argv: list[str] | None = None) -> int:
     # CSV comparison
     csv_path = outdir / "comparison.csv"
     with open(csv_path, "w") as f:
-        f.write("candidate,backend,status,startup_s,ttft_s,prompt_tps,output_tps,vram_mib,error\n")
+        f.write("candidate,backend,status,startup_s,ttft_s,prompt_tps,decode_tps,e2e_tps,vram_mib,error\n")
         for r in records:
             works = [w for w in r.get("workloads", []) if w.get("success")]
             ttfts = [w["client_ttft_s"] for w in works if w.get("client_ttft_s")]
             ptps = [w["client_prompt_tps"] for w in works if w.get("client_prompt_tps")]
             dtps = [w["client_output_tps"] for w in works if w.get("client_output_tps")]
+            e2e = [w["client_e2e_output_tps"] for w in works if w.get("client_e2e_output_tps")]
             vram = (r.get("gpu_during_workload") or {}).get("memory_used_mib_max") or (
                 (r.get("gpu_after_workload") or {}).get("memory_used_mib"))
-            f.write(f"{r.get('candidate')},{r.get('backend', 'vllm')},{r.get('status')},{_fmt(r.get('startup_seconds'))},{_fmt(_median(ttfts))},{_fmt(_median(ptps))},{_fmt(_median(dtps))},{_fmt(vram)},\"{str(r.get('error') or '').replace(chr(34), chr(39))}\"\n")
+            f.write(f"{r.get('candidate')},{r.get('backend', 'vllm')},{r.get('status')},{_fmt(r.get('startup_seconds'))},{_fmt(_median(ttfts))},{_fmt(_median(ptps))},{_fmt(_median(dtps))},{_fmt(_median(e2e))},{_fmt(vram)},\"{str(r.get('error') or '').replace(chr(34), chr(39))}\"\n")
     write_summary(outdir, records)
     print(f"Results: {outdir}")
     return 130 if interrupted else 0

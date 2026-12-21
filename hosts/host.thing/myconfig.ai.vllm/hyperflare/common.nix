@@ -298,14 +298,15 @@ let
         "@@BASE_RUNTIME_EXTRA_ARGS_JSON@@" = builtins.toJSON (builtins.toJSON runtimeExtraArgs);
         "@@BASE_SHM_SIZE@@" = builtins.toJSON shmSize;
       };
-      scriptText = builtins.replaceStrings (builtins.attrNames substitutions) (
-        builtins.attrValues substitutions
-      ) scriptTemplate;
+      scriptText =
+        builtins.replaceStrings (builtins.attrNames substitutions) (builtins.attrValues substitutions)
+          scriptTemplate;
 
       hyperflarePkg = pkgs.writeShellApplication {
         name = "hyperflare";
         runtimeInputs = [
           pkgs.coreutils
+          pkgs.findutils
           pkgs.gnugrep
           pkgs.jq
           pkgs.podman
