@@ -7,6 +7,12 @@ the configurations and tooling were prepared from the repository checkout
 only. Treat every candidate as a proposal until on-hardware measurements
 are available.
 
+> **Hyperflare backend:** a separate NVIDIA Hyperflare deployment (EXL3 /
+> native NVFP4 Muse Glimmer candidates, port 22550) lives in
+> `docker.vllm.hyperflare.nix` + `hyperflare/`; see
+> `hosts/host.thing/myconfig.ai.vllm/hyperflare/README.md`. The vLLM
+> configurations on port 22545 documented here are unchanged.
+
 ## Overview
 
 | Item | Value |
@@ -290,6 +296,7 @@ benchmark port (default `22547`, never the production ports
 
 ```bash
 benchmark-muse --list
+benchmark-muse --backend hyperflare --list   # Hyperflare candidates (see hyperflare/README.md)
 benchmark-muse --profile baseline
 benchmark-muse --profiles baseline,prefill-4096,prefill-8192
 benchmark-muse --group prefill
