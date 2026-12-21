@@ -66,8 +66,40 @@ from typing import Any
 LAUNCHER_DEFAULT = "vllm-dockerized-Muse-Glimmer-1.5-30B-NVFP4"
 BENCH_PORT_DEFAULT = 22547
 BENCH_CONTAINER_PREFIX = "benchmark-muse-"
-PROD_PORTS = (22545, 22546, 22549)
-PROD_CONTAINER_PREFIXES = ("vllm-dockerized-", "ninfer-dockerized-", "sglang-")
+PROD_PORTS = (22545, 22546, 22549, 22550)
+PROD_CONTAINER_PREFIXES = (
+    "vllm-dockerized-",
+    "ninfer-dockerized-",
+    "sglang-",
+    "hyperflare-dockerized-",
+)
+
+# Per-backend configuration. `profile_env` is the variable the launcher uses
+# to select a profile; `default_launcher` is the binary used when --launcher
+# is not given. Both backends share the --dump-profiles-json /
+# --effective-config-json / --dry-run interface.
+BACKENDS = {
+    "vllm": {
+        "default_launcher": "vllm-dockerized-Muse-Glimmer-1.5-30B-NVFP4",
+        "profile_env": "VLLM_PROFILE",
+        "env_passthrough": ("CACHE_DIR_HOST", "ENABLE_CACHE"),
+        "description": "vLLM Muse Glimmer candidates",
+    },
+    "hyperflare": {
+        "default_launcher": "hyperflare",
+        "profile_env": "HYPERFLARE_PROFILE",
+        "env_passthrough": (
+            "HYPERFLARE_STORAGE_DIR",
+            "HYPERFLARE_FORCE_EXPORT",
+            "HYPERFLARE_ALLOW_EXPERIMENTAL",
+            "HYPERFLARE_ALLOW_UNVERIFIED_DRAFTER",
+            "HYPERFLARE_EXPORT_EXTRA_ARGS_JSON",
+            "HYPERFLARE_RUNTIME_EXTRA_ARGS_JSON",
+        ),
+        "description": "Hyperflare Muse Glimmer candidates",
+    },
+}
+
 
 # Workload suites: deterministic prompts built from repeated text so the
 # tokenizer/content is stable. Each entry: (name, input_tokens_target,
@@ -124,13 +156,14 @@ def run(cmd: list[str], *, check: bool = False, timeout: int | None = None,
                           timeout=timeout, env=env)
 
 
-def launcher_path(explicit: str | None) -> str:
+def launcher_path(explicit: str | None, backend: str = "vllm") -> str:
     if explicit:
         return explicit
-    found = shutil.which(LAUNCHER_DEFAULT)
+    default = BACKENDS[backend]["default_launcher"]
+    found = shutil.which(default)
     if not found:
         raise SystemExit(
-            f"benchmark-muse: launcher '{LAUNCHER_DEFAULT}' not found on PATH; "
+            f"benchmark-muse: launcher '{default}' not found on PATH; "
             "build/activate host.thing or pass --launcher"
         )
     return found
@@ -144,14 +177,15 @@ def load_profiles(launcher: str) -> dict:
 
 
 def effective_config(launcher: str, profile: str, port: int, container: str,
-                     cache_dir: str | None, enable_cache: bool = False) -> dict:
+                     cache_dir: str | None, enable_cache: bool = False,
+                     backend: str = "vllm") -> dict:
     env = os.environ.copy()
-    env["VLLM_PROFILE"] = profile
+    env[BACKENDS[backend]["profile_env"]] = profile
     env["HOST_PORT"] = str(port)
     env["CONTAINER_NAME"] = container
-    if cache_dir is not None:
+    if cache_dir is not None and backend == "vllm":
         env["CACHE_DIR_HOST"] = cache_dir
-    if enable_cache:
+    if enable_cache and backend == "vllm":
         env["ENABLE_CACHE"] = "1"
     res = subprocess.run([launcher, "--effective-config-json"], capture_output=True, text=True, env=env)
     if res.returncode != 0:
@@ -476,21 +510,24 @@ def stream_request(base: str, model: str, prompt: str, max_tokens: int, timeout:
 
 
 def start_candidate(launcher: str, profile: str, port: int, container: str,
-                    cache_dir: str | None, log_path: Path, enable_cache: bool = False) -> dict:
+                    cache_dir: str | None, log_path: Path, enable_cache: bool = False,
+                    backend: str = "vllm") -> dict:
     env = os.environ.copy()
-    env["VLLM_PROFILE"] = profile
+    env[BACKENDS[backend]["profile_env"]] = profile
     env["HOST_PORT"] = str(port)
     env["CONTAINER_NAME"] = container
     env["HOST_BIND_ADDRESS"] = "127.0.0.1"
-    if cache_dir is not None:
-        env["CACHE_DIR_HOST"] = cache_dir
-    if enable_cache:
-        env["ENABLE_CACHE"] = "1"
-    if getattr(ENABLE_CACHE_FLAG, "value", False):
-        env["ENABLE_CACHE"] = "1"
+    if backend == "vllm":
+        if cache_dir is not None:
+            env["CACHE_DIR_HOST"] = cache_dir
+        if enable_cache:
+            env["ENABLE_CACHE"] = "1"
     logf = open(log_path, "w")
     t0 = time.perf_counter()
-    proc = subprocess.Popen([launcher], stdout=logf, stderr=subprocess.STDOUT, env=env)
+    cmd = [launcher]
+    if backend == "hyperflare":
+        cmd.append("serve")
+    proc = subprocess.Popen(cmd, stdout=logf, stderr=subprocess.STDOUT, env=env)
     return {"proc": proc, "log_file": logf, "t0": t0, "log_path": log_path}
 
 
@@ -515,11 +552,14 @@ def stop_candidate(ctx: dict, container: str) -> None:
 
 def run_candidate(args: argparse.Namespace, launcher: str, profile: str, profiles: dict,
                   results: list[dict], jsonl, outdir: Path) -> dict:
-    container = f"{BENCH_CONTAINER_PREFIX}{os.getpid()}-{args.port}-{profile.replace('/', '-')}"
+    backend = args.backend
+    profile_env = BACKENDS[backend]["profile_env"]
+    container = f"{BENCH_CONTAINER_PREFIX}{backend}-{os.getpid()}-{args.port}-{profile.replace('/', '-')}"
     base = f"http://127.0.0.1:{args.port}"
     rec: dict[str, Any] = {
         "timestamp": now_iso(),
         "candidate": profile,
+        "backend": backend,
         "status": "pending",
         "error": None,
         "suite": args.suite,
@@ -532,23 +572,37 @@ def run_candidate(args: argparse.Namespace, launcher: str, profile: str, profile
             for (n, it, mt, c, r, sp) in SUITES[args.suite]
         ],
     }
+    metadata_fields = ("recipe_revision", "runtime_revision", "drafter", "drafter_mode",
+                       "draft_tokens", "speculative_graph_budget", "export_mode",
+                       "quantization", "gpu_architecture", "image_tag", "core_key")
     try:
-        cfg = effective_config(launcher, profile, args.port, container, args.cache_dir, args.enable_cache)
+        cfg = effective_config(launcher, profile, args.port, container, args.cache_dir,
+                               args.enable_cache, backend)
     except Exception as exc:  # noqa: BLE001
         rec["status"] = "config-error"
         rec["error"] = str(exc)
         return rec
     rec["effective_config"] = cfg
+    rec["metadata"] = {k: cfg.get(k) for k in metadata_fields if k in cfg}
     rec["gpu_before"] = gpu_info()
 
     if args.dry_run:
         rec["status"] = "dry-run"
-        rec["argv_dry_run"] = run([launcher, "--dry-run"], env={
-            **os.environ, "VLLM_PROFILE": profile, "HOST_PORT": str(args.port),
+        dry_env = {
+            **os.environ,
+            profile_env: profile,
+            "HOST_PORT": str(args.port),
             "CONTAINER_NAME": container,
-            **({"CACHE_DIR_HOST": args.cache_dir} if args.cache_dir else {}),
-            **({"ENABLE_CACHE": "1"} if args.enable_cache else {}),
-        }).stdout.splitlines()
+            "HOST_BIND_ADDRESS": "127.0.0.1",
+        }
+        if backend == "vllm":
+            if args.cache_dir:
+                dry_env["CACHE_DIR_HOST"] = args.cache_dir
+            if args.enable_cache:
+                dry_env["ENABLE_CACHE"] = "1"
+        dry_cmd = [launcher, "--dry-run"] if backend == "vllm" else [launcher, "dry-run", profile]
+        dry_res = run(dry_cmd, env=dry_env)
+        rec["argv_dry_run"] = (dry_res.stdout + dry_res.stderr).splitlines()
         return rec
 
     # Conflict checks. Never stop a production inference service; record a
@@ -576,6 +630,15 @@ def run_candidate(args: argparse.Namespace, launcher: str, profile: str, profile
         run(["podman", "stop", container], timeout=60)
         run(["podman", "rm", "-f", container], timeout=60)
 
+    if backend == "hyperflare" and str(cfg.get("core_ready")) != "1":
+        rec["status"] = "core-not-exported"
+        rec["error"] = (
+            "no compatible exported runtime core for this profile; run "
+            "'hyperflare export <profile>' first (export time is recorded separately and "
+            "is not part of server startup)"
+        )
+        return rec
+
     cache_dir = args.cache_dir or cfg.get("cache_dir_host") or None
     if cache_dir:
         rec["cache_preexisting"] = Path(cache_dir).exists() and any(Path(cache_dir).iterdir())
@@ -585,7 +648,8 @@ def run_candidate(args: argparse.Namespace, launcher: str, profile: str, profile
     log_path = outdir / f"startup-{profile}-{_dt.datetime.now().strftime('%Y%m%d-%H%M%S')}.log"
     rec["startup_log"] = str(log_path)
     ctx = None
-    ctx = start_candidate(launcher, profile, args.port, container, args.cache_dir, log_path, args.enable_cache)
+    ctx = start_candidate(launcher, profile, args.port, container, args.cache_dir, log_path,
+                          args.enable_cache, backend)
     rec["enable_cache"] = args.enable_cache or (cfg.get("enable_cache") == "1")
     try:
         ready, wait_s, last_err = wait_ready(base, args.timeout, ctx.get("proc"))
@@ -671,12 +735,12 @@ def run_candidate(args: argparse.Namespace, launcher: str, profile: str, profile
 def write_summary(outdir: Path, records: list[dict]) -> None:
     md = outdir / "summary.md"
     lines = [
-        "# Muse Glimmer vLLM benchmark summary",
+        "# Muse Glimmer benchmark summary",
         "",
         f"Generated: {now_iso()}",
         "",
-        "| Candidate | Startup (s) | TTFT (s) | Prefill tok/s | Decode tok/s | VRAM (MiB) | Status |",
-        "|-----------|-------------|----------|---------------|--------------|------------|--------|",
+        "| Candidate | Backend | Startup (s) | TTFT (s) | Prefill tok/s | Decode tok/s | VRAM (MiB) | Status |",
+        "|-----------|---------|-------------|----------|---------------|--------------|------------|--------|",
     ]
     for r in records:
         works = [w for w in r.get("workloads", []) if w.get("success")]
@@ -687,8 +751,8 @@ def write_summary(outdir: Path, records: list[dict]) -> None:
             (r.get("gpu_after_workload") or {}).get("memory_used_mib")) or (
             (r.get("gpu_after_start") or {}).get("memory_used_mib"))
         lines.append(
-            f"| {r.get('candidate')} | {_fmt(r.get('startup_seconds'))} | {_fmt(_median(ttfts))} | "
-            f"{_fmt(_median(ptps))} | {_fmt(_median(dtps))} | {_fmt(vram)} | {r.get('status')} |"
+            f"| {r.get('candidate')} | {r.get('backend', 'vllm')} | {_fmt(r.get('startup_seconds'))} | "
+            f"{_fmt(_median(ttfts))} | {_fmt(_median(ptps))} | {_fmt(_median(dtps))} | {_fmt(vram)} | {r.get('status')} |"
         )
     md.write_text("\n".join(lines) + "\n")
 
@@ -717,6 +781,8 @@ def select_profiles(args: argparse.Namespace, profiles: dict) -> list[str]:
     if args.group:
         g = args.group
         for name, p in all_profiles.items():
+            if p.get("experimental") and args.backend == "hyperflare" and not args.include_experimental:
+                continue
             if p.get("group") == g or g in name or g in (p.get("group") or ""):
                 selected.append(name)
         selected = sorted(set(selected))
@@ -730,13 +796,17 @@ def select_profiles(args: argparse.Namespace, profiles: dict) -> list[str]:
 
 
 def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(description="Benchmark Muse Glimmer vLLM candidates")
+    ap = argparse.ArgumentParser(description="Benchmark Muse Glimmer inference candidates")
+    ap.add_argument("--backend", choices=sorted(BACKENDS.keys()), default=os.environ.get("BENCHMARK_MUSE_BACKEND", "vllm"),
+                    help="inference backend to benchmark (vllm or hyperflare)")
     ap.add_argument("--launcher", default=None)
     ap.add_argument("--list", action="store_true")
     ap.add_argument("--profile", default=None)
     ap.add_argument("--profiles", default=None)
     ap.add_argument("--group", default=None)
     ap.add_argument("--all", action="store_true")
+    ap.add_argument("--include-experimental", action="store_true",
+                    help="include experimental profiles in --group selection (they are always selectable by name)")
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--suite", choices=sorted(SUITES.keys()), default="quick")
     ap.add_argument("--port", type=int, default=BENCH_PORT_DEFAULT)
@@ -753,12 +823,12 @@ def main(argv: list[str] | None = None) -> int:
     if args.port in PROD_PORTS:
         raise SystemExit(f"benchmark-muse: refusing production port {args.port}; use the benchmark port (default {BENCH_PORT_DEFAULT})")
 
-    launcher = launcher_path(args.launcher)
+    launcher = launcher_path(args.launcher, args.backend)
     profiles = load_profiles(launcher)
     pmap = profiles.get("profiles", {})
 
     if args.list:
-        print(f"Available Muse Glimmer profiles for {profiles.get('servedModelName')}:")
+        print(f"Available {args.backend} Muse Glimmer profiles for {profiles.get('servedModelName', profiles.get('containerName'))}:")
         for name in sorted(pmap):
             p = pmap[name]
             print(f"  {name:28s} [{p.get('group','')}] {p.get('description','')}")
@@ -767,7 +837,7 @@ def main(argv: list[str] | None = None) -> int:
     selected = select_profiles(args, profiles)
     if not args.dry_run and not shutil.which("podman"):
         raise SystemExit("benchmark-muse: podman not found on PATH; cannot start containers")
-    outdir = Path(args.outdir) / _dt.datetime.now().strftime("%Y%m%d-%H%M%S")
+    outdir = Path(args.outdir) / args.backend / _dt.datetime.now().strftime("%Y%m%d-%H%M%S")
     outdir.mkdir(parents=True, exist_ok=True)
     jsonl_path = outdir / "results.jsonl"
     records: list[dict] = []
@@ -800,7 +870,7 @@ def main(argv: list[str] | None = None) -> int:
     # CSV comparison
     csv_path = outdir / "comparison.csv"
     with open(csv_path, "w") as f:
-        f.write("candidate,status,startup_s,ttft_s,prompt_tps,output_tps,vram_mib,error\n")
+        f.write("candidate,backend,status,startup_s,ttft_s,prompt_tps,output_tps,vram_mib,error\n")
         for r in records:
             works = [w for w in r.get("workloads", []) if w.get("success")]
             ttfts = [w["client_ttft_s"] for w in works if w.get("client_ttft_s")]
@@ -808,7 +878,7 @@ def main(argv: list[str] | None = None) -> int:
             dtps = [w["client_output_tps"] for w in works if w.get("client_output_tps")]
             vram = (r.get("gpu_during_workload") or {}).get("memory_used_mib_max") or (
                 (r.get("gpu_after_workload") or {}).get("memory_used_mib"))
-            f.write(f"{r.get('candidate')},{r.get('status')},{_fmt(r.get('startup_seconds'))},{_fmt(_median(ttfts))},{_fmt(_median(ptps))},{_fmt(_median(dtps))},{_fmt(vram)},\"{str(r.get('error') or '').replace(chr(34), chr(39))}\"\n")
+            f.write(f"{r.get('candidate')},{r.get('backend', 'vllm')},{r.get('status')},{_fmt(r.get('startup_seconds'))},{_fmt(_median(ttfts))},{_fmt(_median(ptps))},{_fmt(_median(dtps))},{_fmt(vram)},\"{str(r.get('error') or '').replace(chr(34), chr(39))}\"\n")
     write_summary(outdir, records)
     print(f"Results: {outdir}")
     return 130 if interrupted else 0
