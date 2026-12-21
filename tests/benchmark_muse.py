@@ -724,13 +724,15 @@ def run_candidate(args: argparse.Namespace, launcher: str, profile: str, profile
 
         sampler = GpuSampler(interval=1.0).start()
         workload_results = []
-        # Hyperflare reports a nominal context (the pinned flare CLI has no
-        # per-request context flag, so the runtime limit is not enforced via
-        # --context); fall back to the declared context for workload sizing.
-        raw_max_len = cfg.get("max_model_len")
-        if raw_max_len in (None, "", "null"):
+        # Hyperflare enforces shared KV capacity via `--kv-cache-limit`
+        # (reported as kv_cache_limit); the context is nominal. Use the
+        # enforced capacity when present, else the declared context.
+        raw_max_len = cfg.get("kv_cache_limit")
+        if raw_max_len in (None, "", "null", "0"):
+            raw_max_len = cfg.get("max_model_len")
+        if raw_max_len in (None, "", "null", "0"):
             raw_max_len = cfg.get("context")
-        max_len = int(raw_max_len) if raw_max_len not in (None, "", "null") else 0
+        max_len = int(raw_max_len) if raw_max_len not in (None, "", "null", "0") else 0
         max_seqs = int(cfg["max_num_seqs"])
         for name, itoks, maxtok, conc, repeats, shared in SUITES[args.suite]:
             # Skip workloads that exceed this candidate's context budget.

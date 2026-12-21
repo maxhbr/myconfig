@@ -238,8 +238,10 @@ in
         port = hyperflarePort;
         models = [
           {
+            # Default profile's shared KV capacity (exl3-plain: 131072). The
+            # 256K profile raises --kv-cache-limit to 262144 at launch.
             name = "Muse-Glimmer-1.5-30B";
-            contextWindow = 262144;
+            contextWindow = 131072;
           }
         ];
       }

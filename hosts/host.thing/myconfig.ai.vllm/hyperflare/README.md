@@ -147,7 +147,7 @@ hyperflare run exl3-dflash-nvfp4
 | `exl3-plain` | HF0 | `aktor-lab/...-EXL3-4.0bpw` | none | 0 | 0 | 131072 | 8 | fp8 | `--no-mtp` | implemented |
 | `exl3-dflash-nvfp4` | HF1 | EXL3 4.0 bpw | official NVFP4 assistant, `W4A16_NVFP4` | 15 | 16 | 131072 | 8 | fp8 | MTP | implemented |
 | `exl3-dflash-mxfp8` | HF2 | EXL3 4.0 bpw | `online_mxfp8` drafter | 15 | 16 | 131072 | 8 | fp8 | MTP | implemented, **guarded**: drafter preparation unverified |
-| `exl3-dflash-mxfp8-256k` | HF3 | EXL3 4.0 bpw | inherits HF2 | 15 | 16 | 262144 | 8 | fp8 | MTP | implemented, **guarded** like HF2 |
+| `exl3-dflash-mxfp8-256k` | HF3 | EXL3 4.0 bpw | inherits HF2 | 15 | 16 | 262144 (KV limit 262144) | 8 | fp8 | MTP | implemented, **guarded** like HF2 |
 | `nvfp4-plain` | HF4 | `meta-models/...-NVFP4` | none | 0 | 0 | 131072 | 8 | fp8 | `--no-mtp` | **experimental/guarded** |
 | `nvfp4-dflash` | HF5 | `meta-models/...-NVFP4` | official NVFP4 assistant | 15 | 16 | 131072 | 8 | fp8 | MTP | **experimental/guarded** |
 
@@ -236,7 +236,8 @@ identity Hyperflare exposes (the launcher records it as
 | `CONTAINER_NAME` | Container name override | per-profile |
 | `HYPERFLARE_GPU` | `--gpus` index (flare) | `0` |
 | `HYPERFLARE_GPU_ARCH` | Image tag arch + `TORCH_CUDA_ARCH_LIST` default | `sm120` |
-| `HYPERFLARE_CONTEXT` | Nominal context length recorded for sizing/identity notes (not passed to `ignition export`; see `HYPERFLARE_SERVE_CONTEXT`) | per profile |
+| `HYPERFLARE_CONTEXT` | Nominal context length (not passed to `ignition export`; see `HYPERFLARE_SERVE_CONTEXT`) | per profile |
+| `HYPERFLARE_KV_CACHE_LIMIT` | Shared KV capacity passed as `flare run --kv-cache-limit` (defaults to the context; `0` omits the flag) | per profile (= context) |
 | `HYPERFLARE_MAX_CONCURRENCY` | `--max-concurrency` | `8` |
 | `HYPERFLARE_KV_CACHE_DTYPE` | `--kv-cache-dtype` | `fp8` |
 | `HYPERFLARE_DRAFTER` | `none` / `nvfp4` / `online_mxfp8` | per profile |
@@ -266,17 +267,21 @@ identity Hyperflare exposes (the launcher records it as
 | `HYPERFLARE_SHM_SIZE` | `--shm-size` | `16g` |
 | `REMOVE_EXISTING_CONTAINER` | Remove same-named container first | `1` |
 
-### Context length
+### Context length and KV capacity
 
 The pinned Ignition parser/recipes expose no `--context` flag, and the pinned
-`flare` CLI accepts no `--context` flag either (`--kv-cache-limit` controls
-shared capacity, not a per-request limit). `HYPERFLARE_CONTEXT` is therefore
-a **nominal** value: the effective-config reports `context_limit_enforced:
-"0"` and `max_model_len: null`, and the launcher does not pass an unsupported
-flag. `HYPERFLARE_SERVE_CONTEXT=1` is available for a flare build that does
-accept `--context`; explicit extra runtime flags go through
-`HYPERFLARE_RUNTIME_EXTRA_ARGS_JSON`. The benchmark sizes workloads from the
-nominal context.
+`flare` CLI accepts no `--context` flag either. Per-request context is
+therefore **nominal** (`context_limit_enforced: "0"`, `max_model_len: null`).
+The pinned CLI does provide `--kv-cache-limit <tokens>`, which bounds the
+shared KV capacity (not a per-request limit). The launcher passes
+`--kv-cache-limit "$HYPERFLARE_KV_CACHE_LIMIT"`, defaulting to the profile's
+context (e.g. 131072 for 128K profiles, 262144 for `exl3-dflash-mxfp8-256k`)
+unless `HYPERFLARE_KV_CACHE_LIMIT=0` or the user supplied the flag via
+`HYPERFLARE_RUNTIME_EXTRA_ARGS_JSON` (a user flag wins). Effective-config
+reports the effective `kv_cache_limit` (plus `kv_cache_limit_profile` for the
+profile-derived value), `kv_cache_limit_enforced` and
+`context_flag_enforced`; the benchmark sizes workloads from `kv_cache_limit`. `HYPERFLARE_SERVE_CONTEXT=1` remains
+available for a flare build that accepts `--context`.
 
 ## Runtime core cache and manifests
 

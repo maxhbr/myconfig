@@ -19,6 +19,7 @@ BASE_HOST_BIND_ADDRESS=@@BASE_HOST_BIND_ADDRESS@@
 BASE_GPU=@@BASE_GPU@@
 BASE_GPU_ARCH=@@BASE_GPU_ARCH@@
 BASE_CONTEXT=@@BASE_CONTEXT@@
+BASE_KV_CACHE_LIMIT=@@BASE_KV_CACHE_LIMIT@@
 BASE_MAX_CONCURRENCY=@@BASE_MAX_CONCURRENCY@@
 BASE_KV_CACHE_DTYPE=@@BASE_KV_CACHE_DTYPE@@
 BASE_DRAFTER=@@BASE_DRAFTER@@
@@ -127,6 +128,7 @@ resolve_settings() {
     GPU="${HYPERFLARE_GPU-$BASE_GPU}"
     GPU_ARCH="${HYPERFLARE_GPU_ARCH-$BASE_GPU_ARCH}"
     CONTEXT="${HYPERFLARE_CONTEXT-$BASE_CONTEXT}"
+    KV_CACHE_LIMIT="${HYPERFLARE_KV_CACHE_LIMIT-$BASE_KV_CACHE_LIMIT}"
     MAX_CONCURRENCY="${HYPERFLARE_MAX_CONCURRENCY-$BASE_MAX_CONCURRENCY}"
     KV_CACHE_DTYPE="${HYPERFLARE_KV_CACHE_DTYPE-$BASE_KV_CACHE_DTYPE}"
     DRAFTER="${HYPERFLARE_DRAFTER-$BASE_DRAFTER}"
@@ -159,6 +161,14 @@ resolve_settings() {
 
     [[ "$HOST_PORT" =~ ^[0-9]+$ ]] || die "invalid HOST_PORT: '$HOST_PORT'"
     [[ "$CONTEXT" =~ ^[0-9]+$ ]] || die "invalid HYPERFLARE_CONTEXT: '$CONTEXT'"
+    # Default the shared KV cache capacity to the profile's nominal context;
+    # "0" disables the flag. The pinned flare CLI provides --kv-cache-limit.
+    if [ -z "$KV_CACHE_LIMIT" ]; then
+        KV_CACHE_LIMIT="$CONTEXT"
+    fi
+    if [ "$KV_CACHE_LIMIT" != "0" ]; then
+        [[ "$KV_CACHE_LIMIT" =~ ^[0-9]+$ ]] || die "invalid HYPERFLARE_KV_CACHE_LIMIT: '$KV_CACHE_LIMIT'"
+    fi
     [[ "$MAX_CONCURRENCY" =~ ^[0-9]+$ ]] || die "invalid HYPERFLARE_MAX_CONCURRENCY: '$MAX_CONCURRENCY'"
     [[ "$GPU" =~ ^[0-9]+$ ]] || die "invalid HYPERFLARE_GPU: '$GPU'"
     [ -n "$GPU_ARCH" ] || die "GPU architecture must not be empty"
@@ -353,6 +363,53 @@ export_args_json() {
 
 runtime_args_json() {
     printf '%s' "$RUNTIME_EXTRA_ARGS_JSON"
+}
+
+# The value `--kv-cache-limit` will actually receive (user-supplied extra
+# args win over the profile's derived value; "0" = flag omitted).
+effective_kv_cache_limit() {
+    local arg next="" has=""
+    while IFS= read -r arg; do
+        if [ "$arg" = "--kv-cache-limit" ]; then
+            has="$arg"
+            continue
+        fi
+        if [ -n "$has" ] && [ -z "$next" ]; then
+            next="$arg"
+        fi
+        case "$arg" in
+            --kv-cache-limit=*)
+                next="${arg#--kv-cache-limit=}"
+                ;;
+        esac
+    done < <(runtime_args_json | jq -r '.[]')
+    if [ -n "$next" ]; then
+        printf '%s' "$next"
+    elif [ -n "$KV_CACHE_LIMIT" ] && [ "$KV_CACHE_LIMIT" != "0" ]; then
+        printf '%s' "$KV_CACHE_LIMIT"
+    else
+        printf '0'
+    fi
+}
+
+effective_context_flag() {
+    # "1" when --context will actually be passed to flare run, else "0".
+    local arg has=""
+    if [ "$SERVE_CONTEXT" != "1" ]; then
+        while IFS= read -r arg; do
+            if [ "$arg" = "--context" ] || [[ "$arg" == --context=* ]]; then
+                has="1"
+                break
+            fi
+        done < <(runtime_args_json | jq -r '.[]')
+        if [ -n "$has" ]; then
+            printf '1'
+        else
+            printf '0'
+        fi
+    else
+        printf '1'
+    fi
 }
 
 # --- Checkpoint handling -----------------------------------------------------
@@ -790,17 +847,26 @@ build_serve_args() {
     )
     local a
     local runtime_has_context=0
+    local runtime_has_kv_limit=0
     local -a runtime_extra=()
     while IFS= read -r a; do
         runtime_extra+=("$a")
-        if [ "$a" = "--context" ]; then
-            runtime_has_context=1
-        fi
+        case "$a" in
+            --context) runtime_has_context=1 ;;
+            --kv-cache-limit) runtime_has_kv_limit=1 ;;
+            --kv-cache-limit=*) runtime_has_kv_limit=1 ;;
+        esac
     done < <(runtime_args_json | jq -r '.[]')
+    # The pinned flare CLI accepts --kv-cache-limit <tokens> (shared KV
+    # capacity). Profiles pass their context-derived capacity so the 128K and
+    # 256K profiles launch differently; a user-supplied flag wins.
+    if [ "$runtime_has_kv_limit" = "0" ] && [ -n "$KV_CACHE_LIMIT" ] && [ "$KV_CACHE_LIMIT" != "0" ]; then
+        runtime_extra+=(--kv-cache-limit "$KV_CACHE_LIMIT")
+    fi
+    # SERVE_CONTEXT defaults to 0: the pinned flare CLI has no --context flag.
     if [ "$SERVE_CONTEXT" = "1" ] && [ "$runtime_has_context" = "0" ]; then
         runtime_extra+=(--context "$CONTEXT")
     fi
-    # SERVE_CONTEXT defaults to 0: the pinned flare CLI has no --context flag.
     SERVE_ARGS+=("${runtime_extra[@]}")
 }
 
@@ -820,7 +886,8 @@ cmd_serve() {
         echo "  core:                  $CORE_PATH"
         echo "  runtime image:         $RUNTIME_IMAGE"
         echo "  export image:          $EXPORT_IMAGE"
-        echo "  context:               $CONTEXT (nominal; not auto-passed to flare run)"
+        echo "  context:               $CONTEXT (nominal)"
+        echo "  kv cache limit:        $KV_CACHE_LIMIT (shared KV capacity via --kv-cache-limit)"
         echo "  max concurrency:       $MAX_CONCURRENCY"
         echo "  kv cache dtype:        $KV_CACHE_DTYPE"
         echo "  drafter:               $DRAFTER"
@@ -854,6 +921,7 @@ cmd_serve() {
     echo "  endpoint:           http://${HOST_BIND_ADDRESS}:${HOST_PORT}/v1"
     echo "  image:              $RUNTIME_IMAGE"
     echo "  context (nominal):  $CONTEXT"
+    echo "  kv cache limit:     $KV_CACHE_LIMIT"
     echo "  max concurrency:    $MAX_CONCURRENCY"
     echo "  drafter:            $DRAFTER"
     echo
@@ -994,6 +1062,9 @@ emit_effective_config_json() {
         --arg runtime_image "$RUNTIME_IMAGE" \
         --arg image_tag "$IMAGE_TAG" \
         --arg context "$CONTEXT" \
+        --arg kv_cache_limit "$(effective_kv_cache_limit)" \
+        --arg kv_cache_limit_profile "$KV_CACHE_LIMIT" \
+        --arg context_flag_enforced "$(effective_context_flag)" \
         --arg serve_context "$SERVE_CONTEXT" \
         --arg max_num_seqs "$MAX_CONCURRENCY" \
         --arg max_concurrency "$MAX_CONCURRENCY" \
@@ -1033,7 +1104,12 @@ emit_effective_config_json() {
           assistant_host_path: $assistant_host_path, assistant_hf_repo: $assistant_hf_repo,
           served_model_name: $served_model_name, docker_image: $docker_image,
           export_image: $export_image, runtime_image: $runtime_image, image_tag: $image_tag,
-          max_model_len: null, context: $context, context_limit_enforced: "0", serve_context: $serve_context,
+          max_model_len: null, context: $context,
+          context_limit_enforced: "0", context_flag_enforced: $context_flag_enforced,
+          kv_cache_limit: $kv_cache_limit,
+          kv_cache_limit_profile: $kv_cache_limit_profile,
+          kv_cache_limit_enforced: (if $kv_cache_limit == "0" then "0" else "1" end),
+          serve_context: $serve_context,
           max_num_seqs: $max_num_seqs, max_concurrency: $max_concurrency,
           kv_cache_dtype: $kv_cache_dtype, drafter: $drafter, drafter_mode: $drafter_mode,
           draft_tokens: $draft_tokens, speculative_graph_budget: $speculative_graph_budget,

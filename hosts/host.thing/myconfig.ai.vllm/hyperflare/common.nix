@@ -36,6 +36,7 @@ let
     gpu = "HYPERFLARE_GPU";
     gpuArchitecture = "HYPERFLARE_GPU_ARCH";
     contextLength = "HYPERFLARE_CONTEXT";
+    kvCacheLimit = "HYPERFLARE_KV_CACHE_LIMIT";
     maxConcurrency = "HYPERFLARE_MAX_CONCURRENCY";
     kvCacheDtype = "HYPERFLARE_KV_CACHE_DTYPE";
     drafterMode = "HYPERFLARE_DRAFTER";
@@ -112,6 +113,9 @@ let
       gpu ? 0,
       gpuArchitecture ? "sm120",
       contextLength ? 131072,
+      # Shared KV cache capacity passed to `flare run --kv-cache-limit`
+      # (tokens). Empty = derive from contextLength; "0" omits the flag.
+      kvCacheLimit ? "",
       maxConcurrency ? 8,
       kvCacheDtype ? "fp8",
       drafterMode ? "none", # none | nvfp4 | online_mxfp8
@@ -218,6 +222,7 @@ let
               gpu
               gpuArchitecture
               contextLength
+              kvCacheLimit
               maxConcurrency
               kvCacheDtype
               drafterMode
@@ -311,6 +316,7 @@ let
         "@@BASE_GPU@@" = builtins.toJSON (toString gpu);
         "@@BASE_GPU_ARCH@@" = builtins.toJSON gpuArchitecture;
         "@@BASE_CONTEXT@@" = builtins.toJSON (toString contextLength);
+        "@@BASE_KV_CACHE_LIMIT@@" = builtins.toJSON (toString kvCacheLimit);
         "@@BASE_MAX_CONCURRENCY@@" = builtins.toJSON (toString maxConcurrency);
         "@@BASE_KV_CACHE_DTYPE@@" = builtins.toJSON kvCacheDtype;
         "@@BASE_DRAFTER@@" = builtins.toJSON drafterMode;
