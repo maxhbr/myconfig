@@ -15,6 +15,7 @@
   imports = [
     ./docker.vllm.cuda.nix
     ./docker.vllm.rocm.nix
+    ./docker.vllm.hyperflare.nix
     ./benchmark-muse.nix
   ];
 
