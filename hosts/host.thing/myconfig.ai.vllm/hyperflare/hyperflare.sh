@@ -147,10 +147,11 @@ resolve_settings() {
     RUNTIME_EXTRA_ARGS_JSON="${HYPERFLARE_RUNTIME_EXTRA_ARGS_JSON-$BASE_RUNTIME_EXTRA_ARGS_JSON}"
     SHM_SIZE="${HYPERFLARE_SHM_SIZE-$BASE_SHM_SIZE}"
     REMOVE_EXISTING_CONTAINER="${REMOVE_EXISTING_CONTAINER:-1}"
-    # Pass the configured context length to the serving runtime (`flare run
-    # --context`). Set HYPERFLARE_SERVE_CONTEXT=0 if the installed flare CLI
-    # does not accept the flag.
-    SERVE_CONTEXT="${HYPERFLARE_SERVE_CONTEXT:-1}"
+    # The pinned flare CLI does not accept a --context flag; the context is
+    # a prepared/runtime property, not a per-request flag. Do not auto-append
+    # unsupported flags (use HYPERFLARE_RUNTIME_EXTRA_ARGS_JSON for explicit
+    # extra runtime flags supported by the installed flare build).
+    SERVE_CONTEXT="${HYPERFLARE_SERVE_CONTEXT:-0}"
     case "$SERVE_CONTEXT" in
         0 | 1) ;;
         *) die "invalid HYPERFLARE_SERVE_CONTEXT: '$SERVE_CONTEXT' (expected 0|1)" ;;
@@ -383,43 +384,68 @@ checkpoint_stamp_file() {
 # (or by a previous hyperflare download stamp). Prints nothing when unknown.
 # huggingface_hub writes `<file>.metadata` as plain line-based `key: value`
 # text (e.g. `commit_hash: <sha>`), not JSON.
-checkpoint_known_commit() {
-    local dir="$1" stamp commits meta_file first_line line count
-    stamp="$(checkpoint_stamp_file "$dir")"
-    if [ -f "$stamp" ]; then
-        jq -r '.resolvedCommit // empty' "$stamp" 2>/dev/null || true
+checkpoint_metadata_commit() {
+    local dir="$1" commits meta_file first_line line count
+    if [ ! -d "$dir/.cache/huggingface" ]; then
+        return 0
     fi
-    if [ -d "$dir/.cache/huggingface" ]; then
-        # huggingface_hub `.metadata` files are line-based: the first line is
-        # the bare commit hash (older formats may carry `commit_hash: <sha>`).
-        commits="$(
-            find "$dir/.cache/huggingface" -type f -name '*.metadata' -print0 2>/dev/null \
-                | while IFS= read -r -d '' meta_file; do
-                    first_line="$(sed -n '1{ s/^[[:space:]]*//; s/[[:space:]]*$//; p; }' "$meta_file" 2>/dev/null || true)"
-                    if [[ "$first_line" =~ ^[0-9a-fA-F]{7,}$ ]]; then
-                        printf '%s\n' "$first_line"
-                        continue
-                    fi
-                    while IFS= read -r line; do
-                        [[ "$line" =~ ^[0-9a-fA-F]{7,}$ ]] && printf '%s\n' "$line"
-                    done < <(sed -n 's/^commit_hash:[[:space:]]*//p' "$meta_file" 2>/dev/null | tr -d '[:space:]')
-                done | sort -u
-        )"
-        if [ -n "$commits" ]; then
-            count="$(printf '%s\n' "$commits" | wc -l)"
-            if [ "$count" -gt 1 ]; then
-                echo "hyperflare: error: $dir contains mixed checkpoint commits in its Hugging Face metadata ($(printf '%s ' $commits)); refusing unverifiable/inconsistent weights" >&2
-                return 1
-            fi
-            printf '%s\n' "$commits"
+    # huggingface_hub `.metadata` files are line-based: the first line is the
+    # bare commit hash (older formats may carry `commit_hash: <sha>`).
+    commits="$(
+        find "$dir/.cache/huggingface" -type f -name '*.metadata' -print0 2>/dev/null \
+            | while IFS= read -r -d '' meta_file; do
+                first_line="$(sed -n '1{ s/^[[:space:]]*//; s/[[:space:]]*$//; p; }' "$meta_file" 2>/dev/null || true)"
+                if [[ "$first_line" =~ ^[0-9a-fA-F]{7,}$ ]]; then
+                    printf '%s\n' "$first_line"
+                    continue
+                fi
+                while IFS= read -r line; do
+                    [[ "$line" =~ ^[0-9a-fA-F]{7,}$ ]] && printf '%s\n' "$line"
+                done < <(sed -n 's/^commit_hash:[[:space:]]*//p' "$meta_file" 2>/dev/null | tr -d '[:space:]')
+            done | sort -u
+    )"
+    if [ -n "$commits" ]; then
+        count="$(printf '%s\n' "$commits" | wc -l)"
+        if [ "$count" -gt 1 ]; then
+            echo "hyperflare: error: $dir contains mixed checkpoint commits in its Hugging Face metadata ($(printf '%s' "$commits" | tr '\n' ' ')); refusing unverifiable/inconsistent weights" >&2
+            return 1
         fi
+        printf '%s\n' "$commits"
+    fi
+}
+
+# Resolve the commit hash recorded by huggingface_hub for a local download
+# and/or by a previous hyperflare download stamp. Prints nothing when unknown.
+# When both sources have a commit they must agree (otherwise the weights are
+# stale/rewritten); the function prints a single commit hash.
+checkpoint_known_commit() {
+    local dir="$1" stamp stamp_commit meta_commit
+    stamp="$(checkpoint_stamp_file "$dir")"
+    stamp_commit=""
+    meta_commit=""
+    if [ -f "$stamp" ]; then
+        stamp_commit="$(jq -r '.resolvedCommit // empty' "$stamp" 2>/dev/null || true)"
+    fi
+    meta_commit="$(checkpoint_metadata_commit "$dir")" || return 1
+    if [ -n "$stamp_commit" ] && [ -n "$meta_commit" ]; then
+        if [[ "$stamp_commit" != "$meta_commit"* ]] && [[ "$meta_commit" != "$stamp_commit"* ]]; then
+            echo "hyperflare: error: $dir download stamp commit (${stamp_commit:0:12}) disagrees with Hugging Face metadata commit (${meta_commit:0:12}); refusing stale/rewritten weights" >&2
+            return 1
+        fi
+    fi
+    if [ -n "$meta_commit" ]; then
+        printf '%s\n' "$meta_commit"
+    elif [ -n "$stamp_commit" ]; then
+        printf '%s\n' "$stamp_commit"
     fi
 }
 
 write_checkpoint_stamp() {
-    local dir="$1" label="$2" target="$STORAGE_DIR/checkpoints/$(printf '%s' "$1" | sed 's|^/||; s|/|_|g').json"
-    local commit=""
-    commit="$(checkpoint_known_commit "$dir")" || die "checkpoint $dir has inconsistent or unreadable metadata"
+    local dir="$1" label="$2" target commit safe_dir
+    safe_dir="$(printf '%s' "$1" | sed 's|^/||; s|/|_|g')"
+    target="$STORAGE_DIR/checkpoints/$safe_dir.json"
+    commit=""
+    commit="$(checkpoint_metadata_commit "$dir")" || die "checkpoint $dir has inconsistent or unreadable metadata"
     mkdir -p "$STORAGE_DIR/checkpoints"
     jq -n --arg label "$label" --arg path "$dir" --arg repo "$3" --arg revision "$4" \
         --arg resolvedCommit "$commit" \
@@ -603,6 +629,7 @@ cleanup_export_lock() {
     if [ -n "${EXPORT_LOCK_DIR:-}" ]; then
         rmdir "$EXPORT_LOCK_DIR" 2>/dev/null || true
         EXPORT_LOCK_DIR=""
+        trap - EXIT
     fi
 }
 
@@ -627,9 +654,10 @@ cmd_export() {
         return 0
     fi
 
-    local work_name="hf-work-$(date +%Y%m%d-%H%M%S)-$$"
-    local work_rel=".work/${CORE_KEY:0:16}-${work_name}"
-    local log_file="$LOGS_DIR/export-${PROFILE}-${CORE_KEY:0:12}-$(date +%Y%m%d-%H%M%S).log"
+    local work_name work_rel log_file
+    work_name="hf-work-$(date +%Y%m%d-%H%M%S)-$$"
+    work_rel=".work/${CORE_KEY:0:16}-${work_name}"
+    log_file="$LOGS_DIR/export-${PROFILE}-${CORE_KEY:0:12}-$(date +%Y%m%d-%H%M%S).log"
     local -a podman_args=(
         podman run --rm
         --device nvidia.com/gpu=all
@@ -710,6 +738,7 @@ cmd_export() {
         die "refusing to record the original model directory as runtime core"
     fi
     sync_profile_manifest "$CORE_MANIFEST"
+    cleanup_export_lock
     log "export complete: $exported_core"
     log "manifest: $CORE_MANIFEST"
 }
@@ -771,10 +800,12 @@ build_serve_args() {
     if [ "$SERVE_CONTEXT" = "1" ] && [ "$runtime_has_context" = "0" ]; then
         runtime_extra+=(--context "$CONTEXT")
     fi
+    # SERVE_CONTEXT defaults to 0: the pinned flare CLI has no --context flag.
     SERVE_ARGS+=("${runtime_extra[@]}")
 }
 
 cmd_serve() {
+    cleanup_export_lock
     compute_identity
     resolve_core_for_serve
     build_serve_args
@@ -789,7 +820,7 @@ cmd_serve() {
         echo "  core:                  $CORE_PATH"
         echo "  runtime image:         $RUNTIME_IMAGE"
         echo "  export image:          $EXPORT_IMAGE"
-        echo "  context:               $CONTEXT (passed to serving: $SERVE_CONTEXT)"
+        echo "  context:               $CONTEXT (nominal; not auto-passed to flare run)"
         echo "  max concurrency:       $MAX_CONCURRENCY"
         echo "  kv cache dtype:        $KV_CACHE_DTYPE"
         echo "  drafter:               $DRAFTER"
@@ -822,7 +853,7 @@ cmd_serve() {
     echo "  core:               $CORE_PATH"
     echo "  endpoint:           http://${HOST_BIND_ADDRESS}:${HOST_PORT}/v1"
     echo "  image:              $RUNTIME_IMAGE"
-    echo "  context:            $CONTEXT"
+    echo "  context (nominal):  $CONTEXT"
     echo "  max concurrency:    $MAX_CONCURRENCY"
     echo "  drafter:            $DRAFTER"
     echo
@@ -962,7 +993,6 @@ emit_effective_config_json() {
         --arg export_image "$EXPORT_IMAGE" \
         --arg runtime_image "$RUNTIME_IMAGE" \
         --arg image_tag "$IMAGE_TAG" \
-        --arg max_model_len "$CONTEXT" \
         --arg context "$CONTEXT" \
         --arg serve_context "$SERVE_CONTEXT" \
         --arg max_num_seqs "$MAX_CONCURRENCY" \
@@ -1003,7 +1033,7 @@ emit_effective_config_json() {
           assistant_host_path: $assistant_host_path, assistant_hf_repo: $assistant_hf_repo,
           served_model_name: $served_model_name, docker_image: $docker_image,
           export_image: $export_image, runtime_image: $runtime_image, image_tag: $image_tag,
-          max_model_len: $max_model_len, context: $context, serve_context: $serve_context,
+          max_model_len: null, context: $context, context_limit_enforced: "0", serve_context: $serve_context,
           max_num_seqs: $max_num_seqs, max_concurrency: $max_concurrency,
           kv_cache_dtype: $kv_cache_dtype, drafter: $drafter, drafter_mode: $drafter_mode,
           draft_tokens: $draft_tokens, speculative_graph_budget: $speculative_graph_budget,

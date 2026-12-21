@@ -236,14 +236,14 @@ identity Hyperflare exposes (the launcher records it as
 | `CONTAINER_NAME` | Container name override | per-profile |
 | `HYPERFLARE_GPU` | `--gpus` index (flare) | `0` |
 | `HYPERFLARE_GPU_ARCH` | Image tag arch + `TORCH_CUDA_ARCH_LIST` default | `sm120` |
-| `HYPERFLARE_CONTEXT` | `--context` | per profile |
+| `HYPERFLARE_CONTEXT` | Nominal context length recorded for sizing/identity notes (not passed to `ignition export`; see `HYPERFLARE_SERVE_CONTEXT`) | per profile |
 | `HYPERFLARE_MAX_CONCURRENCY` | `--max-concurrency` | `8` |
 | `HYPERFLARE_KV_CACHE_DTYPE` | `--kv-cache-dtype` | `fp8` |
 | `HYPERFLARE_DRAFTER` | `none` / `nvfp4` / `online_mxfp8` | per profile |
 | `HYPERFLARE_DRAFT_TOKENS` | `--mtp-draft-tokens` | `15` (DFlash) |
 | `HYPERFLARE_GRAPH_BUDGET` | `--speculative-graph-budget` | `16` |
 | `HYPERFLARE_ADAPTIVE_VERIFICATION` | `1` omits `--no-mtp-adaptive-verification` | `0` |
-| `HYPERFLARE_SERVE_CONTEXT` | `1` passes `--context "$CONTEXT"` to `flare run` (unverified flare flag; set `0` if unsupported) | `1` |
+| `HYPERFLARE_SERVE_CONTEXT` | `1` passes `--context "$CONTEXT"` to `flare run` (the pinned flare CLI has no `--context` flag, so this is off by default) | `0` |
 | `HYPERFLARE_EXPORT_MODE` | `no-mtp` / `mtp` | per profile |
 | `HYPERFLARE_QUANTIZATION` | Quantization identity tag | per profile |
 | `HYPERFLARE_EXPORT_EXTRA_ARGS_JSON` | Extra Ignition args (JSON string array) | `[]` |
@@ -265,6 +265,18 @@ identity Hyperflare exposes (the launcher records it as
 | `MODEL_HOST_PATH` / `ASSISTANT_HOST_PATH` | Checkpoint path overrides | per profile |
 | `HYPERFLARE_SHM_SIZE` | `--shm-size` | `16g` |
 | `REMOVE_EXISTING_CONTAINER` | Remove same-named container first | `1` |
+
+### Context length
+
+The pinned Ignition parser/recipes expose no `--context` flag, and the pinned
+`flare` CLI accepts no `--context` flag either (`--kv-cache-limit` controls
+shared capacity, not a per-request limit). `HYPERFLARE_CONTEXT` is therefore
+a **nominal** value: the effective-config reports `context_limit_enforced:
+"0"` and `max_model_len: null`, and the launcher does not pass an unsupported
+flag. `HYPERFLARE_SERVE_CONTEXT=1` is available for a flare build that does
+accept `--context`; explicit extra runtime flags go through
+`HYPERFLARE_RUNTIME_EXTRA_ARGS_JSON`. The benchmark sizes workloads from the
+nominal context.
 
 ## Runtime core cache and manifests
 
