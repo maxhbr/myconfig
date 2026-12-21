@@ -132,7 +132,20 @@ let
   # 0302f31b, so weight loading crashes on the packed NVFP4
   # embed_tokens); the `muse-glimmer-15` tag carries it. DOCKER_IMAGE
   # still overrides per launch.
-  vllmMuseGlimmer15_30B_NVFP4 = mkVllm {
+  # --- Muse Glimmer base configuration ---
+  # Shared settings for every benchmark candidate and practical profile
+  # below. Candidate profiles (museGlimmerProfiles) are small overrides on
+  # top of this base; see hosts/host.thing/myconfig.ai.vllm/README.md for the full
+  # comparison table and how to select a profile (VLLM_PROFILE=... or
+  # --list-profiles / --show-profile / --dry-run on the launcher).
+  #
+  # DFlash-2 assistant checkpoint (only downloaded/mounted when a candidate
+  # enables speculative decoding):
+  #   https://huggingface.co/meta-models/Muse-Glimmer-1.5-30B-NVFP4-assistant
+  museGlimmerDraftHostPath = "/models/meta-models-Muse-Glimmer-1.5-30B-NVFP4-assistant";
+  museGlimmerDraftHfRepo = "meta-models/Muse-Glimmer-1.5-30B-NVFP4-assistant";
+
+  museGlimmerBase = {
     modelHostPath = "/models/meta-models-Muse-Glimmer-1.5-30B-NVFP4";
     modelHfRepo = "meta-models/Muse-Glimmer-1.5-30B-NVFP4";
     servedModelName = "Muse-Glimmer-1.5-30B-NVFP4";
@@ -143,9 +156,9 @@ let
     dtype = "auto";
     gpuMemoryUtilization = 0.92;
     maxNumSeqs = 4;
-    # `auto` = BF16 KV cache (model default); set KV_CACHE_DTYPE=nvfp4_swa_fp8
-    # per launch for the 4-bit hybrid cache (NVFP4 global / FP8 SWA;
-    # needs flashinfer-cubin, bundled in the muse-glimmer image).
+    maxNumBatchedTokens = 1024;
+    # `auto` = BF16 KV cache (model default); `nvfp4_swa_fp8` is the 4-bit
+    # hybrid cache (NVFP4 global / FP8 SWA).
     kvCacheDtype = "auto";
     # Multimodal: --language-model-only would strip the vision tower.
     languageModelOnly = false;
@@ -153,9 +166,11 @@ let
     # has no parser for it yet (the model support is still a draft PR),
     # so pass tool definitions via the template instead of the parser.
     toolCallParser = "";
-    # Model-specific defaults from the model card; the chat template
-    # uses <atem:function_calls> for tool calls.
+    # Model-specific defaults from the model card.
     generationConfig = "vllm";
+    draftModelHostPath = museGlimmerDraftHostPath;
+    draftModelHfRepo = museGlimmerDraftHfRepo;
+    enableDflash = false;
     extraConfig = {
       aliases = [
         "vllm:muse-glimmer"
@@ -163,6 +178,260 @@ let
       ];
     };
   };
+
+  # Controlled benchmark candidates (groups A-H) plus three practical
+  # combined profiles. Every entry inherits from its parent via `parent`;
+  # unspecified settings come from museGlimmerBase. The original launcher
+  # behavior (no VLLM_PROFILE, or VLLM_PROFILE=baseline) is preserved.
+  museGlimmerProfiles = {
+    # --- A: prefill batch size ---
+    baseline = {
+      description = "A0 reference: original Muse Glimmer configuration";
+      group = "a-baseline";
+      groupLabel = "A · baseline";
+      parent = null;
+    };
+    "prefill-2048" = {
+      description = "A1: inherit baseline, MAX_NUM_BATCHED_TOKENS=2048";
+      group = "a-prefill";
+      groupLabel = "A · prefill batch size";
+      parent = "baseline";
+      maxNumBatchedTokens = 2048;
+    };
+    "prefill-4096" = {
+      description = "A2: inherit baseline, MAX_NUM_BATCHED_TOKENS=4096";
+      group = "a-prefill";
+      groupLabel = "A · prefill batch size";
+      parent = "baseline";
+      maxNumBatchedTokens = 4096;
+    };
+    "prefill-8192" = {
+      description = "A3: inherit baseline, MAX_NUM_BATCHED_TOKENS=8192";
+      group = "a-prefill";
+      groupLabel = "A · prefill batch size";
+      parent = "baseline";
+      maxNumBatchedTokens = 8192;
+    };
+    "prefill-16384" = {
+      description = "A4: inherit baseline, MAX_NUM_BATCHED_TOKENS=16384";
+      group = "a-prefill";
+      groupLabel = "A · prefill batch size";
+      parent = "baseline";
+      maxNumBatchedTokens = 16384;
+    };
+
+    # --- B: prefix caching ---
+    "prefix-cache-on" = {
+      description = "B1: inherit prefill-8192, ENABLE_PREFIX_CACHING=1";
+      group = "b-prefix";
+      groupLabel = "B · prefix caching";
+      parent = "prefill-8192";
+      enablePrefixCaching = true;
+    };
+    "prefix-cache-off" = {
+      description = "B2: inherit prefill-8192, ENABLE_PREFIX_CACHING=0";
+      group = "b-prefix";
+      groupLabel = "B · prefix caching";
+      parent = "prefill-8192";
+      enablePrefixCaching = false;
+    };
+
+    # --- C: hybrid NVFP4/FP8 KV cache ---
+    "hybrid-kv" = {
+      description = "C1: inherit prefill-8192, KV_CACHE_DTYPE=nvfp4_swa_fp8";
+      group = "c-hybrid-kv";
+      groupLabel = "C · hybrid KV";
+      parent = "prefill-8192";
+      kvCacheDtype = "nvfp4_swa_fp8";
+    };
+
+    # --- D: DFlash-2 speculative decoding ---
+    "dflash-7" = {
+      description = "D1: inherit prefill-8192, DFlash on with 7 speculative tokens";
+      group = "d-dflash";
+      groupLabel = "D · DFlash-2 speculative decoding";
+      parent = "prefill-8192";
+      enableDflash = true;
+      numSpeculativeTokens = 7;
+    };
+    "dflash-15" = {
+      description = "D2: inherit prefill-8192, DFlash on with 15 speculative tokens (official default)";
+      group = "d-dflash";
+      groupLabel = "D · DFlash-2 speculative decoding";
+      parent = "prefill-8192";
+      enableDflash = true;
+      numSpeculativeTokens = 15;
+    };
+    "dflash-hybrid" = {
+      description = "D3: inherit dflash-15, KV_CACHE_DTYPE=nvfp4_swa_fp8";
+      group = "d-dflash";
+      groupLabel = "D · DFlash-2 speculative decoding";
+      parent = "dflash-15";
+      kvCacheDtype = "nvfp4_swa_fp8";
+    };
+
+    # --- E: text-only (skip the vision encoder) ---
+    "text-only" = {
+      description = "E1: inherit prefill-8192, LANGUAGE_MODEL_ONLY=1";
+      group = "e-text-only";
+      groupLabel = "E · text-only";
+      parent = "prefill-8192";
+      languageModelOnly = true;
+    };
+    "text-only-dflash" = {
+      description = "E2: inherit dflash-15, LANGUAGE_MODEL_ONLY=1";
+      group = "e-text-only";
+      groupLabel = "E · text-only";
+      parent = "dflash-15";
+      languageModelOnly = true;
+    };
+    "text-only-dflash-hybrid" = {
+      description = "E3: inherit dflash-hybrid, LANGUAGE_MODEL_ONLY=1";
+      group = "e-text-only";
+      groupLabel = "E · text-only";
+      parent = "dflash-hybrid";
+      languageModelOnly = true;
+    };
+
+    # --- F: concurrency and memory budget ---
+    "single-sequence" = {
+      description = "F1: inherit prefill-8192, MAX_NUM_SEQS=1";
+      group = "f-concurrency";
+      groupLabel = "F · concurrency/memory";
+      parent = "prefill-8192";
+      maxNumSeqs = 1;
+    };
+    "two-sequences" = {
+      description = "F2: inherit prefill-8192, MAX_NUM_SEQS=2";
+      group = "f-concurrency";
+      groupLabel = "F · concurrency/memory";
+      parent = "prefill-8192";
+      maxNumSeqs = 2;
+    };
+    "desktop-memory" = {
+      description = "F3: inherit prefill-8192, GPU_MEMORY_UTILIZATION=0.85";
+      group = "f-concurrency";
+      groupLabel = "F · concurrency/memory";
+      parent = "prefill-8192";
+      gpuMemoryUtilization = 0.85;
+    };
+    "balanced-memory" = {
+      description = "F4: inherit prefill-8192, GPU_MEMORY_UTILIZATION=0.90";
+      group = "f-concurrency";
+      groupLabel = "F · concurrency/memory";
+      parent = "prefill-8192";
+      gpuMemoryUtilization = 0.90;
+    };
+
+    # --- G: long context with hybrid KV ---
+    "long-context-128k" = {
+      description = "G1: inherit hybrid-kv, 128K ctx, 1 seq, 4096 prefill batch, text-only";
+      group = "g-long-context";
+      groupLabel = "G · long context";
+      parent = "hybrid-kv";
+      maxModelLen = 131072;
+      maxNumSeqs = 1;
+      maxNumBatchedTokens = 4096;
+      languageModelOnly = true;
+    };
+    "long-context-256k" = {
+      description = "G2: inherit long-context-128k, MAX_MODEL_LEN=262144";
+      group = "g-long-context";
+      groupLabel = "G · long context";
+      parent = "long-context-128k";
+      maxModelLen = 262144;
+    };
+    "long-context-512k" = {
+      description = "G3: inherit long-context-128k, MAX_MODEL_LEN=524288";
+      group = "g-long-context";
+      groupLabel = "G · long context";
+      parent = "long-context-128k";
+      maxModelLen = 524288;
+    };
+    "long-context-1m" = {
+      description = "G4 (experimental): inherit long-context-128k, MAX_MODEL_LEN=1048576";
+      group = "g-long-context";
+      groupLabel = "G · long context";
+      parent = "long-context-128k";
+      maxModelLen = 1048576;
+    };
+
+    # --- H: generation config, eager mode, native loading ---
+    "generation-auto" = {
+      description = "H1: inherit prefill-8192, GENERATION_CONFIG=auto";
+      group = "h-runtime";
+      groupLabel = "H · runtime knobs";
+      parent = "prefill-8192";
+      generationConfig = "auto";
+    };
+    "eager" = {
+      description = "H2: inherit prefill-8192, ENFORCE_EAGER=1";
+      group = "h-runtime";
+      groupLabel = "H · runtime knobs";
+      parent = "prefill-8192";
+      enableEnforceEager = true;
+    };
+    "native-model-loading" = {
+      description = "H3: inherit prefill-8192, TRUST_REMOTE_CODE=0";
+      group = "h-runtime";
+      groupLabel = "H · runtime knobs";
+      parent = "prefill-8192";
+      trustRemoteCode = false;
+    };
+
+    # --- Practical combined profiles (proposals for evaluation) ---
+    balanced = {
+      description = "Practical: GPU_MEMORY_UTILIZATION=0.90, 128K ctx, 2 seqs, prefill 8192, prefix cache on, multimodal";
+      group = "practical";
+      groupLabel = "Practical profiles";
+      parent = null;
+      gpuMemoryUtilization = 0.90;
+      maxModelLen = 131072;
+      maxNumSeqs = 2;
+      maxNumBatchedTokens = 8192;
+      kvCacheDtype = "auto";
+      enablePrefixCaching = true;
+      languageModelOnly = false;
+      enableDflash = false;
+    };
+    coding = {
+      description = "Practical: 0.92 GPU, 128K ctx, 2 seqs, prefill 8192, hybrid KV, prefix cache on, text-only, DFlash 15";
+      group = "practical";
+      groupLabel = "Practical profiles";
+      parent = null;
+      gpuMemoryUtilization = 0.92;
+      maxModelLen = 131072;
+      maxNumSeqs = 2;
+      maxNumBatchedTokens = 8192;
+      kvCacheDtype = "nvfp4_swa_fp8";
+      enablePrefixCaching = true;
+      languageModelOnly = true;
+      enableDflash = true;
+      numSpeculativeTokens = 15;
+    };
+    "long-context" = {
+      description = "Practical: 0.92 GPU, 256K ctx, 1 seq, prefill 4096, hybrid KV, prefix cache on, text-only";
+      group = "practical";
+      groupLabel = "Practical profiles";
+      parent = null;
+      gpuMemoryUtilization = 0.92;
+      maxModelLen = 262144;
+      maxNumSeqs = 1;
+      maxNumBatchedTokens = 4096;
+      kvCacheDtype = "nvfp4_swa_fp8";
+      enablePrefixCaching = true;
+      languageModelOnly = true;
+      enableDflash = false;
+    };
+  };
+
+  vllmMuseGlimmer15_30B_NVFP4 = mkVllm (
+    museGlimmerBase
+    // {
+      profiles = museGlimmerProfiles;
+      defaultProfile = "baseline";
+    }
+  );
 in
 {
   imports = [
@@ -203,6 +472,10 @@ in
       "sakamakismile/Qwen3.8-27B-MTP-NVFP4" # vllmQwen38_27B_MTP_NVFP4
       "gittensor-model-hub/Qwen3.8-27B-NVFP4-RTX5090" # vllmQwen38_27B_NVFP4_Cuda
       "meta-models/Muse-Glimmer-1.5-30B-NVFP4" # vllmMuseGlimmer15_30B_NVFP4
+      # The DFlash-2 assistant checkpoint is intentionally NOT listed here:
+      # pull-models would fetch it for every host user even when no DFlash
+      # candidate is used. DFlash candidates fetch it on demand in the
+      # launcher (`hf download`) when the draft model is actually needed.
     ];
     home-manager.sharedModules = [
       {
