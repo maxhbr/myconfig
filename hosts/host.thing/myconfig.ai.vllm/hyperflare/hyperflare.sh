@@ -316,11 +316,14 @@ compute_identity() {
 
 # --- Export/serve arguments --------------------------------------------------
 export_args_json() {
+    # The pinned Ignition parser/recipes do not expose a --context flag; the
+    # context is recorded in the identity and passed to serving only. A recipe
+    # that genuinely accepts a context flag can be given one via
+    # HYPERFLARE_EXPORT_EXTRA_ARGS_JSON.
     local -a args=(
         --gpus "$GPU"
         --kv-cache-dtype "$KV_CACHE_DTYPE"
         --max-concurrency "$MAX_CONCURRENCY"
-        --context "$CONTEXT"
     )
     if [ "$EXPORT_MODE" = "no-mtp" ]; then
         args+=(--no-mtp)
@@ -374,15 +377,27 @@ checkpoint_stamp_file() {
 # huggingface_hub writes `<file>.metadata` as plain line-based `key: value`
 # text (e.g. `commit_hash: <sha>`), not JSON.
 checkpoint_known_commit() {
-    local dir="$1" stamp commits
+    local dir="$1" stamp commits meta_file first_line line
     stamp="$(checkpoint_stamp_file "$dir")"
     if [ -f "$stamp" ]; then
         jq -r '.resolvedCommit // empty' "$stamp" 2>/dev/null || true
     fi
     if [ -d "$dir/.cache/huggingface" ]; then
-        commits="$(find "$dir/.cache/huggingface" -type f -name '*.metadata' -print0 2>/dev/null \
-            | xargs -0 -r sed -n 's/^commit_hash:[[:space:]]*//p' 2>/dev/null \
-            | sed 's/[[:space:]]*$//' | grep -E '^[0-9a-fA-F]{7,}$' | sort -u)"
+        # huggingface_hub `.metadata` files are line-based: the first line is
+        # the bare commit hash (older formats may carry `commit_hash: <sha>`).
+        commits="$(
+            find "$dir/.cache/huggingface" -type f -name '*.metadata' -print0 2>/dev/null \
+                | while IFS= read -r -d '' meta_file; do
+                    first_line="$(sed -n '1{ s/^[[:space:]]*//; s/[[:space:]]*$//; p; }' "$meta_file" 2>/dev/null || true)"
+                    if [[ "$first_line" =~ ^[0-9a-fA-F]{7,}$ ]]; then
+                        printf '%s\n' "$first_line"
+                        continue
+                    fi
+                    while IFS= read -r line; do
+                        [[ "$line" =~ ^[0-9a-fA-F]{7,}$ ]] && printf '%s\n' "$line"
+                    done < <(sed -n 's/^commit_hash:[[:space:]]*//p' "$meta_file" 2>/dev/null | tr -d '[:space:]')
+                done | sort -u
+        )"
         if [ -n "$commits" ]; then
             if [ "$(printf '%s\n' "$commits" | wc -l)" -gt 1 ]; then
                 log "warning: $dir contains multiple checkpoint commits in its Hugging Face metadata"

@@ -40,21 +40,6 @@ def log(msg: str) -> None:
     print(f"[hyperflare-export] {msg}", file=sys.stderr, flush=True)
 
 
-def snapshot_dirs(root: Path, max_depth: int = 4) -> set[Path]:
-    found: set[Path] = set()
-    if not root.is_dir():
-        return found
-    base_depth = len(root.parts)
-    for cur, dirs, _files in os.walk(root):
-        cur_path = Path(cur)
-        if len(cur_path.parts) - base_depth >= max_depth:
-            dirs[:] = []
-            continue
-        for d in dirs:
-            found.add(cur_path / d)
-    return found
-
-
 def dir_has_files(path: Path) -> bool:
     if not path.is_dir():
         return False
@@ -65,6 +50,62 @@ def dir_has_files(path: Path) -> bool:
     except OSError:
         return False
     return False
+
+
+def top_level_core_dirs(root: Path) -> set[Path]:
+    """Persistent top-level core directories under /cores (dot-entries are
+    internal scaffolding such as .work/.locks/.cache/.hf)."""
+    found: set[Path] = set()
+    if not root.is_dir():
+        return found
+    try:
+        for entry in root.iterdir():
+            if entry.name.startswith("."):
+                continue
+            if entry.is_dir():
+                found.add(entry)
+    except OSError:
+        pass
+    return found
+
+
+def ignition_cache_roots(home_dir: Path) -> list[Path]:
+    """Directories Ignition may use for its core cache by default. The
+    pinned Ignition defaults to `$HOME/.cache/flare/cores`; also honour
+    XDG_CACHE_HOME if set (our launcher sets it under /cores/.cache)."""
+    roots = [home_dir / ".cache" / "flare" / "cores"]
+    xdg = os.environ.get("XDG_CACHE_HOME")
+    if xdg:
+        roots.append(Path(xdg) / "flare" / "cores")
+    return roots
+
+
+def ignition_cache_entries(home_dir: Path) -> set[Path]:
+    found: set[Path] = set()
+    for root in ignition_cache_roots(home_dir):
+        if not root.is_dir():
+            continue
+        try:
+            for entry in root.iterdir():
+                if entry.is_dir():
+                    found.add(entry)
+        except OSError:
+            pass
+    return found
+
+
+def cache_root_for(path: Path, home_dir: Path) -> Path | None:
+    rp = path.resolve()
+    for root in ignition_cache_roots(home_dir):
+        try:
+            rr = root.resolve()
+        except OSError:
+            continue
+        if rr in rp.parents:
+            rel = rp.relative_to(rr)
+            if rel.parts:
+                return rr / rel.parts[0]
+    return None
 
 
 def stage_model_with_assistant() -> Path:
@@ -161,81 +202,141 @@ def parse_candidate_paths(output: str) -> list[Path]:
 
 def choose_core_path(
     output: str,
-    before_cores: set[Path],
+    before_top: set[Path],
+    before_cache: set[Path],
     home_dir: Path,
 ) -> Path:
     cores_real = CORES.resolve()
     model_real = MODEL.resolve()
 
-    def acceptable(p: Path) -> bool:
+    def is_top_candidate(p: Path) -> bool:
         try:
             rp = p.resolve()
         except OSError:
             return False
         if rp == cores_real or cores_real not in rp.parents:
             return False
+        rel = rp.relative_to(cores_real)
+        # Persistent cores are top-level non-dot directories under /cores.
+        if len(rel.parts) != 1 or rel.parts[0].startswith("."):
+            return False
         if rp == model_real or model_real in rp.parents:
             return False
-        home_real = home_dir.resolve()
-        if rp == home_real or home_real in rp.parents:
-            return False
-        if any(part in (".work", ".locks", ".cache", ".hf") for part in rp.parts):
-            return False
-        if not rp.is_dir():
-            return False
-        if not dir_has_files(rp):
+        if not rp.is_dir() or not dir_has_files(rp):
             return False
         return True
 
-    parsed = [p for p in parse_candidate_paths(output) if acceptable(p)]
-    if parsed:
-        # A core is always a direct child directory of /cores. Ignition may
-        # log a nested file/dir (e.g. /cores/core/weights); map every logged
-        # path to its top-level /cores/<entry> root so a nested mention can
-        # never be recorded as the core itself.
-        roots: set[Path] = set()
-        for p in parsed:
+    def is_cache_candidate(p: Path) -> bool:
+        if cache_root_for(p, home_dir) is None:
+            return False
+        try:
             rp = p.resolve()
-            rel = rp.relative_to(cores_real)
-            if not rel.parts:
-                continue
-            top = cores_real / rel.parts[0]
-            if acceptable(top):
-                roots.add(top)
-            elif len(rel.parts) == 1:
-                roots.add(rp)
-        if len(roots) == 1:
-            return next(iter(roots))
-        if len(roots) > 1:
-            raise SystemExit(
-                "[hyperflare-export] ignition output named multiple possible core "
-                "directories: " + ", ".join(str(p) for p in sorted(roots))
-            )
+        except OSError:
+            return False
+        return rp.is_dir() and dir_has_files(rp)
 
-    after_cores = snapshot_dirs(CORES)
-    new_dirs = sorted(
-        (p for p in after_cores - before_cores if acceptable(p)),
-        key=lambda p: len(p.parts),
+    top_found: set[Path] = set()
+    cache_found: set[Path] = set()
+    for p in parse_candidate_paths(output):
+        cached = cache_root_for(p, home_dir)
+        if cached is not None and is_cache_candidate(cached):
+            cache_found.add(cached.resolve())
+            continue
+        try:
+            rp = p.resolve()
+        except OSError:
+            continue
+        if cores_real in rp.parents:
+            rel = rp.relative_to(cores_real)
+            if rel.parts and not rel.parts[0].startswith("."):
+                top = cores_real / rel.parts[0]
+                if is_top_candidate(top):
+                    top_found.add(top)
+
+    if len(top_found) > 1:
+        raise SystemExit(
+            "[hyperflare-export] ignition output named multiple top-level core "
+            "directories: " + ", ".join(str(p) for p in sorted(top_found))
+        )
+    if len(top_found) == 1:
+        return next(iter(top_found))
+    if len(cache_found) > 1:
+        raise SystemExit(
+            "[hyperflare-export] ignition output named multiple cached core "
+            "directories: " + ", ".join(str(p) for p in sorted(cache_found))
+        )
+    if len(cache_found) == 1:
+        return next(iter(cache_found))
+
+    # Fallback 1: newly created persistent top-level directories under /cores.
+    new_top = sorted(
+        (p for p in top_level_core_dirs(CORES) - before_top if is_top_candidate(p)),
+        key=lambda p: str(p),
     )
-    # Take the SHALLOWEST newly-created directory under /cores (never a
-    # nested subdirectory like core/weights). If several sibling roots were
-    # created, the export is ambiguous and no manifest is written.
-    roots = [
-        p for p in new_dirs
-        if not any(q != p and q in p.parents for q in new_dirs)
-    ]
-    if len(roots) == 1:
-        return roots[0].resolve()
-    if len(roots) > 1:
+    if len(new_top) == 1:
+        return new_top[0].resolve()
+    if len(new_top) > 1:
         raise SystemExit(
             "[hyperflare-export] could not unambiguously determine the exported core "
-            "directory (multiple new roots under /cores): "
-            + ", ".join(str(p) for p in roots)
+            "directory (multiple new top-level dirs under /cores): "
+            + ", ".join(str(p) for p in new_top)
         )
+
+    # Fallback 2: newly created entries in Ignition's default core cache
+    # ($HOME/.cache/flare/cores or XDG_CACHE_HOME/flare/cores).
+    new_cache = sorted(
+        (p for p in ignition_cache_entries(home_dir) - before_cache if is_cache_candidate(p)),
+        key=lambda p: str(p),
+    )
+    if len(new_cache) == 1:
+        return new_cache[0].resolve()
+    if len(new_cache) > 1:
+        raise SystemExit(
+            "[hyperflare-export] could not unambiguously determine the exported core "
+            "directory (multiple new entries in the Ignition core cache): "
+            + ", ".join(str(p) for p in new_cache)
+        )
+
     raise SystemExit(
         "[hyperflare-export] ignition succeeded but no exported core directory was "
-        "found under /cores (output parsing and directory diff both empty)"
+        "found under /cores or the Ignition core cache (output parsing and directory "
+        "diff both empty)"
     )
+
+
+def relocate_core_if_cached(core_path: Path, profile: str, core_key: str, home_dir: Path) -> Path:
+    """Move a core that landed in Ignition's work/cache area to a persistent
+    top-level directory under /cores. Never deletes an existing core."""
+    rp = core_path.resolve()
+    cores_real = CORES.resolve()
+    try:
+        rel = rp.relative_to(cores_real)
+    except ValueError:
+        raise SystemExit(f"[hyperflare-export] core outside /cores: {rp}")
+    if len(rel.parts) == 1 and not rel.parts[0].startswith("."):
+        return rp
+    if cache_root_for(rp, home_dir) is None and not any(
+        part.startswith(".") for part in rel.parts
+    ):
+        return rp
+    safe_profile = re.sub(r"[^A-Za-z0-9_.-]+", "-", profile) or "profile"
+    base = f"{safe_profile}-{core_key[:12]}"
+    dest = cores_real / base
+    if dest.exists():
+        base = f"{base}-{_dt.datetime.now(_dt.timezone.utc).strftime('%Y%m%d-%H%M%S')}"
+        dest = cores_real / base
+        counter = 1
+        while dest.exists():
+            dest = cores_real / f"{base}-{counter}"
+            counter += 1
+    try:
+        shutil.move(str(rp), str(dest))
+    except OSError as exc:
+        raise SystemExit(
+            f"[hyperflare-export] could not move cached core {rp} to persistent {dest}: {exc}"
+        )
+    log(f"relocated exported core from {rp} to {dest}")
+    return dest.resolve()
 
 
 def write_manifest(manifest: dict) -> Path:
@@ -272,12 +373,17 @@ def main() -> int:
     home_dir = Path(home_raw)
     home_dir.mkdir(parents=True, exist_ok=True)
 
-    cores_before = snapshot_dirs(CORES)
+    before_top = top_level_core_dirs(CORES)
+    before_cache = ignition_cache_entries(home_dir)
     cmd = ["uv", "run", "--directory", IGNITION_DIR, "ignition", "export", str(model_dir), *export_args]
     log("running: " + " ".join(cmd))
     env = os.environ.copy()
     env["HOME"] = str(home_dir)
     env.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
+    # The recipe repo has no lockfile and its Ignition dependency is not
+    # pinned; the image already installed ignition from RUNTIME_REVISION.
+    # Prevent `uv run` from re-syncing over that pinned install.
+    env["UV_NO_SYNC"] = "1"
 
     log_lines: list[str] = []
     logf = open(export_log, "w") if export_log else None
@@ -309,7 +415,8 @@ def main() -> int:
         log(f"ignition export failed with exit code {rc}; no manifest written")
         return rc
 
-    core_path = choose_core_path(output, cores_before, home_dir)
+    core_path = choose_core_path(output, before_top, before_cache, home_dir)
+    core_path = relocate_core_if_cached(core_path, profile, core_key, home_dir)
     core_rel = core_path.relative_to(CORES.resolve())
     manifest = {
         "status": "ready",

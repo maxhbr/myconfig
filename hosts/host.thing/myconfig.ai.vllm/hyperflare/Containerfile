@@ -53,13 +53,33 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 # pin it with an explicit build arg/update once upstream has a preferred one.
 RUN python3 -m pip install --no-cache-dir --break-system-packages uv
 
+ARG RUNTIME_REPO
+ARG RUNTIME_REVISION
 RUN git clone "${RECIPE_REPO}" /opt/hyperflare-recipes \
     && if [ -n "${RECIPE_BRANCH}" ]; then git -C /opt/hyperflare-recipes checkout "${RECIPE_BRANCH}"; fi \
     && git -C /opt/hyperflare-recipes checkout --detach "${RECIPE_REVISION}" \
     && git -C /opt/hyperflare-recipes rev-parse HEAD > /opt/hyperflare-recipes/.hyperflare-revision
 
+# The pinned recipe repo has no uv.lock and its Ignition dependency is not
+# revision-pinned, so `uv sync` may resolve Ignition from main. Check out the
+# pinned runtime repo and force its Ignition package to that revision so the
+# export implementation matches RUNTIME_REVISION.
+RUN git clone "${RUNTIME_REPO}" /opt/hyperflare-inference \
+    && git -C /opt/hyperflare-inference checkout --detach "${RUNTIME_REVISION}" \
+    && git -C /opt/hyperflare-inference rev-parse HEAD > /opt/hyperflare-inference/.hyperflare-revision
+
 WORKDIR /opt/hyperflare-recipes
 RUN if [ -f uv.lock ]; then uv sync --locked; else uv sync; fi
+RUN set -eux; \
+    if [ -f /opt/hyperflare-inference/pyproject.toml ]; then \
+        uv pip install --reinstall --no-deps /opt/hyperflare-inference; \
+    elif [ -f /opt/hyperflare-inference/ignition/pyproject.toml ]; then \
+        uv pip install --reinstall --no-deps /opt/hyperflare-inference/ignition; \
+    else \
+        echo "error: pinned hyperflare-inference at ${RUNTIME_REVISION} has no installable Ignition package" >&2; \
+        exit 1; \
+    fi; \
+    .venv/bin/python -c "import ignition; print('[hyperflare] ignition from', getattr(ignition, '__file__', 'unknown'))"
 
 # Compile/export plans target Blackwell SM120 on the RTX 5090. Other GPU
 # architectures can override TORCH_CUDA_ARCH_LIST at image build time if
@@ -99,8 +119,10 @@ RUN git clone "${RUNTIME_REPO}" /opt/hyperflare-inference \
     && git -C /opt/hyperflare-inference checkout --detach "${RUNTIME_REVISION}" \
     && git -C /opt/hyperflare-inference rev-parse HEAD > /opt/hyperflare-inference/.hyperflare-revision
 
-WORKDIR /opt/hyperflare-inference
-RUN cargo build --release -p flare-cli
+# The pinned runtime repository has no root Cargo workspace; flare-cli is
+# built from its own manifest and the binary lands in flare-cli/target.
+WORKDIR /opt/hyperflare-inference/flare-cli
+RUN cargo build --release
 
 # --- Stage B2: lightweight runtime image ------------------------------------
 FROM ${CUDA_RUNTIME_IMAGE} AS hyperflare-runtime
@@ -112,7 +134,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
         libnuma1 \
     && rm -rf /var/lib/apt/lists/*
 
-COPY --from=hyperflare-rust-builder /opt/hyperflare-inference/target/release/flare /usr/local/bin/flare
+COPY --from=hyperflare-rust-builder /opt/hyperflare-inference/flare-cli/target/release/flare /usr/local/bin/flare
 RUN chmod 0755 /usr/local/bin/flare
 ENV PATH="/usr/local/bin:${PATH}"
 

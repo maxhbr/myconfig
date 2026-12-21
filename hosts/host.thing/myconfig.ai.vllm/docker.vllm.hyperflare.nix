@@ -154,7 +154,9 @@ let
   museGlimmerHyperflareBase = {
     modelHostPath = exl3ModelHostPath;
     modelHfRepo = exl3ModelHfRepo;
-    servedModelName = "Muse-Glimmer-1.5-30B-EXL3";
+    # Name exposed by the pinned Aktor Lab EXL3 recipe (recipe.py);
+    # Hyperflare has no vLLM-style --served-model-name.
+    servedModelName = "Muse-Glimmer-1.5-30B";
     containerName = "hyperflare-dockerized-Muse-Glimmer";
     port = hyperflarePort;
     hostBindAddress = "127.0.0.1";
@@ -236,12 +238,8 @@ in
         port = hyperflarePort;
         models = [
           {
-            name = "Muse-Glimmer-1.5-30B-EXL3";
+            name = "Muse-Glimmer-1.5-30B";
             contextWindow = 262144;
-          }
-          {
-            name = "Muse-Glimmer-1.5-30B-NVFP4";
-            contextWindow = 131072;
           }
         ];
       }
@@ -258,8 +256,7 @@ in
             name = "hyperflare";
             api_base = "http://localhost:${toString hyperflarePort}/v1";
             models = [
-              { name = "Muse-Glimmer-1.5-30B-EXL3"; }
-              { name = "Muse-Glimmer-1.5-30B-NVFP4"; }
+              { name = "Muse-Glimmer-1.5-30B"; }
             ];
           }
         ];

@@ -36,12 +36,17 @@ One multi-stage `Containerfile` (in this directory) builds two images:
 
 | Target | Image | Contents |
 |---|---|---|
-| `hyperflare-export` | `localhost/myconfig-hyperflare-export:<tag>` | CUDA **devel** base, Python + uv, cloned recipe repo at `RECIPE_REVISION` (`uv sync` from its lockfile), `export.py`. Needs the GPU at **run** time only. |
-| `hyperflare-runtime` | `localhost/myconfig-hyperflare-runtime:<tag>` | CUDA **runtime** base + the `flare` binary built from `RUNTIME_REVISION` (`cargo build --release -p flare-cli`). No Python, no toolchain. |
+| `hyperflare-export` | `localhost/myconfig-hyperflare-export:<tag>` | CUDA **devel** base, Python + uv, cloned recipe repo at `RECIPE_REVISION`, pinned `hyperflare-inference` checkout at `RUNTIME_REVISION` with its Ignition package force-installed over the recipe's unpinned dependency, `export.py`. Needs the GPU at **run** time only. |
+| `hyperflare-runtime` | `localhost/myconfig-hyperflare-runtime:<tag>` | CUDA **runtime** base + the `flare` binary built from `RUNTIME_REVISION` (no root Cargo workspace: `cargo build --release` inside `flare-cli/`, binary at `flare-cli/target/release/flare`). No Python, no toolchain. |
 
-The tag encodes both revisions, the GPU architecture, hashes of every
-build input (repos, CUDA base images, CUDA arch list) and of the
-container definition: `r<recipe>-h<runtime>-<gpu-arch>-b<buildHash>`.
+Because the recipe repository has no `uv.lock` and its Ignition dependency
+tracks `main`, the export image checks out `hyperflare-inference` at
+`RUNTIME_REVISION` and force-installs that Ignition package over the
+recipe's unpinned dependency (and `UV_NO_SYNC=1` prevents `uv run` from
+re-syncing it at export time). The tag encodes both revisions, the GPU
+architecture, hashes of every build input (repos, CUDA base images, CUDA
+arch list) and of the container definition:
+`r<recipe>-h<runtime>-<gpu-arch>-b<buildHash>`.
 Using the same build inputs reuses the image; changing a revision, base
 image or definition changes the tag. `HYPERFLARE_IMAGE_TAG` can override
 the tag explicitly.
@@ -105,8 +110,12 @@ used directly.
 
 Exported cores never live in container layers: removing a container does
 not lose a core. Export working files (`HOME`, `XDG_CACHE_HOME`,
-`HF_HOME`) live under `/cores/.work/...` so the exported core's relative
-paths stay inside `/cores`; heavy caches go to `/cache`.
+`HF_HOME`) live under `/cores/.work/...`; heavy caches go to `/cache`.
+Ignition's default core cache (`$HOME/.cache/flare/cores`, also honoured
+under `XDG_CACHE_HOME`) is detected and the newly exported core is moved
+to a persistent top-level `/cores/<profile>-<coreKey[:12]>` directory
+before the manifest is written (an existing directory is never
+overwritten).
 
 ## First-run guide
 
