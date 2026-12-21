@@ -521,6 +521,10 @@ def stream_request(base: str, model: str, prompt: str, max_tokens: int, timeout:
     total = t_end - t0
     if error is None and not saw_done and finish_reason is None:
         error = "stream ended before [DONE] or finish_reason (truncated/failed response)"
+    if error is None and finish_reason is None and completion_tokens in (None, 0):
+        # e.g. an SSE response containing only `[DONE]`: no completion and
+        # no finish_reason means the request did not produce a response.
+        error = "stream completed without finish_reason and without completion tokens"
     if error is None and not token_times and completion_tokens not in (None, 0):
         error = "stream reported completion tokens but yielded no content chunks"
     itls = []
@@ -530,13 +534,14 @@ def stream_request(base: str, model: str, prompt: str, max_tokens: int, timeout:
     decode_s = None
     if ttft is not None and token_times:
         decode_s = token_times[-1] - (t0 + ttft)
+    # Only server-reported token usage counts; SSE content chunks are not
+    # guaranteed to be one token each, so never fabricate a token count from
+    # them. Without usage, decode throughput stays unavailable (null).
     decode_tokens = None
     if completion_tokens is not None:
         decode_tokens = max(0, completion_tokens - 1)
-    elif len(token_times) > 1:
-        decode_tokens = len(token_times) - 1
     decode_tps = None
-    if decode_tokens and decode_s is not None and decode_s > 0:
+    if decode_tokens is not None and decode_tokens > 0 and decode_s is not None and decode_s > 0:
         decode_tps = decode_tokens / decode_s
     return {
         "success": error is None,

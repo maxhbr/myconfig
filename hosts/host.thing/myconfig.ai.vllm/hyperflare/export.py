@@ -189,23 +189,28 @@ def choose_core_path(
 
     parsed = [p for p in parse_candidate_paths(output) if acceptable(p)]
     if parsed:
-        resolved = [p.resolve() for p in parsed]
-        # Prefer top-level directories: drop paths that are descendants of
-        # another candidate. If one root remains, use it; otherwise prefer
-        # non-home paths and the shallowest, but refuse ambiguity at the
-        # same depth.
-        roots = [p for p in resolved if not any(q != p and q in p.parents for q in resolved)]
+        # A core is always a direct child directory of /cores. Ignition may
+        # log a nested file/dir (e.g. /cores/core/weights); map every logged
+        # path to its top-level /cores/<entry> root so a nested mention can
+        # never be recorded as the core itself.
+        roots: set[Path] = set()
+        for p in parsed:
+            rp = p.resolve()
+            rel = rp.relative_to(cores_real)
+            if not rel.parts:
+                continue
+            top = cores_real / rel.parts[0]
+            if acceptable(top):
+                roots.add(top)
+            elif len(rel.parts) == 1:
+                roots.add(rp)
         if len(roots) == 1:
-            return roots[0]
-        candidates = roots if roots else resolved
-        candidates.sort(key=lambda p: (str(p).startswith(str(home_dir.resolve())), len(p.parts), str(p)))
-        shallow = [p for p in candidates if len(p.parts) == len(candidates[0].parts)]
-        if len(shallow) == 1:
-            return shallow[0]
-        raise SystemExit(
-            "[hyperflare-export] ignition output named multiple possible core "
-            "directories: " + ", ".join(str(p) for p in shallow)
-        )
+            return next(iter(roots))
+        if len(roots) > 1:
+            raise SystemExit(
+                "[hyperflare-export] ignition output named multiple possible core "
+                "directories: " + ", ".join(str(p) for p in sorted(roots))
+            )
 
     after_cores = snapshot_dirs(CORES)
     new_dirs = sorted(

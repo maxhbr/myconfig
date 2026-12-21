@@ -463,13 +463,11 @@ let
           }
 
           # DFlash / speculative config.
-          # ENABLE_DFLASH=0 explicitly disables speculation (drops any
-          # profile/speculative JSON so no draft model is mounted).
-          # ENABLE_DFLASH=1 builds the DFlash JSON from NUM_SPECULATIVE_TOKENS
-          # unless an explicit SPECULATIVE_CONFIG override was supplied.
-          if [ "$ENABLE_DFLASH" = "0" ]; then
-            SPECULATIVE_CONFIG=""
-          elif [ "$ENABLE_DFLASH" = "1" ] && [ -z "$SPECULATIVE_CONFIG" ]; then
+          # An explicit SPECULATIVE_CONFIG (Nix default, profile or env, e.g.
+          # the Lorbus MTP config) is always preserved. DFlash only fills an
+          # empty SPECULATIVE_CONFIG when ENABLE_DFLASH=1 (ENABLE_DFLASH=0
+          # leaves any explicit non-DFlash speculation untouched).
+          if [ "$ENABLE_DFLASH" = "1" ] && [ -z "$SPECULATIVE_CONFIG" ]; then
             if ! [[ "$NUM_SPECULATIVE_TOKENS" =~ ^[0-9]+$ ]]; then
               echo "invalid NUM_SPECULATIVE_TOKENS: '$NUM_SPECULATIVE_TOKENS'" >&2
               exit 2

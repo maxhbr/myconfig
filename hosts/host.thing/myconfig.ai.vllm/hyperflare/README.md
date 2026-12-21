@@ -207,9 +207,11 @@ curl -s http://127.0.0.1:22550/v1/chat/completions \
 Checkpoint downloads pass `--revision <rev>` to `hf download` and record a
 stamp under `$STORAGE_DIR/checkpoints/`; when `HYPERFLARE_MODEL_REVISION` /
 `HYPERFLARE_ASSISTANT_REVISION` is pinned to a non-`main` revision, existing
-checkpoint directories are verified against the recorded Hugging Face commit
-before an export/serve proceeds (mismatching or unverified weights are
-refused). `flare` does not support vLLM's `--served-model-name`; use the model
+checkpoint directories are verified against the commit in the line-based
+Hugging Face `.metadata` files (`commit_hash: <sha>`) or a download stamp
+before an export/serve proceeds (mismatching or unverified weights without a
+known commit are refused; a revision stamp alone never bypasses the commit
+check). `flare` does not support vLLM's `--served-model-name`; use the model
 identity Hyperflare exposes (the launcher records it as
 `served_model_name` in `--effective-config-json`). Bind change:
 `HOST_BIND_ADDRESS=0.0.0.0` for LAN access (default is `127.0.0.1`).

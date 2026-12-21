@@ -371,6 +371,8 @@ checkpoint_stamp_file() {
 
 # Resolve the commit hash recorded by huggingface_hub for a local download
 # (or by a previous hyperflare download stamp). Prints nothing when unknown.
+# huggingface_hub writes `<file>.metadata` as plain line-based `key: value`
+# text (e.g. `commit_hash: <sha>`), not JSON.
 checkpoint_known_commit() {
     local dir="$1" stamp commits
     stamp="$(checkpoint_stamp_file "$dir")"
@@ -379,7 +381,8 @@ checkpoint_known_commit() {
     fi
     if [ -d "$dir/.cache/huggingface" ]; then
         commits="$(find "$dir/.cache/huggingface" -type f -name '*.metadata' -print0 2>/dev/null \
-            | xargs -0 -r jq -r '.commit_hash // empty' 2>/dev/null | sort -u)"
+            | xargs -0 -r sed -n 's/^commit_hash:[[:space:]]*//p' 2>/dev/null \
+            | sed 's/[[:space:]]*$//' | grep -E '^[0-9a-fA-F]{7,}$' | sort -u)"
         if [ -n "$commits" ]; then
             if [ "$(printf '%s\n' "$commits" | wc -l)" -gt 1 ]; then
                 log "warning: $dir contains multiple checkpoint commits in its Hugging Face metadata"
@@ -424,9 +427,6 @@ verify_checkpoint_revision() {
             return 0
         fi
         die "$label checkpoint at $dir is commit ${commit:0:12}, but revision '$revision' is required (re-download it: remove the directory and run 'hyperflare download $PROFILE')"
-    fi
-    if [ -f "$stamp_file" ] && [ "$(jq -r '.revision // empty' "$stamp_file")" = "$revision" ]; then
-        return 0
     fi
     die "$label checkpoint at $dir has no recorded commit for pinned revision '$revision' (unverified weights); remove it and re-run 'hyperflare download $PROFILE'"
 }
