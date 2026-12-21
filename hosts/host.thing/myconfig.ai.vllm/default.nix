@@ -15,6 +15,7 @@
   imports = [
     ./docker.vllm.cuda.nix
     ./docker.vllm.rocm.nix
+    ./benchmark-muse.nix
   ];
 
   # Gated on services.llama-swap.enable: an unconditional wants/after
