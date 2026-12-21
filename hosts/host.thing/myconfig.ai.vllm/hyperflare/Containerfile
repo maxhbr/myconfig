@@ -1,0 +1,145 @@
+# Copyright 2026 Maximilian Huber <oss@maximilian-huber.de>
+# SPDX-License-Identifier: MIT
+#
+# Multi-stage container definition for NVIDIA Hyperflare on the RTX 5090.
+# Built locally with Podman:
+#   hyperflare build-images
+# or directly:
+#   podman build -f Containerfile --target hyperflare-export  -t localhost/myconfig-hyperflare-export:<tag>  . <args...>
+#   podman build -f Containerfile --target hyperflare-runtime -t localhost/myconfig-hyperflare-runtime:<tag> . <args...>
+#
+# Stages:
+#   hyperflare-builder       GPU-enabled CUDA devel + Python/uv + Hyperflare recipes
+#   hyperflare-export        Ignition export runner (GPU required at run time, not build time)
+#   hyperflare-rust-builder  Builds the Rust Helios/flare CLI from the pinned runtime revision
+#   hyperflare-runtime       Lightweight CUDA runtime image with flare (no Python, no toolchain)
+#
+# Build args are intentionally overridable: verify the CUDA base tags and the
+# upstream revisions against the current upstream state before relying on them.
+
+ARG CUDA_DEVEL_IMAGE=nvidia/cuda:12.8.1-devel-ubuntu24.04
+ARG CUDA_RUNTIME_IMAGE=nvidia/cuda:12.8.1-runtime-ubuntu24.04
+ARG RECIPE_REPO=https://github.com/aktor-lab/hyperflare-recipes.git
+ARG RECIPE_BRANCH=feat/muse-glimmer-1p5-exl3-unified
+ARG RECIPE_REVISION=e9ca40c4
+ARG RUNTIME_REPO=https://github.com/NVIDIA/hyperflare-inference.git
+ARG RUNTIME_REVISION=fa06ae29d
+ARG RUSTUP_TOOLCHAIN=stable
+ARG TORCH_CUDA_ARCH_LIST=12.0
+
+# --- Stage A1: export/builder image -----------------------------------------
+FROM ${CUDA_DEVEL_IMAGE} AS hyperflare-builder
+ARG RECIPE_REPO
+ARG RECIPE_BRANCH
+ARG RECIPE_REVISION
+ENV DEBIAN_FRONTEND=noninteractive
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        ca-certificates \
+        git \
+        curl \
+        python3 \
+        python3-pip \
+        python3-venv \
+        python3-dev \
+        build-essential \
+        cmake \
+        ninja-build \
+        pkg-config \
+        libcurl4-openssl-dev \
+    && rm -rf /var/lib/apt/lists/*
+
+# uv is installed during the image build; uv sync uses the recipe repo's
+# lockfile when present. The version is intentionally not pinned here —
+# pin it with an explicit build arg/update once upstream has a preferred one.
+RUN python3 -m pip install --no-cache-dir --break-system-packages uv
+
+ARG RUNTIME_REPO
+ARG RUNTIME_REVISION
+RUN git clone "${RECIPE_REPO}" /opt/hyperflare-recipes \
+    && if [ -n "${RECIPE_BRANCH}" ]; then git -C /opt/hyperflare-recipes checkout "${RECIPE_BRANCH}"; fi \
+    && git -C /opt/hyperflare-recipes checkout --detach "${RECIPE_REVISION}" \
+    && git -C /opt/hyperflare-recipes rev-parse HEAD > /opt/hyperflare-recipes/.hyperflare-revision
+
+# The pinned recipe repo has no uv.lock and its Ignition dependency is not
+# revision-pinned, so `uv sync` may resolve Ignition from main. Check out the
+# pinned runtime repo and force its Ignition package to that revision so the
+# export implementation matches RUNTIME_REVISION.
+RUN git clone "${RUNTIME_REPO}" /opt/hyperflare-inference \
+    && git -C /opt/hyperflare-inference checkout --detach "${RUNTIME_REVISION}" \
+    && git -C /opt/hyperflare-inference rev-parse HEAD > /opt/hyperflare-inference/.hyperflare-revision
+
+WORKDIR /opt/hyperflare-recipes
+RUN if [ -f uv.lock ]; then uv sync --locked; else uv sync; fi
+RUN set -eux; \
+    if [ -f /opt/hyperflare-inference/pyproject.toml ]; then \
+        uv pip install --reinstall --no-deps /opt/hyperflare-inference; \
+    elif [ -f /opt/hyperflare-inference/ignition/pyproject.toml ]; then \
+        uv pip install --reinstall --no-deps /opt/hyperflare-inference/ignition; \
+    else \
+        echo "error: pinned hyperflare-inference at ${RUNTIME_REVISION} has no installable Ignition package" >&2; \
+        exit 1; \
+    fi; \
+    .venv/bin/python -c "import ignition; print('[hyperflare] ignition from', getattr(ignition, '__file__', 'unknown'))"
+
+# Compile/export plans target Blackwell SM120 on the RTX 5090. Other GPU
+# architectures can override TORCH_CUDA_ARCH_LIST at image build time if
+# upstream/PyTorch requires it.
+ARG TORCH_CUDA_ARCH_LIST
+ENV TORCH_CUDA_ARCH_LIST="${TORCH_CUDA_ARCH_LIST}"
+ENV PYTORCH_CUDA_ALLOC_CONF="expandable_segments:True"
+ENV PYTHONUNBUFFERED=1
+
+COPY export.py /opt/hyperflare/export.py
+RUN chmod 0755 /opt/hyperflare/export.py
+
+# --- Stage A2: export image --------------------------------------------------
+FROM hyperflare-builder AS hyperflare-export
+ENTRYPOINT ["python3", "/opt/hyperflare/export.py"]
+
+# --- Stage B1: Rust runtime builder -----------------------------------------
+FROM ${CUDA_DEVEL_IMAGE} AS hyperflare-rust-builder
+ARG RUNTIME_REPO
+ARG RUNTIME_REVISION
+ARG RUSTUP_TOOLCHAIN
+ENV DEBIAN_FRONTEND=noninteractive
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        ca-certificates \
+        git \
+        curl \
+        build-essential \
+        cmake \
+        protobuf-compiler \
+        pkg-config \
+        libssl-dev \
+        libprotobuf-dev \
+    && rm -rf /var/lib/apt/lists/*
+
+RUN curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
+    | sh -s -- -y --profile minimal --default-toolchain "${RUSTUP_TOOLCHAIN}"
+ENV PATH="/root/.cargo/bin:${PATH}"
+
+RUN git clone "${RUNTIME_REPO}" /opt/hyperflare-inference \
+    && git -C /opt/hyperflare-inference checkout --detach "${RUNTIME_REVISION}" \
+    && git -C /opt/hyperflare-inference rev-parse HEAD > /opt/hyperflare-inference/.hyperflare-revision
+
+# The pinned runtime repository has no root Cargo workspace; flare-cli is
+# built from its own manifest and the binary lands in flare-cli/target.
+WORKDIR /opt/hyperflare-inference/flare-cli
+RUN cargo build --release
+
+# --- Stage B2: lightweight runtime image ------------------------------------
+FROM ${CUDA_RUNTIME_IMAGE} AS hyperflare-runtime
+ENV DEBIAN_FRONTEND=noninteractive
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        ca-certificates \
+        libssl3t64 \
+        libgomp1 \
+        libnuma1 \
+    && rm -rf /var/lib/apt/lists/*
+
+COPY --from=hyperflare-rust-builder /opt/hyperflare-inference/flare-cli/target/release/flare /usr/local/bin/flare
+RUN chmod 0755 /usr/local/bin/flare
+ENV PATH="/usr/local/bin:${PATH}"
+
+# No ENTRYPOINT: launch explicitly with:
+#   flare run /core --gpus 0 --host 0.0.0.0 --port 8000

@@ -36,7 +36,7 @@ because each owns its GPU + port.
 |---|---|---|---|---|
 | llama-server router (`rtx5090`) | 33656 | CUDA0 (RTX 5090) | host systemd (`services.llama-cpp`) | `myconfig.ai.llmops.llama-cpp/default.nix` (`rtx-llama-cpp-config`, `serviceVariant = "llama-server"`) |
 | llama-swap (`gfx1151`) | 33657 | Vulkan0/ROCm0 (iGPU) | **NixOS container** `llama-cpp-33657` | same file (`gfx-llama-cpp-config`, `serviceVariant = "llama-swap"`) |
-| container launchers (vllm / ninfer / sglang) | 22545 (CUDA), 22549 (ROCm) | see below | rootless podman, hand-launched | `myconfig.ai.vllm/`, `myconfig.ai.ninfer/`, `myconfig.ai.sglang/` |
+| container launchers (vllm / ninfer / sglang / hyperflare) | 22545 (CUDA), 22549 (ROCm), 22550 (Hyperflare) | see below | rootless podman, hand-launched | `myconfig.ai.vllm/`, `myconfig.ai.ninfer/`, `myconfig.ai.sglang/` |
 
 ### 1. Host llama-server router — port 33656 (`rtx5090`)
 
@@ -90,6 +90,7 @@ variants (Nex-N2.5-mini, Qwen3.8-27B-FP8) share 22549 on the iGPU.
 | `ninfer-dockerized-Inkling-2-Mini` | 22545 | RTX 5090 (CDI) | locally built `ninfer:2026-12-07.inkling2` (stock, unified CLI schema) |
 | `sglang-qwen38-27b-dflash2` | 22545 | RTX 5090 (`--gpus all`) | `docker.io/lmsysorg/sglang:dev-qwen38-27b-dflash2` |
 | `vllm-dockerized-Nex-N2.5-mini-ROCm`, `-Qwen3.8-27B-FP8-ROCm` | 22549 | iGPU (`/dev/kfd`, `/dev/dri`) | `docker.io/rocm/vllm:rocm7.13.0_gfx1151_...` |
+| `hyperflare` CLI (`hyperflare-dockerized-Muse-Glimmer-*` profiles) | 22550 | RTX 5090 (CDI) | locally built `localhost/myconfig-hyperflare-{export,runtime}:<tag>` (see `myconfig.ai.vllm/hyperflare/README.md`) |
 
 Clients reach them **directly** on the container port
 (`{ port = 22545; }` in `myconfig.ai.llmops.localModels` → the
