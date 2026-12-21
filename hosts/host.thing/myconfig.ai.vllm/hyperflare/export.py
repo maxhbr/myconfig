@@ -80,32 +80,89 @@ def ignition_cache_roots(home_dir: Path) -> list[Path]:
     return roots
 
 
+def dir_has_direct_files(path: Path) -> bool:
+    if not path.is_dir():
+        return False
+    try:
+        return any(child.is_file() for child in path.iterdir())
+    except OSError:
+        return False
+
+
 def ignition_cache_entries(home_dir: Path) -> set[Path]:
+    """Published core snapshots in Ignition's default cache layout:
+    <cache-root>/models/<key>/<version>."""
     found: set[Path] = set()
     for root in ignition_cache_roots(home_dir):
-        if not root.is_dir():
+        models = root / "models"
+        if not models.is_dir():
             continue
         try:
-            for entry in root.iterdir():
-                if entry.is_dir():
-                    found.add(entry)
+            for key in models.iterdir():
+                if not key.is_dir():
+                    continue
+                for version in key.iterdir():
+                    if version.is_dir():
+                        found.add(version)
         except OSError:
             pass
     return found
 
 
-def cache_root_for(path: Path, home_dir: Path) -> Path | None:
+def cache_root_containing(path: Path, home_dir: Path) -> Path | None:
     rp = path.resolve()
     for root in ignition_cache_roots(home_dir):
         try:
             rr = root.resolve()
         except OSError:
             continue
-        if rr in rp.parents:
-            rel = rp.relative_to(rr)
-            if rel.parts:
-                return rr / rel.parts[0]
+        if rp == rr or rr in rp.parents:
+            return rr
     return None
+
+
+def published_cache_entry(path: Path, home_dir: Path) -> Path | None:
+    """Return the exact published entry <cache-root>/models/<key>/<version>
+    that contains `path` (a file or directory inside the entry), or None."""
+    root = cache_root_containing(path, home_dir)
+    if root is None:
+        return None
+    try:
+        rel = path.resolve().relative_to(root.resolve())
+    except (OSError, ValueError):
+        return None
+    if len(rel.parts) < 3 or rel.parts[0] != "models":
+        return None
+    entry = root / "models" / rel.parts[1] / rel.parts[2]
+    try:
+        if entry.is_dir():
+            return entry.resolve()
+    except OSError:
+        pass
+    return None
+
+
+def cache_entry_for(path: Path, home_dir: Path) -> Path | None:
+    """Backwards-compatible alias for the exact published cache entry."""
+    return published_cache_entry(path, home_dir)
+
+
+def published_cores_under(root: Path) -> set[Path]:
+    """Exact published core entries `<root>/models/<key>/<version>`."""
+    found: set[Path] = set()
+    models = root / "models"
+    if not models.is_dir():
+        return found
+    try:
+        for key in models.iterdir():
+            if not key.is_dir():
+                continue
+            for version in key.iterdir():
+                if version.is_dir():
+                    found.add(version.resolve())
+    except OSError:
+        pass
+    return found
 
 
 def stage_model_with_assistant() -> Path:
@@ -209,49 +266,70 @@ def choose_core_path(
     cores_real = CORES.resolve()
     model_real = MODEL.resolve()
 
-    def is_top_candidate(p: Path) -> bool:
+    published_cores = published_cores_under(cores_real)
+
+    def is_core_entry(p: Path) -> bool:
+        """A valid core entry exists, is not the model, contains files and
+        lives under /cores or an Ignition cache root."""
         try:
             rp = p.resolve()
         except OSError:
-            return False
-        if rp == cores_real or cores_real not in rp.parents:
-            return False
-        rel = rp.relative_to(cores_real)
-        # Persistent cores are top-level non-dot directories under /cores.
-        if len(rel.parts) != 1 or rel.parts[0].startswith("."):
             return False
         if rp == model_real or model_real in rp.parents:
             return False
         if not rp.is_dir() or not dir_has_files(rp):
             return False
-        return True
+        if rp == cores_real or cores_real in rp.parents:
+            return True
+        if cache_root_containing(rp, home_dir) is not None:
+            return True
+        return False
 
-    def is_cache_candidate(p: Path) -> bool:
-        if cache_root_for(p, home_dir) is None:
-            return False
+    def is_top_level_core(p: Path) -> bool:
         try:
             rp = p.resolve()
         except OSError:
             return False
-        return rp.is_dir() and dir_has_files(rp)
+        if cores_real not in rp.parents:
+            return False
+        rel = rp.relative_to(cores_real)
+        if len(rel.parts) != 1 or rel.parts[0].startswith("."):
+            return False
+        if rp in published_cores:
+            return False
+        # A `models` container holding published entries is not itself a core.
+        if rp.name == "models" and any(rp in q.parents for q in published_cores):
+            return False
+        return is_core_entry(rp)
 
     top_found: set[Path] = set()
-    cache_found: set[Path] = set()
-    for p in parse_candidate_paths(output):
-        cached = cache_root_for(p, home_dir)
-        if cached is not None and is_cache_candidate(cached):
-            cache_found.add(cached.resolve())
+    entry_found: set[Path] = set()
+    for raw in parse_candidate_paths(output):
+        cached_entry = published_cache_entry(raw, home_dir)
+        if cached_entry is not None:
+            if is_core_entry(cached_entry):
+                entry_found.add(cached_entry)
             continue
         try:
-            rp = p.resolve()
+            rp = raw.resolve()
         except OSError:
             continue
         if cores_real in rp.parents:
             rel = rp.relative_to(cores_real)
-            if rel.parts and not rel.parts[0].startswith("."):
+            if rel.parts and rel.parts[0] == "models" and len(rel.parts) >= 3:
+                entry = cores_real / "models" / rel.parts[1] / rel.parts[2]
+                if is_core_entry(entry):
+                    entry_found.add(entry.resolve())
+                continue
+            if rel.parts:
                 top = cores_real / rel.parts[0]
-                if is_top_candidate(top):
-                    top_found.add(top)
+                if is_top_level_core(top):
+                    top_found.add(top.resolve())
+            continue
+        # A cache path pointing at a non-published location: keep the exact
+        # entry path if valid (never reduce it to a parent).
+        if cache_root_containing(rp, home_dir) is not None and is_core_entry(rp):
+            entry_found.add(rp)
 
     if len(top_found) > 1:
         raise SystemExit(
@@ -260,32 +338,42 @@ def choose_core_path(
         )
     if len(top_found) == 1:
         return next(iter(top_found))
-    if len(cache_found) > 1:
+    if len(entry_found) > 1:
         raise SystemExit(
-            "[hyperflare-export] ignition output named multiple cached core "
-            "directories: " + ", ".join(str(p) for p in sorted(cache_found))
+            "[hyperflare-export] ignition output named multiple core entries: "
+            + ", ".join(str(p) for p in sorted(entry_found))
         )
-    if len(cache_found) == 1:
-        return next(iter(cache_found))
+    if len(entry_found) == 1:
+        return next(iter(entry_found))
 
-    # Fallback 1: newly created persistent top-level directories under /cores.
+    # Fallback 1: newly created persistent cores under /cores, either
+    # top-level directories or published models/<key>/<version> entries.
     new_top = sorted(
-        (p for p in top_level_core_dirs(CORES) - before_top if is_top_candidate(p)),
+        (
+            p.resolve()
+            for p in top_level_core_dirs(CORES) - before_top
+            if is_top_level_core(p)
+        ),
         key=lambda p: str(p),
     )
-    if len(new_top) == 1:
-        return new_top[0].resolve()
-    if len(new_top) > 1:
+    new_published = sorted(
+        (p for p in published_cores_under(CORES) if p not in before_top and is_core_entry(p)),
+        key=lambda p: str(p),
+    )
+    new_persistent = sorted(set(new_top) | set(new_published), key=lambda p: str(p))
+    if len(new_persistent) == 1:
+        return new_persistent[0]
+    if len(new_persistent) > 1:
         raise SystemExit(
             "[hyperflare-export] could not unambiguously determine the exported core "
-            "directory (multiple new top-level dirs under /cores): "
-            + ", ".join(str(p) for p in new_top)
+            "directory (multiple new cores under /cores): "
+            + ", ".join(str(p) for p in new_persistent)
         )
 
-    # Fallback 2: newly created entries in Ignition's default core cache
-    # ($HOME/.cache/flare/cores or XDG_CACHE_HOME/flare/cores).
+    # Fallback 2: newly created published entries in Ignition's default core
+    # cache (<cache-root>/models/<key>/<version>).
     new_cache = sorted(
-        (p for p in ignition_cache_entries(home_dir) - before_cache if is_cache_candidate(p)),
+        (p for p in ignition_cache_entries(home_dir) - before_cache if is_core_entry(p)),
         key=lambda p: str(p),
     )
     if len(new_cache) == 1:
@@ -305,19 +393,29 @@ def choose_core_path(
 
 
 def relocate_core_if_cached(core_path: Path, profile: str, core_key: str, home_dir: Path) -> Path:
-    """Move a core that landed in Ignition's work/cache area to a persistent
-    top-level directory under /cores. Never deletes an existing core."""
+    """Move an exact core entry that landed in Ignition's cache to a
+    persistent top-level directory under /cores. Never deletes an existing
+    core and never replaces an existing destination."""
     rp = core_path.resolve()
     cores_real = CORES.resolve()
+    if not rp.is_dir() or not dir_has_direct_files(rp):
+        raise SystemExit(
+            f"[hyperflare-export] exported core entry {rp} has no files directly in it; "
+            "refusing to publish a parent directory as the core"
+        )
+    in_cache = cache_root_containing(rp, home_dir) is not None
     try:
         rel = rp.relative_to(cores_real)
     except ValueError:
         raise SystemExit(f"[hyperflare-export] core outside /cores: {rp}")
-    if len(rel.parts) == 1 and not rel.parts[0].startswith("."):
-        return rp
-    if cache_root_for(rp, home_dir) is None and not any(
-        part.startswith(".") for part in rel.parts
-    ):
+    # Never publish a directory that merely contains published core entries
+    # (e.g. a `models` container); require files at the entry itself.
+    if not dir_has_direct_files(rp):
+        raise SystemExit(
+            f"[hyperflare-export] {rp} has no files directly in it (it looks like a "
+            "container of published entries, not a core); refusing to publish it"
+        )
+    if not in_cache and not any(part.startswith(".") for part in rel.parts):
         return rp
     safe_profile = re.sub(r"[^A-Za-z0-9_.-]+", "-", profile) or "profile"
     base = f"{safe_profile}-{core_key[:12]}"
@@ -335,7 +433,7 @@ def relocate_core_if_cached(core_path: Path, profile: str, core_key: str, home_d
         raise SystemExit(
             f"[hyperflare-export] could not move cached core {rp} to persistent {dest}: {exc}"
         )
-    log(f"relocated exported core from {rp} to {dest}")
+    log(f"relocated exported core entry {rp} to {dest}")
     return dest.resolve()
 
 
@@ -373,7 +471,7 @@ def main() -> int:
     home_dir = Path(home_raw)
     home_dir.mkdir(parents=True, exist_ok=True)
 
-    before_top = top_level_core_dirs(CORES)
+    before_top = set(top_level_core_dirs(CORES)) | set(published_cores_under(CORES.resolve()))
     before_cache = ignition_cache_entries(home_dir)
     cmd = ["uv", "run", "--directory", IGNITION_DIR, "ignition", "export", str(model_dir), *export_args]
     log("running: " + " ".join(cmd))
@@ -428,6 +526,7 @@ def main() -> int:
         "homeRelative": str(home_dir.resolve().relative_to(CORES.resolve())),
         "exportedAt": _dt.datetime.now(_dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "exportImage": os.environ.get("HF_EXPORT_IMAGE", ""),
+        "context": os.environ.get("HF_CONTEXT", ""),
         "exportLog": export_log,
     }
     target = write_manifest(manifest)

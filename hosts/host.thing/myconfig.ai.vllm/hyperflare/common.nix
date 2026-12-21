@@ -160,6 +160,17 @@ let
         else
           true;
 
+      # Guard metadata (experimental, blockedReason, unverifiedDrafter,
+      # unverifiedReason, drafterPrecision) inherits from the parent unless
+      # overridden: a child that inherits a gated mode must stay gated.
+      guardMetaKeys = [
+        "experimental"
+        "blockedReason"
+        "unverifiedDrafter"
+        "unverifiedReason"
+        "drafterPrecision"
+      ];
+
       resolveProfile =
         name:
         let
@@ -169,6 +180,27 @@ let
           own = builtins.removeAttrs p profileMetaKeys;
         in
         builtins.seq (checkProfile name p) (base // own);
+
+      resolveProfileMeta =
+        name:
+        let
+          p = profiles.${name} or (throw "unknown Hyperflare profile '${name}'");
+          parent = p.parent or null;
+          base = if parent == null then { } else resolveProfileMeta parent;
+          inherited = builtins.intersectAttrs (builtins.listToAttrs (
+            map (k: {
+              name = k;
+              value = true;
+            }) guardMetaKeys
+          )) base;
+          own = builtins.intersectAttrs (builtins.listToAttrs (
+            map (k: {
+              name = k;
+              value = true;
+            }) guardMetaKeys
+          )) p;
+        in
+        inherited // own;
 
       effectiveRaw =
         name:
@@ -218,6 +250,7 @@ let
           let
             p = profiles.${name};
             eff = effectiveRaw name;
+            meta = resolveProfileMeta name;
             env = builtins.listToAttrs (
               map (k: {
                 name = profileEnvNames.${k};
@@ -233,11 +266,11 @@ let
               parent = p.parent or null;
               group = p.group or "misc";
               groupLabel = p.groupLabel or (p.group or "misc");
-              experimental = p.experimental or false;
-              blockedReason = p.blockedReason or "";
-              unverifiedDrafter = p.unverifiedDrafter or false;
-              unverifiedReason = p.unverifiedReason or "";
-              drafterPrecision = p.drafterPrecision or "";
+              experimental = meta.experimental or false;
+              blockedReason = meta.blockedReason or "";
+              unverifiedDrafter = meta.unverifiedDrafter or false;
+              unverifiedReason = meta.unverifiedReason or "";
+              drafterPrecision = meta.drafterPrecision or "";
               inherit env;
             };
           }

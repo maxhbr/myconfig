@@ -147,6 +147,14 @@ resolve_settings() {
     RUNTIME_EXTRA_ARGS_JSON="${HYPERFLARE_RUNTIME_EXTRA_ARGS_JSON-$BASE_RUNTIME_EXTRA_ARGS_JSON}"
     SHM_SIZE="${HYPERFLARE_SHM_SIZE-$BASE_SHM_SIZE}"
     REMOVE_EXISTING_CONTAINER="${REMOVE_EXISTING_CONTAINER:-1}"
+    # Pass the configured context length to the serving runtime (`flare run
+    # --context`). Set HYPERFLARE_SERVE_CONTEXT=0 if the installed flare CLI
+    # does not accept the flag.
+    SERVE_CONTEXT="${HYPERFLARE_SERVE_CONTEXT:-1}"
+    case "$SERVE_CONTEXT" in
+        0 | 1) ;;
+        *) die "invalid HYPERFLARE_SERVE_CONTEXT: '$SERVE_CONTEXT' (expected 0|1)" ;;
+    esac
 
     [[ "$HOST_PORT" =~ ^[0-9]+$ ]] || die "invalid HOST_PORT: '$HOST_PORT'"
     [[ "$CONTEXT" =~ ^[0-9]+$ ]] || die "invalid HYPERFLARE_CONTEXT: '$CONTEXT'"
@@ -275,7 +283,6 @@ compute_identity() {
         --arg graphBudget "$GRAPH_BUDGET" \
         --argjson adaptiveVerification "$adaptive" \
         --arg exportMode "$EXPORT_MODE" \
-        --arg context "$CONTEXT" \
         --arg maxConcurrency "$MAX_CONCURRENCY" \
         --arg kvCacheDtype "$KV_CACHE_DTYPE" \
         --argjson exportExtraArgs "$EXPORT_EXTRA_ARGS_JSON" \
@@ -302,7 +309,7 @@ compute_identity() {
           graphBudget: (if $drafter == "none" then "" else $graphBudget end),
           adaptiveVerification: $adaptiveVerification,
           exportMode: $exportMode,
-          context: $context, maxConcurrency: $maxConcurrency, kvCacheDtype: $kvCacheDtype,
+          maxConcurrency: $maxConcurrency, kvCacheDtype: $kvCacheDtype,
           exportExtraArgs: $exportExtraArgs,
           runtimeRepo: $runtimeRepo, runtimeRevision: $runtimeRevision,
           recipeRepo: $recipeRepo, recipeBranch: $recipeBranch, recipeRevision: $recipeRevision,
@@ -377,7 +384,7 @@ checkpoint_stamp_file() {
 # huggingface_hub writes `<file>.metadata` as plain line-based `key: value`
 # text (e.g. `commit_hash: <sha>`), not JSON.
 checkpoint_known_commit() {
-    local dir="$1" stamp commits meta_file first_line line
+    local dir="$1" stamp commits meta_file first_line line count
     stamp="$(checkpoint_stamp_file "$dir")"
     if [ -f "$stamp" ]; then
         jq -r '.resolvedCommit // empty' "$stamp" 2>/dev/null || true
@@ -399,10 +406,12 @@ checkpoint_known_commit() {
                 done | sort -u
         )"
         if [ -n "$commits" ]; then
-            if [ "$(printf '%s\n' "$commits" | wc -l)" -gt 1 ]; then
-                log "warning: $dir contains multiple checkpoint commits in its Hugging Face metadata"
+            count="$(printf '%s\n' "$commits" | wc -l)"
+            if [ "$count" -gt 1 ]; then
+                echo "hyperflare: error: $dir contains mixed checkpoint commits in its Hugging Face metadata ($(printf '%s ' $commits)); refusing unverifiable/inconsistent weights" >&2
+                return 1
             fi
-            printf '%s\n' "$commits" | tail -1
+            printf '%s\n' "$commits"
         fi
     fi
 }
@@ -410,7 +419,7 @@ checkpoint_known_commit() {
 write_checkpoint_stamp() {
     local dir="$1" label="$2" target="$STORAGE_DIR/checkpoints/$(printf '%s' "$1" | sed 's|^/||; s|/|_|g').json"
     local commit=""
-    commit="$(checkpoint_known_commit "$dir" | tail -1)"
+    commit="$(checkpoint_known_commit "$dir")" || die "checkpoint $dir has inconsistent or unreadable metadata"
     mkdir -p "$STORAGE_DIR/checkpoints"
     jq -n --arg label "$label" --arg path "$dir" --arg repo "$3" --arg revision "$4" \
         --arg resolvedCommit "$commit" \
@@ -429,7 +438,7 @@ verify_checkpoint_revision() {
         "" | main | HEAD) return 0 ;;
     esac
     local commit stamp_file
-    commit="$(checkpoint_known_commit "$dir" | tail -1)"
+    commit="$(checkpoint_known_commit "$dir")" || die "$label checkpoint at $dir has mixed or unreadable metadata; remove it and re-run 'hyperflare download $PROFILE'"
     stamp_file="$(checkpoint_stamp_file "$dir")"
     if [ -n "$commit" ]; then
         if [[ "$commit" == "$revision"* ]] || [[ "$revision" == "$commit"* ]]; then
@@ -646,6 +655,7 @@ cmd_export() {
         -e "HF_STAGING_DIR=/tmp/hf-model-view"
         -e "HF_IGNITION_DIR=/opt/hyperflare-recipes"
         -e "HF_EXPORT_IMAGE=$EXPORT_IMAGE"
+        -e "HF_CONTEXT=$CONTEXT"
         -e "HOME=/cores/$work_rel/home"
         -e "XDG_CACHE_HOME=/cores/.cache"
         -e "HF_HOME=/cores/.hf"
@@ -750,9 +760,18 @@ build_serve_args() {
         --port 8000
     )
     local a
+    local runtime_has_context=0
+    local -a runtime_extra=()
     while IFS= read -r a; do
-        SERVE_ARGS+=("$a")
+        runtime_extra+=("$a")
+        if [ "$a" = "--context" ]; then
+            runtime_has_context=1
+        fi
     done < <(runtime_args_json | jq -r '.[]')
+    if [ "$SERVE_CONTEXT" = "1" ] && [ "$runtime_has_context" = "0" ]; then
+        runtime_extra+=(--context "$CONTEXT")
+    fi
+    SERVE_ARGS+=("${runtime_extra[@]}")
 }
 
 cmd_serve() {
@@ -770,7 +789,7 @@ cmd_serve() {
         echo "  core:                  $CORE_PATH"
         echo "  runtime image:         $RUNTIME_IMAGE"
         echo "  export image:          $EXPORT_IMAGE"
-        echo "  context:               $CONTEXT"
+        echo "  context:               $CONTEXT (passed to serving: $SERVE_CONTEXT)"
         echo "  max concurrency:       $MAX_CONCURRENCY"
         echo "  kv cache dtype:        $KV_CACHE_DTYPE"
         echo "  drafter:               $DRAFTER"
@@ -874,7 +893,7 @@ cmd_status() {
         local p status context core exported
         p="$(jq -r '.profile // "?"' "$manifest")"
         status="$(jq -r '.status // "?"' "$manifest")"
-        context="$(jq -r '.identity.context // "?"' "$manifest")"
+        context="$(jq -r '.context // .identity.context // "?"' "$manifest")"
         core="$(manifest_core_path "$manifest")"
         exported="$(jq -r '.exportedAt // "?"' "$manifest")"
         echo "  $p status=$status context=$context exportedAt=$exported core=$core"
@@ -945,6 +964,7 @@ emit_effective_config_json() {
         --arg image_tag "$IMAGE_TAG" \
         --arg max_model_len "$CONTEXT" \
         --arg context "$CONTEXT" \
+        --arg serve_context "$SERVE_CONTEXT" \
         --arg max_num_seqs "$MAX_CONCURRENCY" \
         --arg max_concurrency "$MAX_CONCURRENCY" \
         --arg kv_cache_dtype "$KV_CACHE_DTYPE" \
@@ -983,7 +1003,7 @@ emit_effective_config_json() {
           assistant_host_path: $assistant_host_path, assistant_hf_repo: $assistant_hf_repo,
           served_model_name: $served_model_name, docker_image: $docker_image,
           export_image: $export_image, runtime_image: $runtime_image, image_tag: $image_tag,
-          max_model_len: $max_model_len, context: $context,
+          max_model_len: $max_model_len, context: $context, serve_context: $serve_context,
           max_num_seqs: $max_num_seqs, max_concurrency: $max_concurrency,
           kv_cache_dtype: $kv_cache_dtype, drafter: $drafter, drafter_mode: $drafter_mode,
           draft_tokens: $draft_tokens, speculative_graph_budget: $speculative_graph_budget,

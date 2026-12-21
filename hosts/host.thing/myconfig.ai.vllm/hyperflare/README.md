@@ -217,10 +217,11 @@ Checkpoint downloads pass `--revision <rev>` to `hf download` and record a
 stamp under `$STORAGE_DIR/checkpoints/`; when `HYPERFLARE_MODEL_REVISION` /
 `HYPERFLARE_ASSISTANT_REVISION` is pinned to a non-`main` revision, existing
 checkpoint directories are verified against the commit in the line-based
-Hugging Face `.metadata` files (`commit_hash: <sha>`) or a download stamp
-before an export/serve proceeds (mismatching or unverified weights without a
-known commit are refused; a revision stamp alone never bypasses the commit
-check). `flare` does not support vLLM's `--served-model-name`; use the model
+Hugging Face `.metadata` files (first line is the bare commit hash; legacy
+`commit_hash: <sha>` is also accepted) or a download stamp before an
+export/serve proceeds. Mixed commits across a directory's metadata are
+rejected, as are mismatching or unverified weights without a known commit
+(a revision stamp alone never bypasses the commit check). `flare` does not support vLLM's `--served-model-name`; use the model
 identity Hyperflare exposes (the launcher records it as
 `served_model_name` in `--effective-config-json`). Bind change:
 `HOST_BIND_ADDRESS=0.0.0.0` for LAN access (default is `127.0.0.1`).
@@ -242,6 +243,7 @@ identity Hyperflare exposes (the launcher records it as
 | `HYPERFLARE_DRAFT_TOKENS` | `--mtp-draft-tokens` | `15` (DFlash) |
 | `HYPERFLARE_GRAPH_BUDGET` | `--speculative-graph-budget` | `16` |
 | `HYPERFLARE_ADAPTIVE_VERIFICATION` | `1` omits `--no-mtp-adaptive-verification` | `0` |
+| `HYPERFLARE_SERVE_CONTEXT` | `1` passes `--context "$CONTEXT"` to `flare run` (unverified flare flag; set `0` if unsupported) | `1` |
 | `HYPERFLARE_EXPORT_MODE` | `no-mtp` / `mtp` | per profile |
 | `HYPERFLARE_QUANTIZATION` | Quantization identity tag | per profile |
 | `HYPERFLARE_EXPORT_EXTRA_ARGS_JSON` | Extra Ignition args (JSON string array) | `[]` |
@@ -269,15 +271,18 @@ identity Hyperflare exposes (the launcher records it as
 An export is keyed by a salted SHA-256 (`coreKey`) of the settings that
 can affect the exported artefact: model/assistant repo + path + revision,
 quantization, drafter mode, draft tokens, speculative graph budget,
-adaptive verification, export mode, context, max concurrency, KV cache
-dtype, extra export args, runtime revision, recipe repo/branch/revision,
-export image, GPU architecture and container-definition hash. Serving-only
-knobs are not in the key.
+adaptive verification, export mode, max concurrency, KV cache dtype, extra
+export args, runtime revision, recipe repo/branch/revision, export image,
+GPU architecture and container-definition hash. Serving-only knobs (context
+length) are not in the key, so profiles differing only in context share one
+exported core.
 
-- Export writes a manifest atomically only on success; the exported core is
-  the shallowest new top-level directory found under `/cores` (nested
-  subdirectories are never recorded, and multiple new sibling roots refuse
-  the export rather than guessing)
+- Export writes a manifest atomically only on success. The published core
+  entry is preserved exactly as reported (Ignition's `models/<key>/<version>`
+  snapshot or a top-level `/cores/<dir>`), validated to contain its files
+  directly, and never reduced to a parent container; multiple candidates
+  refuse the export rather than guessing. A cache-resident entry is moved to
+  a persistent top-level `/cores/<profile>-<coreKey[:12]>` directory
   (`manifests/<coreKey>.json` and `manifests/by-profile/<profile>.json`)
   with `status: ready`. A failed export leaves previous cores/manifests
   untouched.

@@ -107,8 +107,11 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
         git \
         curl \
         build-essential \
+        cmake \
+        protobuf-compiler \
         pkg-config \
         libssl-dev \
+        libprotobuf-dev \
     && rm -rf /var/lib/apt/lists/*
 
 RUN curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
