@@ -219,13 +219,10 @@ in
   ];
 
   config = {
-    environment.systemPackages = [
-      hyperflareMuseGlimmer.hyperflarePkg
-      hyperflareBuildImages
-      benchmarkHyperflare
-    ]
-    ++ profileLauncherList;
-
+    # Per-user CLI tools (mhuber) instead of environment.systemPackages:
+    # build-pkg-for-host.sh builds a single entry of home.packages, so this
+    # placement enables building/testing the hyperflare tooling without a
+    # full system rebuild.
     services.llama-swap.settings.models = hyperflareMuseGlimmer.modelConfig;
 
     # Publish the Hyperflare endpoint through the same localModels registry
@@ -249,6 +246,13 @@ in
 
     home-manager.sharedModules = [
       {
+        home.packages = [
+          hyperflareMuseGlimmer.hyperflarePkg
+          hyperflareBuildImages
+          benchmarkHyperflare
+        ]
+        ++ profileLauncherList;
+
         # Persist exported cores / manifests / caches across reboots (same
         # mechanism as .cache/llama.cpp and .cache/huggingface).
         myconfig.persistence.cache-directories = [ ".cache/hyperflare/" ];

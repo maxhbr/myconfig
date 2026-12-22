@@ -479,6 +479,13 @@ in
     ];
     home-manager.sharedModules = [
       {
+        # Per-user CLI for the Muse-Glimmer launcher (same store path as
+        # the systemPackages entry above, so no closure change):
+        # build-pkg-for-host.sh builds single home.packages entries, and
+        # benchmark-muse must be able to drive a launcher freshly built
+        # from the working tree (the installed one lags behind module
+        # edits until the next switch).
+        home.packages = [ vllmMuseGlimmer15_30B_NVFP4.vllmPkg ];
         programs.aichat.settings.clients = [
           {
             type = "openai-compatible";

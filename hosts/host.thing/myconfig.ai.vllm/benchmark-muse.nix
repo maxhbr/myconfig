@@ -28,6 +28,12 @@ let
 in
 {
   config = lib.mkIf (config.myconfig.ai.llmops.enable or false) {
-    environment.systemPackages = [ benchmarkMuse ];
+    # Per-user CLI (mhuber) instead of environment.systemPackages:
+    # build-pkg-for-host.sh builds a single entry of home.packages, so this
+    # placement enables building/testing benchmark-muse without a full
+    # system rebuild.
+    home-manager.sharedModules = [
+      { home.packages = [ benchmarkMuse ]; }
+    ];
   };
 }
