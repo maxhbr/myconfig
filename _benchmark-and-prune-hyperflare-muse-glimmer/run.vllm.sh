@@ -68,12 +68,15 @@ step_benchmarks() {
     [ "${DRY_RUN:-0}" = 1 ] && dry=("--dry-run")
     local -a launcher_args=()
     [ -n "${VLLM_LAUNCHER:-}" ] && launcher_args=("--launcher" "$VLLM_LAUNCHER")
-    # V0 baseline, V1 dflash-15, V2 dflash-hybrid. A failed candidate is a
-    # recorded result (startup-failed, ...); only a runner crash fails the
-    # step. "${dry[@]}" (not ${dry[@]:-}, which injects an empty-string
+    # V0 baseline (retired reference), V1 dflash-15 (production default),
+    # V2 dflash-hybrid, plus the practical combined profiles (P*) whose
+    # knob combinations are unmeasured. A failed candidate is a recorded
+    # result (startup-failed, ...); only a runner crash fails the step.
+    # "${dry[@]}" (not ${dry[@]:-}, which injects an empty-string
     # argument when the array is empty and makes argparse fail).
     "$VLLM_BM_BIN" "${dry[@]}" "${launcher_args[@]}" \
-        --profiles baseline,dflash-15,dflash-hybrid --suite "$SUITE"
+        --profiles baseline,dflash-15,dflash-hybrid,balanced,coding,long-context \
+        --suite "$SUITE"
 }
 
 # --- assemble the step list ---------------------------------------------------
