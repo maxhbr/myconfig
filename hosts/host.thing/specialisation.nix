@@ -81,5 +81,43 @@
       };
     };
 
+    # Replace the host's llama-server router on the RTX 5090
+    # (`services.llama-cpp`, port 33656) with the always-on vLLM
+    # Muse-Glimmer container (myconfig.ai.vllm.service, port 22545),
+    # pinned to one benchmark profile via VLLM_PROFILE. Both bind
+    # CUDA0, so only one of them can run at a time; the
+    # specialisation stops the router and lets the container own the
+    # GPU instead.
+    #
+    # Measured 2026-12-22 (~/benchmarks/muse-glimmer/vllm/):
+    # - dflash-hybrid: 228.9 decode / 213.2 e2e tok/s, 80K ctx —
+    #   best overall vLLM profile for mixed short/long generation.
+    # - coding: 205.7 / 186.7 tok/s, 80K ctx, text-only — best at
+    #   short prompts and 64K prefill.
+    # The ad-hoc home-manager llama-server_CUDA0_* wrappers stay
+    # available; like a manual `vllm-dockerized-Muse-Glimmer-*`
+    # launch, they just fail while the container holds the card.
+    vllm-glimmer-dflash-hybrid = {
+      inheritParentConfig = true;
+      configuration = {
+        myconfig.ai.llmops.llama-cpp.serviceVariant = lib.mkForce null;
+        myconfig.ai.vllm.service = {
+          enable = true;
+          profile = "dflash-hybrid";
+        };
+      };
+    };
+
+    vllm-glimmer-coding = {
+      inheritParentConfig = true;
+      configuration = {
+        myconfig.ai.llmops.llama-cpp.serviceVariant = lib.mkForce null;
+        myconfig.ai.vllm.service = {
+          enable = true;
+          profile = "coding";
+        };
+      };
+    };
+
   };
 }
