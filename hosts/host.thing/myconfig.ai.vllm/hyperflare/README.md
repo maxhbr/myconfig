@@ -264,7 +264,7 @@ identity Hyperflare exposes (the launcher records it as
 | `HYPERFLARE_ALLOW_EXPERIMENTAL` | Acknowledge HF4/HF5 guard | `0` |
 | `HYPERFLARE_ALLOW_UNVERIFIED_DRAFTER` | Acknowledge HF2/HF3 guard | `0` |
 | `MODEL_HOST_PATH` / `ASSISTANT_HOST_PATH` | Checkpoint path overrides | per profile |
-| `HYPERFLARE_SHM_SIZE` | `--shm-size` | `16g` |
+| `HYPERFLARE_SHM_SIZE` | `--shm-size` (unused under `--ipc=host`) | `16g` |
 | `REMOVE_EXISTING_CONTAINER` | Remove same-named container first | `1` |
 
 ### Context length and KV capacity

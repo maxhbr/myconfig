@@ -147,6 +147,7 @@ resolve_settings() {
     TORCH_CUDA_ARCH_LIST="${HYPERFLARE_TORCH_CUDA_ARCH_LIST-$BASE_TORCH_CUDA_ARCH_LIST}"
     EXPORT_EXTRA_ARGS_JSON="${HYPERFLARE_EXPORT_EXTRA_ARGS_JSON-$BASE_EXPORT_EXTRA_ARGS_JSON}"
     RUNTIME_EXTRA_ARGS_JSON="${HYPERFLARE_RUNTIME_EXTRA_ARGS_JSON-$BASE_RUNTIME_EXTRA_ARGS_JSON}"
+    # shellcheck disable=SC2034 # reserved for a future non-host IPC setup
     SHM_SIZE="${HYPERFLARE_SHM_SIZE-$BASE_SHM_SIZE}"
     REMOVE_EXISTING_CONTAINER="${REMOVE_EXISTING_CONTAINER:-1}"
     # The pinned flare CLI does not accept a --context flag; the context is
@@ -844,9 +845,10 @@ build_serve_args() {
         --name "$CONTAINER_NAME"
         -p "${HOST_BIND_ADDRESS}:${HOST_PORT}:8000"
     )
-    if [ -n "$SHM_SIZE" ]; then
-        SERVE_ARGS+=(--shm-size "$SHM_SIZE")
-    fi
+    # --shm-size is never passed: the containers run with --ipc=host, where
+    # podman rejects it ("cannot set shmsize when running in the {host} IPC
+    # Namespace") and /dev/shm is the host's anyway. HYPERFLARE_SHM_SIZE is
+    # kept in the profile settings for a future non-host IPC setup.
     SERVE_ARGS+=(
         -v "$CORE_PATH:/core:ro"
         "$RUNTIME_IMAGE"
