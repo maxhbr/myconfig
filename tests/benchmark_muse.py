@@ -74,6 +74,37 @@ PROD_CONTAINER_PREFIXES = (
     "hyperflare-dockerized-",
 )
 
+# Environment variables the launchers treat as overrides on top of the
+# selected profile. A benchmark must measure the profile, not inherited
+# shell state: e.g. an exported GPU_MEMORY_UTILIZATION=0.92 (left over in
+# the operator's session) silently re-broke the fixed museGlimmerBase
+# and re-produced the zero-KV-blocks startup failure (bd myconfig-ro2v),
+# so candidates run with these scrubbed from their environment.
+ENV_OVERRIDES_VLLM = (
+    "GPU_MEMORY_UTILIZATION",
+    "MAX_MODEL_LEN",
+    "MAX_NUM_SEQS",
+    "MAX_NUM_BATCHED_TOKENS",
+    "KV_CACHE_DTYPE",
+    "REASONING_PARSER",
+    "COMPILATION_CONFIG",
+    "SPECULATIVE_CONFIG",
+    "ENABLE_DFLASH",
+    "NUM_SPECULATIVE_TOKENS",
+    "GENERATION_CONFIG",
+    "TOOL_CALL_PARSER",
+    "QUANTIZATION",
+    "ENABLE_PREFIX_CACHING",
+    "LANGUAGE_MODEL_ONLY",
+    "ENFORCE_EAGER",
+    "TRUST_REMOTE_CODE",
+    "DTYPE",
+    "DOCKER_IMAGE",
+)
+ENV_OVERRIDES_HYPERFLARE = (
+    "HYPERFLARE_EXTRA_ARGS",
+)
+
 # Per-backend configuration. `profile_env` is the variable the launcher uses
 # to select a profile; `default_launcher` is the binary used when --launcher
 # is not given. Both backends share the --dump-profiles-json /
@@ -83,6 +114,7 @@ BACKENDS = {
         "default_launcher": "vllm-dockerized-Muse-Glimmer-1.5-30B-NVFP4",
         "profile_env": "VLLM_PROFILE",
         "env_passthrough": ("CACHE_DIR_HOST", "ENABLE_CACHE"),
+        "env_overrides": ENV_OVERRIDES_VLLM,
         "description": "vLLM Muse Glimmer candidates",
     },
     "hyperflare": {
@@ -96,6 +128,7 @@ BACKENDS = {
             "HYPERFLARE_EXPORT_EXTRA_ARGS_JSON",
             "HYPERFLARE_RUNTIME_EXTRA_ARGS_JSON",
         ),
+        "env_overrides": ENV_OVERRIDES_HYPERFLARE,
         "description": "Hyperflare Muse Glimmer candidates",
     },
 }
@@ -165,6 +198,15 @@ def run(cmd: list[str], *, check: bool = False, timeout: int | None = None,
                           timeout=timeout, env=env)
 
 
+def candidate_env(backend: str = "vllm") -> dict[str, str]:
+    """Environment for launcher invocations: the operator's environment
+    minus the launcher's profile-override variables, so a candidate is
+    measured exactly as its profile defines it (see ENV_OVERRIDES_*)."""
+    env = {k: v for k, v in os.environ.items()
+           if k not in BACKENDS[backend]["env_overrides"]}
+    return env
+
+
 def launcher_path(explicit: str | None, backend: str = "vllm") -> str:
     if explicit:
         return explicit
@@ -188,7 +230,7 @@ def load_profiles(launcher: str) -> dict:
 def effective_config(launcher: str, profile: str, port: int, container: str,
                      cache_dir: str | None, enable_cache: bool = False,
                      backend: str = "vllm") -> dict:
-    env = os.environ.copy()
+    env = candidate_env(backend)
     env[BACKENDS[backend]["profile_env"]] = profile
     env["HOST_PORT"] = str(port)
     env["CONTAINER_NAME"] = container
@@ -565,7 +607,7 @@ def stream_request(base: str, model: str, prompt: str, max_tokens: int, timeout:
 def start_candidate(launcher: str, profile: str, port: int, container: str,
                     cache_dir: str | None, log_path: Path, enable_cache: bool = False,
                     backend: str = "vllm") -> dict:
-    env = os.environ.copy()
+    env = candidate_env(backend)
     env[BACKENDS[backend]["profile_env"]] = profile
     env["HOST_PORT"] = str(port)
     env["CONTAINER_NAME"] = container
@@ -642,7 +684,7 @@ def run_candidate(args: argparse.Namespace, launcher: str, profile: str, profile
     if args.dry_run:
         rec["status"] = "dry-run"
         dry_env = {
-            **os.environ,
+            **candidate_env(backend),
             profile_env: profile,
             "HOST_PORT": str(args.port),
             "CONTAINER_NAME": container,
