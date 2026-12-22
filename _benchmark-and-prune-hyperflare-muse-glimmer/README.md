@@ -12,8 +12,9 @@ timings):
   (image build, checkpoint download, runtime core export) and the
   benchmark-hyperflare sequence (HF0–HF5, `--group hyperflare`).
 - **`run.vllm.sh`** — the vLLM comparison runs (V0–V2: `baseline`,
-  `dflash-15`, `dflash-hybrid`; plus the practical profiles `balanced`,
-  `coding`, `long-context` — via `benchmark-muse`).
+  `dflash-15`, `dflash-hybrid`; the `dflash-hybrid-2seq` serving probe;
+  plus the practical profiles `coding`, `long-context` — via
+  `benchmark-muse`).
 
 ## How to test the building
 
@@ -72,7 +73,7 @@ Steps (hyperflare script; the vLLM script supports `01-host-build`,
 | `05-build-images` | `hyperflare build-images --all` (CUDA base, `uv sync`, `cargo build`) |
 | `06a-download` | `hyperflare download` for `exl3-plain` and `exl3-dflash-nvfp4` |
 | `06b-export` | `hyperflare export` per profile, timing + `du -sh` per core, `status` |
-| `10-benchmarks` | hyperflare script: `benchmark-hyperflare` sequence (HF0–HF5, `--group hyperflare`); vLLM script: `benchmark-muse` V0–V2 comparison + practical profiles (`balanced`, `coding`, `long-context`) |
+| `10-benchmarks` | hyperflare script: `benchmark-hyperflare` sequence (HF0–HF5, `--group hyperflare`); vLLM script: `benchmark-muse` V0–V2 comparison + serving probe + practical profiles (`coding`, `long-context`) |
 
 Guarded profiles (HF2/HF3 unverified MXFP8 drafter, HF4/HF5 experimental
 native NVFP4) are attempted; the launcher refuses them (exit 3) unless the

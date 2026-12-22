@@ -289,8 +289,14 @@ let
       # that ceiling by a rounding hair (2.79 vs 2.79 GiB).
       maxModelLen = 81920;
     };
-
-    # --- E: text-only (skip the vision encoder) ---
+    "dflash-hybrid-2seq" = {
+      description = "D4 probe: dflash-hybrid as a practical serving shape — 2 seqs + explicit prefix caching (coding's config but multimodal at 80K; coding's 64K win over D3 suggests the seq/cache layout matters)";
+      group = "d-dflash";
+      groupLabel = "D · DFlash-2 speculative decoding";
+      parent = "dflash-hybrid";
+      maxNumSeqs = 2;
+      enablePrefixCaching = true;
+    };
     "text-only" = {
       description = "E1: inherit prefill-8192, LANGUAGE_MODEL_ONLY=1";
       group = "e-text-only";
@@ -386,19 +392,9 @@ let
     };
 
     # --- Practical combined profiles (proposals for evaluation) ---
-    balanced = {
-      description = "Practical: 128K ctx, 2 seqs, prefill 8192, prefix cache on, multimodal";
-      group = "practical";
-      groupLabel = "Practical profiles";
-      parent = null;
-      maxModelLen = 131072;
-      maxNumSeqs = 2;
-      maxNumBatchedTokens = 8192;
-      kvCacheDtype = "auto";
-      enablePrefixCaching = true;
-      languageModelOnly = false;
-      enableDflash = false;
-    };
+    # (balanced was dropped: its only real knob, explicit prefix caching,
+    # matches the engine default, so it measured identical to baseline —
+    # 2026-12-22, ~/benchmarks/muse-glimmer/vllm/20261222-142711.)
     coding = {
       description = "Practical: 82K ctx, 2 seqs, prefill 8192, hybrid KV, prefix cache on, text-only, DFlash 15 (DFlash + hybrid KV cannot fit 131K in 32 GiB; see dflash-hybrid)";
       group = "practical";

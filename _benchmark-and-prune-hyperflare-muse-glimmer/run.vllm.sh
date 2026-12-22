@@ -69,13 +69,14 @@ step_benchmarks() {
     local -a launcher_args=()
     [ -n "${VLLM_LAUNCHER:-}" ] && launcher_args=("--launcher" "$VLLM_LAUNCHER")
     # V0 baseline (retired reference), V1 dflash-15 (production default),
-    # V2 dflash-hybrid, plus the practical combined profiles (P*) whose
-    # knob combinations are unmeasured. A failed candidate is a recorded
-    # result (startup-failed, ...); only a runner crash fails the step.
-    # "${dry[@]}" (not ${dry[@]:-}, which injects an empty-string
-    # argument when the array is empty and makes argparse fail).
+    # V2 dflash-hybrid, practical profiles (coding, long-context) and the
+    # dflash-hybrid-2seq probe. balanced was dropped (measured identical to
+    # baseline). A failed candidate is a recorded result (startup-failed,
+    # ...); only a runner crash fails the step. "${dry[@]}" (not
+    # ${dry[@]:-}, which injects an empty-string argument when the array is
+    # empty and makes argparse fail).
     "$VLLM_BM_BIN" "${dry[@]}" "${launcher_args[@]}" \
-        --profiles baseline,dflash-15,dflash-hybrid,balanced,coding,long-context \
+        --profiles baseline,dflash-15,dflash-hybrid,dflash-hybrid-2seq,coding,long-context \
         --suite "$SUITE"
 }
 
