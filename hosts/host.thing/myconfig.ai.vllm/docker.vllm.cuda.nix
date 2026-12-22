@@ -277,11 +277,17 @@ let
       kvCacheMemory = 3000000000;
     };
     "dflash-hybrid" = {
-      description = "D3: inherit dflash-15, KV_CACHE_DTYPE=nvfp4_swa_fp8";
+      description = "D3: inherit dflash-15, KV_CACHE_DTYPE=nvfp4_swa_fp8, 82K ctx (hybrid KV + DFlash does not fit 131K in 32 GiB)";
       group = "d-dflash";
       groupLabel = "D · DFlash-2 speculative decoding";
       parent = "dflash-15";
       kvCacheDtype = "nvfp4_swa_fp8";
+      # Measured: the nvfp4_swa_fp8 cache needs 3.76 GiB for one 131072-
+      # token request, but the DFlash budget (3 GiB KV + draft weights +
+      # activations) tops out at 2.79 GiB usable. 81920 (80*1024) fits:
+      # vLLM measured the max servable length at 92032, and 92160 missed
+      # that ceiling by a rounding hair (2.79 vs 2.79 GiB).
+      maxModelLen = 81920;
     };
 
     # --- E: text-only (skip the vision encoder) ---
@@ -394,14 +400,18 @@ let
       enableDflash = false;
     };
     coding = {
-      description = "Practical: 128K ctx, 2 seqs, prefill 8192, hybrid KV, prefix cache on, text-only, DFlash 15";
+      description = "Practical: 82K ctx, 2 seqs, prefill 8192, hybrid KV, prefix cache on, text-only, DFlash 15 (DFlash + hybrid KV cannot fit 131K in 32 GiB; see dflash-hybrid)";
       group = "practical";
       groupLabel = "Practical profiles";
       parent = null;
-      maxModelLen = 131072;
+      maxModelLen = 81920;
       maxNumSeqs = 2;
       maxNumBatchedTokens = 8192;
       kvCacheDtype = "nvfp4_swa_fp8";
+      # DFlash draft weights cap the KV budget below the 3.76 GiB a single
+      # 131K request needs in the hybrid cache; keep the DFlash-sized
+      # cache and cap the context instead (measured, see dflash-hybrid).
+      kvCacheMemory = 3000000000;
       enablePrefixCaching = true;
       languageModelOnly = true;
       enableDflash = true;

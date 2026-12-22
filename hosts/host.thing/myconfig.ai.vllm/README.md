@@ -122,7 +122,7 @@ inference settings.
 | `hybrid-kv` (C1) | prefill-8192 | `KV_CACHE_DTYPE=nvfp4_swa_fp8` | Hybrid NVFP4/FP8 KV |
 | `dflash-7` (D1) | prefill-8192 | `ENABLE_DFLASH=1`, `NUM_SPECULATIVE_TOKENS=7` | Speculative decoding |
 | `dflash-15` (D2) | prefill-8192 | `ENABLE_DFLASH=1`, `NUM_SPECULATIVE_TOKENS=15` | Official DFlash default |
-| `dflash-hybrid` (D3) | dflash-15 | `KV_CACHE_DTYPE=nvfp4_swa_fp8` | DFlash + hybrid KV |
+| `dflash-hybrid` (D3) | dflash-15 | `KV_CACHE_DTYPE=nvfp4_swa_fp8`, `MAX_MODEL_LEN=81920` | DFlash + hybrid KV (131K does not fit in 32 GiB with the draft weights) |
 | `text-only` (E1) | prefill-8192 | `LANGUAGE_MODEL_ONLY=1` | Skip vision encoder |
 | `text-only-dflash` (E2) | dflash-15 | `LANGUAGE_MODEL_ONLY=1` | Text-only + DFlash |
 | `text-only-dflash-hybrid` (E3) | dflash-hybrid | `LANGUAGE_MODEL_ONLY=1` | Text-only + DFlash + hybrid KV |
@@ -141,7 +141,7 @@ inference settings.
 | Candidate | GPU_MEM | MAX_MODEL_LEN | Seqs | Batch | KV | Prefix | LMO | DFlash |
 |-----------|---------|---------------|------|-------|----|--------|-----|--------|
 | `balanced` | 1.0 | 131072 | 2 | 8192 | auto | 1 | 0 | 0 |
-| `coding` | 1.0 | 131072 | 2 | 8192 | nvfp4_swa_fp8 | 1 | 1 | 1 (15 tokens) |
+| `coding` | 1.0 | 81920 | 2 | 8192 | nvfp4_swa_fp8 | 1 | 1 | 1 (15 tokens) |
 | `long-context` | 1.0 | 262144 | 1 | 4096 | nvfp4_swa_fp8 | 1 | 1 | 0 |
 
 Adjust these by editing the `museGlimmerProfiles` entries in
