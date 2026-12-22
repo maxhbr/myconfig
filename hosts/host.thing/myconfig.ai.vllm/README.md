@@ -84,7 +84,14 @@ that are not already set (set-but-empty counts as explicitly set).
 `museGlimmerBase` values verbatim:
 
 - `MAX_MODEL_LEN=131072`
-- `GPU_MEMORY_UTILIZATION=0.92`
+- `GPU_MEMORY_UTILIZATION=1.0` (the extensible KV cache in the
+  `muse-glimmer-15` image needs the full GPU budget; lower values can
+  leave zero KV cache blocks — bd myconfig-ro2v)
+- `KV_CACHE_MEMORY=5321000000` (fixed KV cache size; supersedes the
+  utilization fraction when set, because even at 1.0 the torch
+  reservation ceiling left 0 blocks on 32 GiB — measured from vLLM's
+  own startup logs. DFlash profiles use 3000000000; the draft model
+  costs ~2 GiB of the cache budget)
 - `MAX_NUM_SEQS=4`
 - `MAX_NUM_BATCHED_TOKENS=1024`
 - `KV_CACHE_DTYPE=auto`
@@ -188,7 +195,8 @@ production state.
 | `MODEL_HOST_PATH` | Host model dir | `/models/meta-models-Muse-Glimmer-1.5-30B-NVFP4` |
 | `MODEL_HF_REPO` | HF repo used for on-demand download | `meta-models/Muse-Glimmer-1.5-30B-NVFP4` |
 | `MAX_MODEL_LEN` | vLLM `--max-model-len` | `131072` |
-| `GPU_MEMORY_UTILIZATION` | vLLM `--gpu-memory-utilization` | `0.92` |
+| `KV_CACHE_MEMORY` | vLLM `--kv-cache-memory` (replaces `--gpu-memory-utilization` when set) | `5321000000` (dflash profiles: `3000000000`) |
+| `GPU_MEMORY_UTILIZATION` | vLLM `--gpu-memory-utilization` (only in utilization mode) | `1.0` |
 | `MAX_NUM_SEQS` | `--max-num-seqs` | `4` |
 | `MAX_NUM_BATCHED_TOKENS` | `--max-num-batched-tokens` | `1024` |
 | `DTYPE` | `--dtype` | `auto` |

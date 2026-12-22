@@ -154,7 +154,16 @@ let
     dockerImage = "docker.io/vllm/vllm-openai:muse-glimmer-15";
     maxModelLen = 131072;
     dtype = "auto";
-    gpuMemoryUtilization = 0.92;
+    # The muse-glimmer-15 image uses the extensible KV cache: neither a
+    # fraction (0.92) nor 1.0 utilization leaves room for KV blocks on
+    # 32 GiB — the torch reservation ceiling (~30.1 GiB) fills the
+    # budget (bd myconfig-ro2v and its follow-up). The GPU serves only
+    # this LLM, so the KV cache gets an explicit fixed size instead;
+    # values measured from vLLM's own startup logs ("to fully utilize
+    # gpu memory"): 5450977280 baseline (weights 16.94 GiB + 8.37 GiB
+    # activation peak), dflash variants ~2.8 GiB less (draft model).
+    kvCacheMemory = 5321000000;
+    gpuMemoryUtilization = 1.0;
     maxNumSeqs = 4;
     maxNumBatchedTokens = 1024;
     # `auto` = BF16 KV cache (model default); `nvfp4_swa_fp8` is the 4-bit
@@ -253,6 +262,10 @@ let
       parent = "prefill-8192";
       enableDflash = true;
       numSpeculativeTokens = 7;
+      # Draft model weights (~2 GiB) come on top of the base budget;
+      # measured from vLLM's startup log (dflash-15, "to fully utilize
+      # gpu memory": 3069032960).
+      kvCacheMemory = 3000000000;
     };
     "dflash-15" = {
       description = "D2: inherit prefill-8192, DFlash on with 15 speculative tokens (official default)";
@@ -261,6 +274,7 @@ let
       parent = "prefill-8192";
       enableDflash = true;
       numSpeculativeTokens = 15;
+      kvCacheMemory = 3000000000;
     };
     "dflash-hybrid" = {
       description = "D3: inherit dflash-15, KV_CACHE_DTYPE=nvfp4_swa_fp8";

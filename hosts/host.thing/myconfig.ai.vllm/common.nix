@@ -16,6 +16,7 @@ let
   profileEnvNames = {
     dtype = "DTYPE";
     gpuMemoryUtilization = "GPU_MEMORY_UTILIZATION";
+    kvCacheMemory = "KV_CACHE_MEMORY";
     maxModelLen = "MAX_MODEL_LEN";
     maxNumSeqs = "MAX_NUM_SEQS";
     maxNumBatchedTokens = "MAX_NUM_BATCHED_TOKENS";
@@ -78,6 +79,12 @@ let
       # Optional vLLM tuning overrides (null = use script default)
       dtype ? null,
       gpuMemoryUtilization ? null,
+      # Fixed KV cache size in bytes for --kv-cache-memory (null = omit
+      # the flag). With the extensible KV cache this vLLM build's torch
+      # reservation ceiling nearly fills the utilization budget and 0
+      # blocks fit; vLLM's own logs then recommend an explicit
+      # --kv-cache-memory instead.
+      kvCacheMemory ? null,
       maxNumSeqs ? null,
       maxNumBatchedTokens ? null,
       kvCacheDtype ? null,
@@ -384,6 +391,9 @@ let
           GPU_MEMORY_UTILIZATION="''${GPU_MEMORY_UTILIZATION-${
             if gpuMemoryUtilization != null then normalizeProfileValue gpuMemoryUtilization else "0.93"
           }}"
+          KV_CACHE_MEMORY="''${KV_CACHE_MEMORY-${
+            if kvCacheMemory != null then toString kvCacheMemory else ""
+          }}"
           MAX_MODEL_LEN="''${MAX_MODEL_LEN:-${toString maxModelLen}}"
           MAX_NUM_SEQS="''${MAX_NUM_SEQS-${if maxNumSeqs != null then toString maxNumSeqs else "1"}}"
           MAX_NUM_BATCHED_TOKENS="''${MAX_NUM_BATCHED_TOKENS:-${
@@ -510,6 +520,7 @@ let
               --arg dtype "$DTYPE" \
               --arg max_model_len "$MAX_MODEL_LEN" \
               --arg gpu_memory_utilization "$GPU_MEMORY_UTILIZATION" \
+              --arg kv_cache_memory "''${KV_CACHE_MEMORY:-(unset)}" \
               --arg max_num_seqs "$MAX_NUM_SEQS" \
               --arg max_num_batched_tokens "$MAX_NUM_BATCHED_TOKENS" \
               --arg kv_cache_dtype "$KV_CACHE_DTYPE" \
@@ -534,6 +545,7 @@ let
                 served_model_name: $served_model_name, docker_image: $docker_image,
                 dtype: $dtype, max_model_len: $max_model_len,
                 gpu_memory_utilization: $gpu_memory_utilization, max_num_seqs: $max_num_seqs,
+                kv_cache_memory: $kv_cache_memory,
                 max_num_batched_tokens: $max_num_batched_tokens, kv_cache_dtype: $kv_cache_dtype,
                 enable_prefix_caching: $enable_prefix_caching, language_model_only: $language_model_only,
                 enforce_eager: $enforce_eager, trust_remote_code: $trust_remote_code,
@@ -667,10 +679,18 @@ let
             ${backendModelArg}
             --dtype "$DTYPE"
             --max-model-len "$MAX_MODEL_LEN"
-            --gpu-memory-utilization "$GPU_MEMORY_UTILIZATION"
             --max-num-seqs "$MAX_NUM_SEQS"
             --max-num-batched-tokens "$MAX_NUM_BATCHED_TOKENS"
           )
+
+          # With a fixed KV cache size the utilization fraction is left at
+          # the engine default (1.0 with the extensible cache); setting both
+          # makes vLLM treat the smaller of the two as the cache budget.
+          if [ -n "$KV_CACHE_MEMORY" ]; then
+            args+=(--kv-cache-memory "$KV_CACHE_MEMORY")
+          else
+            args+=(--gpu-memory-utilization "$GPU_MEMORY_UTILIZATION")
+          fi
 
           if [ "$TRUST_REMOTE_CODE" = "1" ]; then
             args+=(--trust-remote-code)
@@ -755,6 +775,9 @@ let
           echo "  endpoint:           http://localhost:$HOST_PORT/v1"
           echo "  image:              $DOCKER_IMAGE"
           echo "  gpu utilization:    $GPU_MEMORY_UTILIZATION"
+          if [ -n "$KV_CACHE_MEMORY" ]; then
+            echo "  kv cache memory:    $KV_CACHE_MEMORY bytes"
+          fi
           echo "  bind address:       $HOST_BIND_ADDRESS"
           if [ -n "$VLLM_PROFILE" ]; then
             echo "  profile:            $VLLM_PROFILE"
@@ -768,6 +791,7 @@ let
             echo "  image:                   $DOCKER_IMAGE"
             echo "  max_model_len:           $MAX_MODEL_LEN"
             echo "  gpu_memory_utilization:  $GPU_MEMORY_UTILIZATION"
+            echo "  kv_cache_memory:         ''${KV_CACHE_MEMORY:-(unset)}"
             echo "  dtype:                   $DTYPE"
             echo "  max_num_seqs:            $MAX_NUM_SEQS"
             echo "  max_num_batched_tokens:  $MAX_NUM_BATCHED_TOKENS"
@@ -839,6 +863,7 @@ in
       # Optional vLLM tuning overrides (null = use script default)
       dtype ? null,
       gpuMemoryUtilization ? null,
+      kvCacheMemory ? null,
       maxNumSeqs ? null,
       maxNumBatchedTokens ? null,
       kvCacheDtype ? null,
@@ -893,6 +918,7 @@ in
         containerRuntime
         dtype
         gpuMemoryUtilization
+        kvCacheMemory
         maxNumSeqs
         maxNumBatchedTokens
         kvCacheDtype
@@ -935,6 +961,7 @@ in
       # Optional vLLM tuning overrides (null = use script default)
       dtype ? null,
       gpuMemoryUtilization ? null,
+      kvCacheMemory ? null,
       maxNumSeqs ? null,
       maxNumBatchedTokens ? null,
       kvCacheDtype ? null,
@@ -987,6 +1014,7 @@ in
         containerRuntime
         dtype
         gpuMemoryUtilization
+        kvCacheMemory
         maxNumSeqs
         maxNumBatchedTokens
         kvCacheDtype
