@@ -54,7 +54,7 @@ the tag explicitly.
 Build args (overridable via `--build-arg` or the `HYPERFLARE_*` env vars):
 
 - `CUDA_DEVEL_IMAGE`, `CUDA_RUNTIME_IMAGE` (defaults:
-  `nvidia/cuda:12.8.1-devel-ubuntu24.04` / `...runtime-ubuntu24.04`)
+  `nvidia/cuda:13.2.0-devel-ubuntu24.04` / `...runtime-ubuntu24.04`)
 - `RECIPE_REPO`, `RECIPE_BRANCH`, `RECIPE_REVISION`
 - `RUNTIME_REPO`, `RUNTIME_REVISION`
 - `TORCH_CUDA_ARCH_LIST` (default `12.0` for SM120/RX 5090)
@@ -252,7 +252,7 @@ identity Hyperflare exposes (the launcher records it as
 | `HYPERFLARE_RECIPE_REPO` / `_BRANCH` / `_REVISION` | Recipe source pin | aktor fork / branch / `e9ca40c4` |
 | `HYPERFLARE_RUNTIME_REPO` / `_REVISION` | Runtime source pin | NVIDIA repo / `fa06ae29d` |
 | `HYPERFLARE_MODEL_REVISION` / `HYPERFLARE_ASSISTANT_REVISION` | Checkpoint revision identity | `main` |
-| `HYPERFLARE_CUDA_DEVEL_IMAGE` / `_RUNTIME_IMAGE` | CUDA base images | CUDA 12.8.1 tags |
+| `HYPERFLARE_CUDA_DEVEL_IMAGE` / `_RUNTIME_IMAGE` | CUDA base images | CUDA 13.2.0 tags |
 | `HYPERFLARE_TORCH_CUDA_ARCH_LIST` | Build-arg arch list | `12.0` |
 | `HYPERFLARE_IMAGE_TAG` | Override the derived image tag | derived |
 | `HYPERFLARE_EXPORT_IMAGE` / `HYPERFLARE_RUNTIME_IMAGE` | Image overrides | localhost build |

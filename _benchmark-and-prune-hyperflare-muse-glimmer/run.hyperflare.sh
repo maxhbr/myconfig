@@ -97,7 +97,7 @@ step_build_images() {
     fi
     "$HF_BIN" build-images --all
     # confirm the CUDA base, uv sync and cargo build stages completed
-    grep -E "nvidia/cuda:12.8.1-(devel|runtime)" "$RUN_DIR/logs/$RUN_KIND-05-build-images.log" >/dev/null ||
+    grep -E "nvidia/cuda:13.2.0-(devel|runtime)" "$RUN_DIR/logs/$RUN_KIND-05-build-images.log" >/dev/null ||
         log "note: no CUDA base pull lines in log (images may predate this run)"
     grep -q "uv sync" "$RUN_DIR/logs/$RUN_KIND-05-build-images.log" 2>/dev/null ||
         log "note: no 'uv sync' in build log (cache hit or prebuilt image)"

@@ -17,8 +17,11 @@
 # Build args are intentionally overridable: verify the CUDA base tags and the
 # upstream revisions against the current upstream state before relying on them.
 
-ARG CUDA_DEVEL_IMAGE=nvidia/cuda:12.8.1-devel-ubuntu24.04
-ARG CUDA_RUNTIME_IMAGE=nvidia/cuda:12.8.1-runtime-ubuntu24.04
+# CUDA 13.2 matches the recipe/runtime pins (torch cu132, upstream CI's
+# cuda-minimal-build-13-2). CUDA 12.8's ptxas rejects the recipe's
+# Blackwell PTX (256-bit vector loads, combined eviction-priority hints).
+ARG CUDA_DEVEL_IMAGE=nvidia/cuda:13.2.0-devel-ubuntu24.04
+ARG CUDA_RUNTIME_IMAGE=nvidia/cuda:13.2.0-runtime-ubuntu24.04
 ARG RECIPE_REPO=https://github.com/aktor-lab/hyperflare-recipes.git
 ARG RECIPE_BRANCH=feat/muse-glimmer-1p5-exl3-unified
 ARG RECIPE_REVISION=e9ca40c4
