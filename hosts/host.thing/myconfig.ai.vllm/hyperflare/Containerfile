@@ -70,6 +70,11 @@ RUN git clone "${RUNTIME_REPO}" /opt/hyperflare-inference \
     && git -C /opt/hyperflare-inference checkout --detach "${RUNTIME_REVISION}" \
     && git -C /opt/hyperflare-inference rev-parse HEAD > /opt/hyperflare-inference/.hyperflare-revision
 
+# GitHub's git smart HTTP serves 103 Early Hints, which libgit2 (cargo's
+# default fetch path) treats as a hard error; fetch git deps via the git
+# CLI instead (its libcurl stack skips 1xx informational responses).
+ENV CARGO_NET_GIT_FETCH_WITH_CLI=true
+
 WORKDIR /opt/hyperflare-recipes
 RUN if [ -f uv.lock ]; then uv sync --locked; else uv sync; fi
 RUN set -eux; \
@@ -119,6 +124,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 RUN curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
     | sh -s -- -y --profile minimal --default-toolchain "${RUSTUP_TOOLCHAIN}"
 ENV PATH="/root/.cargo/bin:${PATH}"
+ENV CARGO_NET_GIT_FETCH_WITH_CLI=true
 
 RUN git clone "${RUNTIME_REPO}" /opt/hyperflare-inference \
     && git -C /opt/hyperflare-inference checkout --detach "${RUNTIME_REVISION}" \
