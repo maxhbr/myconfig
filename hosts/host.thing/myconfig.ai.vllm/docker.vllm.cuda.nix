@@ -322,20 +322,6 @@ let
       parent = "prefill-8192";
       maxNumSeqs = 2;
     };
-    "desktop-memory" = {
-      description = "F3: inherit prefill-8192, GPU_MEMORY_UTILIZATION=0.85";
-      group = "f-concurrency";
-      groupLabel = "F · concurrency/memory";
-      parent = "prefill-8192";
-      gpuMemoryUtilization = 0.85;
-    };
-    "balanced-memory" = {
-      description = "F4: inherit prefill-8192, GPU_MEMORY_UTILIZATION=0.90";
-      group = "f-concurrency";
-      groupLabel = "F · concurrency/memory";
-      parent = "prefill-8192";
-      gpuMemoryUtilization = 0.90;
-    };
 
     # --- G: long context with hybrid KV ---
     "long-context-128k" = {
@@ -395,11 +381,10 @@ let
 
     # --- Practical combined profiles (proposals for evaluation) ---
     balanced = {
-      description = "Practical: GPU_MEMORY_UTILIZATION=0.90, 128K ctx, 2 seqs, prefill 8192, prefix cache on, multimodal";
+      description = "Practical: 128K ctx, 2 seqs, prefill 8192, prefix cache on, multimodal";
       group = "practical";
       groupLabel = "Practical profiles";
       parent = null;
-      gpuMemoryUtilization = 0.90;
       maxModelLen = 131072;
       maxNumSeqs = 2;
       maxNumBatchedTokens = 8192;
@@ -409,11 +394,10 @@ let
       enableDflash = false;
     };
     coding = {
-      description = "Practical: 0.92 GPU, 128K ctx, 2 seqs, prefill 8192, hybrid KV, prefix cache on, text-only, DFlash 15";
+      description = "Practical: 128K ctx, 2 seqs, prefill 8192, hybrid KV, prefix cache on, text-only, DFlash 15";
       group = "practical";
       groupLabel = "Practical profiles";
       parent = null;
-      gpuMemoryUtilization = 0.92;
       maxModelLen = 131072;
       maxNumSeqs = 2;
       maxNumBatchedTokens = 8192;
@@ -424,11 +408,10 @@ let
       numSpeculativeTokens = 15;
     };
     "long-context" = {
-      description = "Practical: 0.92 GPU, 256K ctx, 1 seq, prefill 4096, hybrid KV, prefix cache on, text-only";
+      description = "Practical: 256K ctx, 1 seq, prefill 4096, hybrid KV, prefix cache on, text-only";
       group = "practical";
       groupLabel = "Practical profiles";
       parent = null;
-      gpuMemoryUtilization = 0.92;
       maxModelLen = 262144;
       maxNumSeqs = 1;
       maxNumBatchedTokens = 4096;

@@ -128,8 +128,6 @@ inference settings.
 | `text-only-dflash-hybrid` (E3) | dflash-hybrid | `LANGUAGE_MODEL_ONLY=1` | Text-only + DFlash + hybrid KV |
 | `single-sequence` (F1) | prefill-8192 | `MAX_NUM_SEQS=1` | Concurrency sweep |
 | `two-sequences` (F2) | prefill-8192 | `MAX_NUM_SEQS=2` | Concurrency sweep |
-| `desktop-memory` (F3) | prefill-8192 | `GPU_MEMORY_UTILIZATION=0.85` | Desktop usability |
-| `balanced-memory` (F4) | prefill-8192 | `GPU_MEMORY_UTILIZATION=0.90` | Memory budget sweep |
 | `long-context-128k` (G1) | hybrid-kv | `MAX_MODEL_LEN=131072`, `MAX_NUM_SEQS=1`, `MAX_NUM_BATCHED_TOKENS=4096`, `LANGUAGE_MODEL_ONLY=1` | Long context |
 | `long-context-256k` (G2) | long-context-128k | `MAX_MODEL_LEN=262144` | Long context |
 | `long-context-512k` (G3) | long-context-128k | `MAX_MODEL_LEN=524288` | Long context |
@@ -142,9 +140,9 @@ inference settings.
 
 | Candidate | GPU_MEM | MAX_MODEL_LEN | Seqs | Batch | KV | Prefix | LMO | DFlash |
 |-----------|---------|---------------|------|-------|----|--------|-----|--------|
-| `balanced` | 0.90 | 131072 | 2 | 8192 | auto | 1 | 0 | 0 |
-| `coding` | 0.92 | 131072 | 2 | 8192 | nvfp4_swa_fp8 | 1 | 1 | 1 (15 tokens) |
-| `long-context` | 0.92 | 262144 | 1 | 4096 | nvfp4_swa_fp8 | 1 | 1 | 0 |
+| `balanced` | 1.0 | 131072 | 2 | 8192 | auto | 1 | 0 | 0 |
+| `coding` | 1.0 | 131072 | 2 | 8192 | nvfp4_swa_fp8 | 1 | 1 | 1 (15 tokens) |
+| `long-context` | 1.0 | 262144 | 1 | 4096 | nvfp4_swa_fp8 | 1 | 1 | 0 |
 
 Adjust these by editing the `museGlimmerProfiles` entries in
 `docker.vllm.cuda.nix`; no other file changes are needed.
@@ -160,8 +158,9 @@ VLLM_PROFILE=coding vllm-dockerized-Muse-Glimmer-1.5-30B-NVFP4
 VLLM_PROFILE=balanced vllm-dockerized-Muse-Glimmer-1.5-30B-NVFP4
 VLLM_PROFILE=long-context vllm-dockerized-Muse-Glimmer-1.5-30B-NVFP4
 
-# Optional environment overrides on top of the candidate
-VLLM_PROFILE=coding HOST_BIND_ADDRESS=127.0.0.1 GPU_MEMORY_UTILIZATION=0.88 \
+# Optional environment overrides on top of the candidate (note:
+# GPU_MEMORY_UTILIZATION below 1.0 can starve the extensible KV cache)
+VLLM_PROFILE=coding HOST_BIND_ADDRESS=127.0.0.1 \
   vllm-dockerized-Muse-Glimmer-1.5-30B-NVFP4
 
 # Inspect without launching or downloading
@@ -407,7 +406,7 @@ outside the tracked repository; do not commit measurements.
 4. Compare `auto` vs hybrid KV (C1 vs A3).
 5. Compare DFlash configurations (D1–D3).
 6. Compare multimodal vs text-only (E1–E3).
-7. Compare concurrency/memory budgets (F1–F4).
+7. Compare concurrency budgets (F1–F2).
 8. Investigate long-context limits (G1–G4); G4 is experimental and may not
    fit on 32 GiB.
 9. Evaluate practical profiles (`balanced`, `coding`, `long-context`).
@@ -422,7 +421,7 @@ keep the original `baseline` available throughout.
 |---------|-----------------|
 | Launcher exits "unknown VLLM_PROFILE" | Use `--list-profiles`; profiles are case/name exact |
 | Startup timeout | Inspect `startup-*.log`; check VRAM/OOM, image digest, model files, flashinfer-cubin for hybrid KV |
-| OOM at startup | Lower `GPU_MEMORY_UTILIZATION` (e.g. `desktop-memory`), reduce `MAX_MODEL_LEN`/`MAX_NUM_SEQS`, or try text-only |
+| OOM at startup / "No available memory for the cache blocks" | Reduce `MAX_MODEL_LEN`/`MAX_NUM_SEQS` or try text-only; `GPU_MEMORY_UTILIZATION` below 1.0 can starve the extensible KV cache (bd myconfig-ro2v) |
 | DFlash fails to start | Ensure assistant checkpoint present and readable; hybrid KV requires flashinfer-cubin |
 | Port binding exposure | Set `HOST_BIND_ADDRESS=127.0.0.1`; verify `-p` in `--dry-run` output |
 | Benchmark refuses to run | Use a benchmark port (not 22545/22546/22549); check `--no-stop`/existing benchmark container |
