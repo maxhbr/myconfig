@@ -46,6 +46,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
         ninja-build \
         pkg-config \
         libcurl4-openssl-dev \
+        libssl-dev \
+        protobuf-compiler \
     && rm -rf /var/lib/apt/lists/*
 
 # uv is installed during the image build; uv sync uses the recipe repo's

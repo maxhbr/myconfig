@@ -33,7 +33,21 @@ Relevant code and documentation:
 - [ ] Build the locally-built Podman images (not previously built):
       `hyperflare-build-images` (or `hyperflare build-images --force`).
       Confirm the CUDA base tags, `uv sync` and `cargo build -p flare-cli`
-      succeed; record build times.
+      succeed; record build times. NOTE from the first attempts
+      (2026-12-21, `../_logs/2026-12-21-hyperflare-muse-glimmer-*.log`):
+      `uv sync` pulls `ignition[prepare]` → `flare-heliopause` (pyo3/maturin,
+      building heliopause + flare-selene from hyperflare-inference main) and
+      builds it with cargo; two build tools were missing from the
+      `hyperflare-builder` stage, fixed in `hyperflare/Containerfile`:
+      1. `openssl-sys` failed (no `libssl-dev` for pkg-config);
+      2. `flare-selene` build.rs failed (no `protoc`; needs `protobuf-compiler`,
+         matching upstream's own Dockerfile which installs build-essential,
+         cmake, nasm, pkg-config, protobuf-compiler).
+      Rebuild images after pulling that change. Also note `uv sync` resolved
+      Ignition deps from `main` (`305cd673`), not the pinned runtime revision
+      `fa06ae29d`; the Containerfile's `uv pip install --reinstall --no-deps`
+      of the pinned runtime repo happens only after `uv sync`, so the
+      heliopause/selene wheels may still come from an unpinned revision.
 - [ ] Download checkpoints for each profile under test:
       `hyperflare download exl3-plain`,
       `hyperflare download exl3-dflash-nvfp4` (assistant is pulled only
