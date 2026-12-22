@@ -47,6 +47,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
         pkg-config \
         libcurl4-openssl-dev \
         libssl-dev \
+        liburing-dev \
         protobuf-compiler \
     && rm -rf /var/lib/apt/lists/*
 
