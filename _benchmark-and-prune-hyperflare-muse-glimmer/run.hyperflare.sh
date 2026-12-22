@@ -156,7 +156,10 @@ benchmark_one() {
     # crash (non-zero exit) fails the step.
     # "${dry[@]}" (not ${dry[@]:-}, which injects an empty-string argument
     # when the array is empty and makes argparse fail).
-    "$runner" "${dry[@]}" "$@"
+    # --launcher pins the freshly built hyperflare from 01-host-build: the
+    # runner would otherwise resolve the system-installed launcher from
+    # PATH, whose defsHash/identity may not match the exported cores.
+    "$runner" "${dry[@]}" --launcher "$HF_BIN" "$@"
 }
 
 step_benchmarks() {
