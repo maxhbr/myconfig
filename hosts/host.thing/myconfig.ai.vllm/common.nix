@@ -828,6 +828,12 @@ let
     in
     {
       inherit vllmPkg profilesJson;
+      # The raw identity fields (for wiring outside the factory, e.g. the
+      # always-on service unit in docker.vllm.cuda.nix).
+      inherit servedModelName containerName port;
+      # Resolved profile env (VLLM_* names) for evaluation-time lookup
+      # (e.g. MAX_MODEL_LEN for a localModels contextWindow).
+      resolvedProfile = resolveProfile;
       modelConfig = {
         "vllm:${servedModelName}" = {
           cmd = "${vllmPkg}/bin/${containerName}";
