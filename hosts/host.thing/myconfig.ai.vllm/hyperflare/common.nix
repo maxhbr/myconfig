@@ -140,7 +140,19 @@ let
       extraConfig ? { },
     }:
     let
-      containerDir = ./.;
+      # Podman build context as a self-contained store path. The wrapper
+      # embeds CONTEXT_DIR, so the context must be a real runtime
+      # dependency: builtins.toString on a plain path (./.) yields a
+      # context-free string and the flake-source store copy is not kept
+      # on this host when the wrapper builds on a remote builder. The
+      # Containerfile only consumes Containerfile + export.py from the
+      # context; contents (and thus defsHash/image tag) stay identical.
+      containerContext = pkgs.runCommand "hyperflare-container-context" { } ''
+        mkdir -p $out
+        cp ${./Containerfile} $out/Containerfile
+        cp ${./export.py} $out/export.py
+      '';
+      containerDir = containerContext;
       defsHash = builtins.substring 0 8 (
         builtins.hashString "sha256" (
           builtins.concatStringsSep "\n" [
