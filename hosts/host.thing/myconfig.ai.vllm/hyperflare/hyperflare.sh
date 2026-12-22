@@ -851,8 +851,39 @@ build_serve_args() {
     # kept in the profile settings for a future non-host IPC setup.
     SERVE_ARGS+=(
         -v "$CORE_PATH:/core:ro"
+    )
+    # Development cores are signed with a per-export key; flare refuses them
+    # ("core signer is not a configured publisher") unless the matching
+    # publisher profile is supplied via --publisher-keys, and unattended
+    # first use additionally needs the exact fingerprint (--dangerously-
+    # approve-key) and namespace (--dangerously-accept-publisher). The
+    # exporter saved all of that beside the core manifest
+    # ($MANIFESTS_DIR/<coreKey>.publisher.json); mount it read-only when
+    # present. A production-signed core needs none of these flags.
+    local publisher_profile="$MANIFESTS_DIR/${CORE_KEY}.publisher.json"
+    local publisher_meta="$MANIFESTS_DIR/${CORE_KEY}.publisher.meta.json"
+    if [ -f "$publisher_profile" ] && [ -f "$publisher_meta" ]; then
+        PUBLISHER_FINGERPRINT="$(jq -r '.fingerprint // ""' "$publisher_meta")"
+        PUBLISHER_NAMESPACE="$(jq -r '.namespace // ""' "$publisher_meta")"
+        SERVE_ARGS+=(
+            -v "$publisher_profile:/publisher/publisher.json:ro"
+        )
+    else
+        PUBLISHER_FINGERPRINT=""
+        PUBLISHER_NAMESPACE=""
+    fi
+    SERVE_ARGS+=(
         "$RUNTIME_IMAGE"
         flare run /core
+    )
+    if [ -n "$PUBLISHER_FINGERPRINT" ]; then
+        SERVE_ARGS+=(
+            --publisher-keys /publisher/publisher.json
+            --dangerously-approve-key "$PUBLISHER_FINGERPRINT"
+            --dangerously-accept-publisher "$PUBLISHER_NAMESPACE"
+        )
+    fi
+    SERVE_ARGS+=(
         --gpus "$GPU"
         --host 0.0.0.0
         --port 8000

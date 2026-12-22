@@ -308,6 +308,15 @@ exported core.
   original model directory as a core.
 - Exports lock `cores/.locks/<coreKey>.lock` to prevent concurrent
   corruption.
+- Cores exported without a `[publishing]` config are signed with a
+  per-export development key. The exporter copies the matching publisher
+  profile to `manifests/<coreKey>.publisher.json` (plus its fingerprint in
+  `manifests/<coreKey>.publisher.meta.json`), and `serve` passes it to
+  `flare run` via `--publisher-keys --dangerously-approve-key
+  --dangerously-accept-publisher` when present — development cores would
+  otherwise be refused with "core signer is not a configured publisher".
+  Production-signed cores (a `[publishing]` signing key in the export
+  container) need none of this and serve without the flags.
 - Force a fresh export: `hyperflare export --force <profile>` or
   `HYPERFLARE_FORCE_EXPORT=1`.
 - Inspect existing cores: `hyperflare status <profile>` and
