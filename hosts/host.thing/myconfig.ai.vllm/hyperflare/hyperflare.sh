@@ -1031,6 +1031,14 @@ cmd_status() {
     local found=0 manifest
     for manifest in "$MANIFESTS_DIR"/*.json; do
         [ -f "$manifest" ] || continue
+        # Skip non-manifest sidecars that live beside the manifests
+        # (by-profile/<profile>.json pointers, <coreKey>.publisher.json
+        # development-signing profiles (a JSON array) and their .meta.json).
+        case "$manifest" in
+            "$MANIFESTS_DIR"/by-profile/*) continue ;;
+            "$MANIFESTS_DIR"/*.publisher.json) continue ;;
+            "$MANIFESTS_DIR"/*.publisher.meta.json) continue ;;
+        esac
         found=1
         local p status context core exported
         p="$(jq -r '.profile // "?"' "$manifest")"
