@@ -164,17 +164,11 @@ benchmark_one() {
 
 step_benchmarks() {
     [ -n "$BM_BIN" ] || die "benchmark-hyperflare not found; run the build step first"
+    # HF2–HF5 were pruned from the module (doc/TODOs/benchmark-and-prune-
+    # hyperflare-muse-glimmer.md): only the retained profiles are measured.
     benchmark_one "$BM_BIN" --profile exl3-plain --suite "$SUITE"
     benchmark_one "$BM_BIN" --profile exl3-dflash-nvfp4 --suite "$SUITE"
-    benchmark_one "$BM_BIN" --profile exl3-dflash-mxfp8 --suite "$SUITE" ||
-        log "HF2 skipped (guarded): set HYPERFLARE_ALLOW_UNVERIFIED_DRAFTER=1 + HYPERFLARE_EXPORT_EXTRA_ARGS_JSON after verifying the drafter preparation"
-    benchmark_one "$BM_BIN" --profile exl3-dflash-mxfp8-256k --suite extended ||
-        log "HF3 skipped (guarded, see HF2)"
     benchmark_one "$BM_BIN" --group hyperflare --suite "$SUITE"
-    benchmark_one "$BM_BIN" --profile nvfp4-plain --suite "$SUITE" ||
-        log "HF4 skipped (experimental): set HYPERFLARE_ALLOW_EXPERIMENTAL=1 with verified recipe/runtime revisions"
-    benchmark_one "$BM_BIN" --profile nvfp4-dflash --suite "$SUITE" ||
-        log "HF5 skipped (experimental, see HF4)"
 }
 
 # --- assemble the step list ---------------------------------------------------

@@ -144,31 +144,18 @@ hyperflare run exl3-dflash-nvfp4
 
 | Profile | HF | Model | Assistant / drafter | Draft tokens | Graph budget | Context | Concurrency | KV | Export mode | Status |
 |---|---|---|---|---|---|---|---|---|---|---|
-| `exl3-plain` | HF0 | `aktor-lab/...-EXL3-4.0bpw` | none | 0 | 0 | 131072 | 8 | fp8 | `--no-mtp` | implemented |
-| `exl3-dflash-nvfp4` | HF1 | EXL3 4.0 bpw | official NVFP4 assistant, `W4A16_NVFP4` | 15 | 16 | 131072 | 8 | fp8 | MTP | implemented |
-| `exl3-dflash-mxfp8` | HF2 | EXL3 4.0 bpw | `online_mxfp8` drafter | 15 | 16 | 131072 | 8 | fp8 | MTP | implemented, **guarded**: drafter preparation unverified |
-| `exl3-dflash-mxfp8-256k` | HF3 | EXL3 4.0 bpw | inherits HF2 | 15 | 16 | 262144 (KV limit 262144) | 8 | fp8 | MTP | implemented, **guarded** like HF2 |
-| `nvfp4-plain` | HF4 | `meta-models/...-NVFP4` | none | 0 | 0 | 131072 | 8 | fp8 | `--no-mtp` | **experimental/guarded** |
-| `nvfp4-dflash` | HF5 | `meta-models/...-NVFP4` | official NVFP4 assistant | 15 | 16 | 131072 | 8 | fp8 | MTP | **experimental/guarded** |
+| `exl3-plain` | HF0 | `aktor-lab/...-EXL3-4.0bpw` | none | 0 | 0 | 131072 | 8 | fp8 | `--no-mtp` | reference baseline (measured: 87.4 decode / 86.7 e2e tok/s) |
+| `exl3-dflash-nvfp4` | HF1 | EXL3 4.0 bpw | official NVFP4 assistant, `W4A16_NVFP4` | 15 | 16 | 131072 | 8 | fp8 | MTP | **adopted default** (measured: 182.6 decode / 104.6 e2e tok/s) |
+
+HF2/HF3 (unverifiable `online_mxfp8` drafter) and HF4/HF5 (experimental
+native NVFP4, upstream PR #571) were pruned after the 2026-12-22
+measurement run: neither guard could be lifted with in-repo information,
+so they never produced local numbers.
 
 Third-party RTX 5090 reference measurements from the Aktor Lab project
 (EXL3 plain ~74 tok/s, EXL3+NVFP4 DFlash ~181 tok/s, EXL3+MXFP8
 ~212 tok/s) are **not** local measurements and must not be copied into
 benchmark results.
-
-### Guards
-
-- **HF2 / HF3 (`online_mxfp8`)**: the upstream `install.sh --drafter mxfp8`
-  preparation is not part of this repository checkout. `--drafter mxfp8`
-  is **not** assumed to be an Ignition flag, and the NVFP4 drafter is
-  never silently substituted. Export/serve are refused (exit 3) unless
-  `HYPERFLARE_ALLOW_UNVERIFIED_DRAFTER=1` **and** a non-empty
-  `HYPERFLARE_EXPORT_EXTRA_ARGS_JSON` (verified Ignition flags) are set.
-- **HF4 / HF5 (native NVFP4)**: depends on the unverified upstream PR
-  #571 recipe (targets DGX Spark). Export/serve are refused (exit 3)
-  unless `HYPERFLARE_ALLOW_EXPERIMENTAL=1` and the corresponding verified
-  recipe/runtime revision overrides are supplied. The EXL3 profiles are
-  independent and unaffected.
 
 ## Exact commands
 
@@ -199,8 +186,7 @@ hyperflare-hyperflare-dockerized-Muse-Glimmer-exl3-plain --dry-run
 
 Aliases registered for the llama-swap/selector model config:
 `hyperflare:muse-glimmer`, `hyperflare:glimmer`, `hyperflare:glimmer-plain`,
-`hyperflare:glimmer-nvfp4`, `hyperflare:glimmer-mxfp8`,
-`hyperflare:glimmer-256k`. The endpoint is also published as provider
+`hyperflare:glimmer-nvfp4`. The endpoint is also published as provider
 `hyperflare` (port 22550) in `myconfig.ai.llmops.localModels`.
 
 ### API endpoint
@@ -240,7 +226,7 @@ identity Hyperflare exposes (the launcher records it as
 | `HYPERFLARE_KV_CACHE_LIMIT` | Shared KV capacity passed as `flare run --kv-cache-limit` (defaults to the context; `0` omits the flag) | per profile (= context) |
 | `HYPERFLARE_MAX_CONCURRENCY` | `--max-concurrency` | `8` |
 | `HYPERFLARE_KV_CACHE_DTYPE` | `--kv-cache-dtype` | `fp8` |
-| `HYPERFLARE_DRAFTER` | `none` / `nvfp4` / `online_mxfp8` | per profile |
+| `HYPERFLARE_DRAFTER` | `none` / `nvfp4` | per profile |
 | `HYPERFLARE_DRAFT_TOKENS` | `--mtp-draft-tokens` | `15` (DFlash) |
 | `HYPERFLARE_GRAPH_BUDGET` | `--speculative-graph-budget` | `16` |
 | `HYPERFLARE_ADAPTIVE_VERIFICATION` | `1` omits `--no-mtp-adaptive-verification` | `0` |
@@ -261,8 +247,8 @@ identity Hyperflare exposes (the launcher records it as
 | `HYPERFLARE_CORE_DIR` / `HYPERFLARE_CORE_PATH` | Serve an explicit core | from manifest |
 | `HYPERFLARE_FORCE_EXPORT` / `--force` | Force a new export | off |
 | `HYPERFLARE_FORCE_BUILD` / `--force` | Rebuild images | off |
-| `HYPERFLARE_ALLOW_EXPERIMENTAL` | Acknowledge HF4/HF5 guard | `0` |
-| `HYPERFLARE_ALLOW_UNVERIFIED_DRAFTER` | Acknowledge HF2/HF3 guard | `0` |
+| `HYPERFLARE_ALLOW_EXPERIMENTAL` | Acknowledge the experimental guard (no experimental profile retained) | `0` |
+| `HYPERFLARE_ALLOW_UNVERIFIED_DRAFTER` | Acknowledge the unverified-drafter guard (no such profile retained) | `0` |
 | `MODEL_HOST_PATH` / `ASSISTANT_HOST_PATH` | Checkpoint path overrides | per profile |
 | `HYPERFLARE_SHM_SIZE` | `--shm-size` (unused under `--ipc=host`) | `16g` |
 | `REMOVE_EXISTING_CONTAINER` | Remove same-named container first | `1` |
@@ -275,7 +261,7 @@ therefore **nominal** (`context_limit_enforced: "0"`, `max_model_len: null`).
 The pinned CLI does provide `--kv-cache-limit <tokens>`, which bounds the
 shared KV capacity (not a per-request limit). The launcher passes
 `--kv-cache-limit "$HYPERFLARE_KV_CACHE_LIMIT"`, defaulting to the profile's
-context (e.g. 131072 for 128K profiles, 262144 for `exl3-dflash-mxfp8-256k`)
+context (131072 for both retained profiles)
 unless `HYPERFLARE_KV_CACHE_LIMIT=0` or the user supplied the flag via
 `HYPERFLARE_RUNTIME_EXTRA_ARGS_JSON` (a user flag wins). Effective-config
 reports the effective `kv_cache_limit` (plus `kv_cache_limit_profile` for the
@@ -336,9 +322,9 @@ so export time is never mixed into server startup).
 ```bash
 benchmark-hyperflare --list
 benchmark-hyperflare --profile exl3-plain --suite quick
-benchmark-hyperflare --group hyperflare --suite standard   # excludes experimental HF4/HF5
-benchmark-hyperflare --profiles exl3-plain,exl3-dflash-nvfp4,exl3-dflash-mxfp8 --suite standard
-benchmark-hyperflare --all --suite standard                # explicit; includes experimental
+benchmark-hyperflare --group hyperflare --suite standard
+benchmark-hyperflare --profiles exl3-plain,exl3-dflash-nvfp4 --suite standard
+benchmark-hyperflare --all --suite standard                # explicit; includes any future experimental profiles
 benchmark-hyperflare --dry-run --profile exl3-plain
 
 # vLLM side (unchanged)
@@ -362,13 +348,10 @@ Planned cross-backend comparison:
 | V2 | vLLM | NVFP4 | DFlash + hybrid KV | 128K |
 | HF0 | Hyperflare | EXL3 4.0 | off | 128K |
 | HF1 | Hyperflare | EXL3 4.0 | NVFP4 | 128K |
-| HF2 | Hyperflare | EXL3 4.0 | MXFP8 | 128K |
-| HF3 | Hyperflare | EXL3 4.0 | MXFP8 | 256K |
-| HF4 | Hyperflare | NVFP4 | off | 128K |
-| HF5 | Hyperflare | NVFP4 | DFlash | 128K |
 
 Note: EXL3 vs NVFP4 target differences are not pure inference-engine
-differences; compare HF4/HF5 against V0–V2 for engine-only differences.
+differences; the pruned HF4/HF5 (native NVFP4) would have been the
+engine-only comparison against V0–V2.
 
 ## Storage expectations
 
@@ -397,7 +380,7 @@ range, the official assistant ~1.9 GB. Exported runtime cores and
 | Export produces no manifest | inspect `logs/export-*.log`; `export.py` requires the core under `/cores` |
 | Export cannot determine core dir | run with `HYPERFLARE_EXPORT_EXTRA_ARGS_JSON` or check Ignition output; no manifest is written on ambiguity |
 | `serve` says stale/incompatible | settings affecting the core changed; run `hyperflare export <profile>` |
-| Explicit guard refusal (exit 3) | HF2/HF3 need verified MXFP8 flags; HF4/HF5 need verified NVFP4 recipe revisions |
+| Explicit guard refusal (exit 3) | no guarded profiles are retained; the guards stay for future experimental profiles |
 | `core-not-exported` from benchmark | run `hyperflare export <profile>` before benchmarking |
 | Port 22550 already in use | stop the other Hyperflare profile/container or set `HOST_PORT` |
 | Model download repeated | check `/models/.../config.json` + weights exist; `hyperflare download <profile>` |
@@ -405,7 +388,7 @@ range, the official assistant ~1.9 GB. Exported runtime cores and
 ## Related repository files
 
 - `hosts/host.thing/myconfig.ai.vllm/docker.vllm.hyperflare.nix` — module,
-  base config, profiles HF0–HF5, alias/localModels/aichat wiring
+  base config, profiles HF0/HF1, alias/localModels/aichat wiring
 - `hosts/host.thing/myconfig.ai.vllm/hyperflare/common.nix` — Nix factory
 - `hosts/host.thing/myconfig.ai.vllm/hyperflare/Containerfile` — images
 - `hosts/host.thing/myconfig.ai.vllm/hyperflare/export.py` — Ignition driver

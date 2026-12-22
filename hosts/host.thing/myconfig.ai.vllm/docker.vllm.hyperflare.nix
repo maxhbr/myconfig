@@ -39,12 +39,15 @@ let
   exl3ModelHfRepo = "aktor-lab/Muse-Glimmer-1.5-30B-EXL3-4.0bpw";
   assistantHostPath = "/models/meta-models-Muse-Glimmer-1.5-30B-NVFP4-assistant";
   assistantHfRepo = "meta-models/Muse-Glimmer-1.5-30B-NVFP4-assistant";
-  nvfp4ModelHostPath = "/models/meta-models-Muse-Glimmer-1.5-30B-NVFP4";
-  nvfp4ModelHfRepo = "meta-models/Muse-Glimmer-1.5-30B-NVFP4";
 
-  # --- HF0–HF5 profile definitions ------------------------------------------
+  # --- HF profiles (measured 2026-12-22, RTX 5090, suite standard) ---------
+  # exl3-plain (HF0): 87.4 decode / 86.7 e2e tok/s.
+  # exl3-dflash-nvfp4 (HF1): 182.6 decode / 104.6 e2e tok/s — adopted default.
+  # HF2/HF3 (unverifiable MXFP8 drafter) and HF4/HF5 (experimental native
+  # NVFP4, upstream PR #571) were pruned: they never produced numbers and
+  # their guards could not be lifted with in-repo information.
   museGlimmerHyperflareProfiles = {
-    # HF0 — EXL3 4.0 plain (baseline, no MTP / no assistant)
+    # HF0 — EXL3 4.0 plain (reference, no MTP / no assistant)
     "exl3-plain" = {
       description = "HF0: EXL3 4.0 bpw plain, 128K ctx, 8 concurrency, FP8 KV, no speculative decoding";
       purpose = "Hyperflare baseline: ordinary decoding throughput and runtime memory";
@@ -64,7 +67,7 @@ let
       kvCacheDtype = "fp8";
     };
 
-    # HF1 — EXL3 4.0 + DFlash-2 NVFP4 (official assistant)
+    # HF1 — EXL3 4.0 + DFlash-2 NVFP4 (official assistant; adopted default)
     "exl3-dflash-nvfp4" = {
       description = "HF1: EXL3 4.0 bpw + official NVFP4 DFlash-2 assistant, 15 draft tokens, 16 graph budget";
       purpose = "Official quantized assistant; primary recommended speculative configuration";
@@ -79,75 +82,6 @@ let
       speculativeGraphBudget = 16;
       adaptiveVerification = false;
       exportMode = "mtp";
-    };
-
-    # HF2 — EXL3 4.0 + DFlash-2 MXFP8 (high-performance candidate)
-    "exl3-dflash-mxfp8" = {
-      description = "HF2: EXL3 4.0 bpw + DFlash-2 MXFP8 drafter, 15 draft tokens, 16 graph budget";
-      purpose = "Maximum single-user generation performance (reported high-perf RTX 5090 config)";
-      group = "hyperflare";
-      groupLabel = "Hyperflare";
-      parent = "exl3-dflash-nvfp4";
-      drafterMode = "online_mxfp8";
-      drafterPrecision = "online_mxfp8";
-      # The upstream `install.sh --drafter mxfp8` preparation details are not
-      # in the repository checkout; do not silently substitute the NVFP4
-      # drafter. Requires the verified Ignition flags via
-      # HYPERFLARE_EXPORT_EXTRA_ARGS_JSON (see README).
-      unverifiedDrafter = true;
-      unverifiedReason = "online_mxfp8 drafter preparation (install.sh --drafter mxfp8) is not documented in-repo; --drafter mxfp8 is not assumed to be an ignition flag. Provide verified exportExtraArgs.";
-    };
-
-    # HF3 — EXL3 4.0 + DFlash-2 MXFP8, 256K context
-    "exl3-dflash-mxfp8-256k" = {
-      description = "HF3: HF2 with 256K context";
-      purpose = "Community RTX 5090 256K context configuration; long-context prefill and agent workloads";
-      group = "hyperflare";
-      groupLabel = "Hyperflare";
-      parent = "exl3-dflash-mxfp8";
-      contextLength = 262144;
-    };
-
-    # HF4 — Native Meta NVFP4 (experimental compatibility candidate)
-    "nvfp4-plain" = {
-      description = "HF4 (experimental): native meta-models NVFP4 target, no assistant, 128K ctx";
-      purpose = "Compare Hyperflare vs vLLM with identical target weights";
-      group = "hyperflare-experimental";
-      groupLabel = "Hyperflare (experimental)";
-      parent = null;
-      modelHostPath = nvfp4ModelHostPath;
-      modelHfRepo = nvfp4ModelHfRepo;
-      servedModelName = "Muse-Glimmer-1.5-30B-NVFP4";
-      quantization = "nvfp4";
-      drafterMode = "none";
-      draftTokens = 0;
-      speculativeGraphBudget = 0;
-      adaptiveVerification = false;
-      exportMode = "no-mtp";
-      contextLength = 131072;
-      maxConcurrency = 8;
-      kvCacheDtype = "fp8";
-      experimental = true;
-      blockedReason = "Native NVFP4 Hyperflare recipe is upstream PR #571 (targets Muse Glimmer 1.5 NVFP4 + DFlash-2 on DGX Spark); SM120/RTX 5090 compatibility unverified. Requires verified recipe/runtime revision overrides.";
-    };
-
-    # HF5 — Native Meta NVFP4 + DFlash-2 (experimental compatibility candidate)
-    "nvfp4-dflash" = {
-      description = "HF5 (experimental): native meta-models NVFP4 target + official DFlash-2 assistant, 15 draft tokens";
-      purpose = "Compare equivalent native quantization + assistant against the vLLM deployment";
-      group = "hyperflare-experimental";
-      groupLabel = "Hyperflare (experimental)";
-      parent = "nvfp4-plain";
-      assistantHostPath = assistantHostPath;
-      assistantHfRepo = assistantHfRepo;
-      drafterMode = "nvfp4";
-      drafterPrecision = "W4A16_NVFP4";
-      draftTokens = 15;
-      speculativeGraphBudget = 16;
-      adaptiveVerification = false;
-      exportMode = "mtp";
-      experimental = true;
-      blockedReason = "Depends on the unverified native NVFP4 Hyperflare recipe (upstream PR #571, DGX Spark); RTX 5090 SM120 compatibility unconfirmed. Requires verified recipe/runtime revision overrides.";
     };
   };
 
@@ -165,7 +99,7 @@ let
     contextLength = 131072;
     maxConcurrency = 8;
     kvCacheDtype = "fp8";
-    defaultProfile = "exl3-plain";
+    defaultProfile = "exl3-dflash-nvfp4";
     profiles = museGlimmerHyperflareProfiles;
     extraConfig = {
       aliases = [
@@ -173,8 +107,6 @@ let
         "hyperflare:glimmer"
         "hyperflare:glimmer-plain"
         "hyperflare:glimmer-nvfp4"
-        "hyperflare:glimmer-mxfp8"
-        "hyperflare:glimmer-256k"
       ];
     };
   };
