@@ -77,11 +77,14 @@ and desktop GPU usage. Do not claim a candidate fits without measurement.
 The environment always wins over a profile; a profile only fills variables
 that are not already set (set-but-empty counts as explicitly set).
 
-### Preserved baseline
+### Default and preserved reference
 
-`VLLM_PROFILE` unset defaults to `baseline` (`defaultProfile = "baseline"`).
-`baseline` (A0) has no overrides of its own: it inherits the original
-`museGlimmerBase` values verbatim:
+`VLLM_PROFILE` unset defaults to `dflash-15` (`defaultProfile =
+"dflash-15"`; measured 2.4x baseline decode at equal context and
+multimodal support — 2026-12-22, `~/benchmarks/muse-glimmer/vllm/`).
+`baseline` (A0) is retired from production use but kept selectable as
+the A-group reference; it has no overrides of its own and inherits the
+original `museGlimmerBase` values verbatim:
 
 - `MAX_MODEL_LEN=131072`
 - `GPU_MEMORY_UTILIZATION=1.0` (the extensible KV cache in the
@@ -112,7 +115,7 @@ inference settings.
 
 | Candidate | Parent | Changed parameters | Purpose |
 |-----------|--------|--------------------|---------|
-| `baseline` (A0) | — | original defaults | Reference |
+| `baseline` (A0) | — | original defaults | Retired reference (selectable by name) |
 | `prefill-2048` (A1) | baseline | `MAX_NUM_BATCHED_TOKENS=2048` | Prefill throughput/TTFT sweep |
 | `prefill-4096` (A2) | baseline | `MAX_NUM_BATCHED_TOKENS=4096` | Prefill sweep |
 | `prefill-8192` (A3) | baseline | `MAX_NUM_BATCHED_TOKENS=8192` | Prefill sweep |
@@ -400,11 +403,12 @@ outside the tracked repository; do not commit measurements.
 
 ## Suggested benchmark sequence
 
-1. Establish `baseline` (A0).
+1. Establish `baseline` (A0, retired reference).
 2. Compare prefill batch sizes (A1–A4).
 3. Compare prefix caching on/off (B1–B2).
 4. Compare `auto` vs hybrid KV (C1 vs A3).
-5. Compare DFlash configurations (D1–D3).
+5. Compare DFlash configurations (D1–D3; D2 measured as the
+   production default, D3 at 80K ctx).
 6. Compare multimodal vs text-only (E1–E3).
 7. Compare concurrency budgets (F1–F2).
 8. Investigate long-context limits (G1–G4); G4 is experimental and may not
@@ -444,10 +448,10 @@ keep the original `baseline` available throughout.
 - Prompt-size approximations in the benchmark workloads are confirmed
   against `usage.prompt_tokens` at run time; the heuristic is not exact.
 
-## Reverting to baseline / promoting a winner
+## Reverting to the reference / promoting a winner
 
-- **Revert to baseline**: run the launcher with no `VLLM_PROFILE` (or
-  `VLLM_PROFILE=baseline`); the default behavior is the original config.
+- **Run the retired reference**: `VLLM_PROFILE=baseline` (the default
+  behavior is now `dflash-15`).
 - **Promote a winning profile to the default**: set
   `defaultProfile = "<candidate>";` in the `vllmMuseGlimmer15_30B_NVFP4`
   definition (or change `museGlimmerBase` values directly if you want the

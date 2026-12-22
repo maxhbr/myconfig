@@ -436,7 +436,10 @@ let
     museGlimmerBase
     // {
       profiles = museGlimmerProfiles;
-      defaultProfile = "baseline";
+      # Measured 2026-12-22 (~/benchmarks/muse-glimmer/vllm/20261222-133538):
+      # dflash-15 decodes 2.4x faster than baseline (168.7 vs 70.8 tok/s)
+      # at sub-second TTFT, same 131K context and multimodal support.
+      defaultProfile = "dflash-15";
     }
   );
 in
