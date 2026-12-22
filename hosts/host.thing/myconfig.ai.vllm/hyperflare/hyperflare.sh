@@ -719,6 +719,11 @@ cmd_export() {
         podman run --rm
         --device nvidia.com/gpu=all
         --ipc=host
+        # b12x's checkpoint bounce ring registers fixed buffers via
+        # io_uring; the OCI default seccomp profile denies io_uring_setup/
+        # enter/register (ENOSYS) and the registered buffers need memlock.
+        --security-opt seccomp="$CONTEXT_DIR/seccomp-io-uring.json"
+        --ulimit memlock=-1:-1
         -v "$MODEL_HOST_PATH:/model:ro"
     )
     if [ "$NEEDS_ASSISTANT" = "1" ]; then
@@ -831,6 +836,11 @@ build_serve_args() {
         podman run --rm
         --device nvidia.com/gpu=all
         --ipc=host
+        # flare's Engram disk reader (embedding tables, prefix-cache
+        # offload) submits O_DIRECT reads through io_uring with registered
+        # buffers; the OCI default seccomp profile denies those syscalls.
+        --security-opt seccomp="$CONTEXT_DIR/seccomp-io-uring.json"
+        --ulimit memlock=-1:-1
         --name "$CONTAINER_NAME"
         -p "${HOST_BIND_ADDRESS}:${HOST_PORT}:8000"
     )

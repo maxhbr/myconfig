@@ -147,10 +147,13 @@ let
       # on this host when the wrapper builds on a remote builder. The
       # Containerfile only consumes Containerfile + export.py from the
       # context; contents (and thus defsHash/image tag) stay identical.
+      # The io_uring seccomp profile rides along so the launcher can pass
+      # it to podman (see hyperflare.sh).
       containerContext = pkgs.runCommand "hyperflare-container-context" { } ''
         mkdir -p $out
         cp ${./Containerfile} $out/Containerfile
         cp ${./export.py} $out/export.py
+        cp ${./seccomp-io-uring.json} $out/seccomp-io-uring.json
       '';
       containerDir = containerContext;
       defsHash = builtins.substring 0 8 (
