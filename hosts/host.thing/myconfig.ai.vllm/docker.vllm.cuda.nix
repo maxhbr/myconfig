@@ -289,14 +289,12 @@ let
       # that ceiling by a rounding hair (2.79 vs 2.79 GiB).
       maxModelLen = 81920;
     };
-    "dflash-hybrid-2seq" = {
-      description = "D4 probe: dflash-hybrid as a practical serving shape — 2 seqs + explicit prefix caching (coding's config but multimodal at 80K; coding's 64K win over D3 suggests the seq/cache layout matters)";
-      group = "d-dflash";
-      groupLabel = "D · DFlash-2 speculative decoding";
-      parent = "dflash-hybrid";
-      maxNumSeqs = 2;
-      enablePrefixCaching = true;
-    };
+    # (dflash-hybrid-2seq was a one-run probe for whether coding's 64K
+    # win came from its 2-seq/prefix layout: it measured identical to
+    # dflash-hybrid on std-64k (115.0 vs 115.2 tok/s) and worse under
+    # concurrency (c2/c4: 200/214 vs 236/321) — the win was text-only's,
+    # and the 2-seq cap only throttles. Dominated by dflash-hybrid;
+    # 2026-12-22, ~/benchmarks/muse-glimmer/vllm/20261222-145649.)
     "text-only" = {
       description = "E1: inherit prefill-8192, LANGUAGE_MODEL_ONLY=1";
       group = "e-text-only";

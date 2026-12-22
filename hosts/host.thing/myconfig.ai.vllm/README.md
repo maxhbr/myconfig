@@ -126,7 +126,6 @@ inference settings.
 | `dflash-7` (D1) | prefill-8192 | `ENABLE_DFLASH=1`, `NUM_SPECULATIVE_TOKENS=7` | Speculative decoding |
 | `dflash-15` (D2) | prefill-8192 | `ENABLE_DFLASH=1`, `NUM_SPECULATIVE_TOKENS=15` | Official DFlash default |
 | `dflash-hybrid` (D3) | dflash-15 | `KV_CACHE_DTYPE=nvfp4_swa_fp8`, `MAX_MODEL_LEN=81920` | DFlash + hybrid KV (131K does not fit in 32 GiB with the draft weights) |
-| `dflash-hybrid-2seq` (D4) | dflash-hybrid | `MAX_NUM_SEQS=2`, `ENABLE_PREFIX_CACHING=1` | D3 as a practical serving shape (coding's config, multimodal) |
 | `text-only` (E1) | prefill-8192 | `LANGUAGE_MODEL_ONLY=1` | Skip vision encoder |
 | `text-only-dflash` (E2) | dflash-15 | `LANGUAGE_MODEL_ONLY=1` | Text-only + DFlash |
 | `text-only-dflash-hybrid` (E3) | dflash-hybrid | `LANGUAGE_MODEL_ONLY=1` | Text-only + DFlash + hybrid KV |
@@ -162,7 +161,6 @@ VLLM_PROFILE=baseline vllm-dockerized-Muse-Glimmer-1.5-30B-NVFP4
 VLLM_PROFILE=prefill-8192 vllm-dockerized-Muse-Glimmer-1.5-30B-NVFP4
 VLLM_PROFILE=dflash-hybrid vllm-dockerized-Muse-Glimmer-1.5-30B-NVFP4
 VLLM_PROFILE=coding vllm-dockerized-Muse-Glimmer-1.5-30B-NVFP4
-VLLM_PROFILE=dflash-hybrid-2seq vllm-dockerized-Muse-Glimmer-1.5-30B-NVFP4
 VLLM_PROFILE=long-context vllm-dockerized-Muse-Glimmer-1.5-30B-NVFP4
 
 # Optional environment overrides on top of the candidate (note:
@@ -174,7 +172,6 @@ VLLM_PROFILE=coding HOST_BIND_ADDRESS=127.0.0.1 \
 vllm-dockerized-Muse-Glimmer-1.5-30B-NVFP4 --list-profiles
 vllm-dockerized-Muse-Glimmer-1.5-30B-NVFP4 --show-profile coding
 VLLM_PROFILE=coding vllm-dockerized-Muse-Glimmer-1.5-30B-NVFP4 --dry-run
-VLLM_PROFILE=dflash-hybrid-2seq vllm-dockerized-Muse-Glimmer-1.5-30B-NVFP4 --dry-run
 VLLM_PROFILE=long-context vllm-dockerized-Muse-Glimmer-1.5-30B-NVFP4 --dry-run
 
 # Machine-readable inspection (used by benchmark-muse)
@@ -363,7 +360,7 @@ benchmark-muse --dry-run --profile baseline
 benchmark-muse --profile baseline --suite quick
 
 # 3. Practical profiles
-benchmark-muse --profiles dflash-hybrid-2seq,coding,long-context --suite standard
+benchmark-muse --profiles coding,long-context --suite standard
 ```
 
 ### Full workflow
@@ -417,8 +414,7 @@ outside the tracked repository; do not commit measurements.
 7. Compare concurrency budgets (F1–F2).
 8. Investigate long-context limits (G1–G4); G4 is experimental and may not
    fit on 32 GiB.
-9. Evaluate practical profiles (`coding`, `long-context`, and the
-   `dflash-hybrid-2seq` serving probe).
+9. Evaluate practical profiles (`coding`, `long-context`).
 10. Select defaults from measured results.
 
 The winner of one group may become the reference for later experiments;

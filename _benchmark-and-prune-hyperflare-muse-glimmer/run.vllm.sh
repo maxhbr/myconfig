@@ -69,14 +69,17 @@ step_benchmarks() {
     local -a launcher_args=()
     [ -n "${VLLM_LAUNCHER:-}" ] && launcher_args=("--launcher" "$VLLM_LAUNCHER")
     # V0 baseline (retired reference), V1 dflash-15 (production default),
-    # V2 dflash-hybrid, practical profiles (coding, long-context) and the
-    # dflash-hybrid-2seq probe. balanced was dropped (measured identical to
-    # baseline). A failed candidate is a recorded result (startup-failed,
-    # ...); only a runner crash fails the step. "${dry[@]}" (not
-    # ${dry[@]:-}, which injects an empty-string argument when the array is
-    # empty and makes argparse fail).
+    # V2 dflash-hybrid, practical profiles (coding, long-context).
+    # balanced and the dflash-hybrid-2seq probe were dropped after
+    # measuring (2026-12-22, ~/benchmarks/muse-glimmer/vllm/): balanced
+    # was identical to baseline (prefix caching is the engine default),
+    # the 2seq probe was dominated by dflash-hybrid. A failed candidate
+    # is a recorded result (startup-failed, ...); only a runner crash
+    # fails the step. "${dry[@]}" (not ${dry[@]:-}, which injects an
+    # empty-string argument when the array is empty and makes argparse
+    # fail).
     "$VLLM_BM_BIN" "${dry[@]}" "${launcher_args[@]}" \
-        --profiles baseline,dflash-15,dflash-hybrid,dflash-hybrid-2seq,coding,long-context \
+        --profiles baseline,dflash-15,dflash-hybrid,coding,long-context \
         --suite "$SUITE"
 }
 
