@@ -9,6 +9,7 @@
   config,
   pkgs,
   lib,
+  myconfig,
   ...
 }:
 
@@ -449,68 +450,152 @@ in
       hardware.nvidia-container-toolkit.enable = lib.mkDefault true;
     }
   ];
-  config = {
-    environment.systemPackages = [
-      vllmQwen38_27B_NVFP4.vllmPkg
-      vllmQwen38_27B_MTP_NVFP4.vllmPkg
-      # vllmQwen36_27B_int4_AutoRound.vllmPkg
-      # vllmQwen36_27B_int4_AutoRound_Lorbus.vllmPkg
-      vllmQwen38_27B_NVFP4_Cuda.vllmPkg
-      vllmMuseGlimmer15_30B_NVFP4.vllmPkg
-    ];
-    services.llama-swap.settings.models =
-      vllmQwen38_27B_NVFP4.modelConfig
-      // vllmQwen38_27B_MTP_NVFP4.modelConfig
-      # // vllmQwen36_27B_int4_AutoRound.modelConfig
-      # // vllmQwen36_27B_int4_AutoRound_Lorbus.modelConfig
-      // vllmQwen38_27B_NVFP4_Cuda.modelConfig
-      // vllmMuseGlimmer15_30B_NVFP4.modelConfig;
+  # Boot-time deployment of the Muse-Glimmer vLLM container (what the
+  # `vllm-glimmer-*` specialisations on this host serve instead of the
+  # llama-server router). Runs the very same launcher as a manual
+  # invocation, as the regular user: Podman stays rootless, so the
+  # container, its image and the compilation caches live in the user's
+  # storage, not root's.
+  options.myconfig.ai.vllm.service = {
+    enable = lib.mkEnableOption "deploying the ${vllmMuseGlimmer15_30B_NVFP4.servedModelName} vLLM container as an always-on rootless-Podman systemd service on port ${toString vllmMuseGlimmer15_30B_NVFP4.port}";
+    profile = lib.mkOption {
+      type = lib.types.str;
+      default = "dflash-15";
+      description = ''
+        VLLM_PROFILE the service pins the Muse-Glimmer container to
+        (see the profile table in museGlimmerProfiles; inspect with
+        `vllm-dockerized-Muse-Glimmer-1.5-30B-NVFP4 --list-profiles`).
+      '';
+    };
+  };
 
-    # Pull specs declared next to the variants above (rather than in
-    # host.thing/default.nix) so a spec isn't silently left behind
-    # (and still downloaded) if its variant is ever dropped from this
-    # file. Only the enabled variants are listed; the commented-out
-    # ones would re-join here when re-enabled.
-    myconfig.ai.llmops.pull_models.models."/home/mhuber/models" = [
-      "unsloth/Qwen3.8-27B-NVFP4" # vllmQwen38_27B_NVFP4
-      "sakamakismile/Qwen3.8-27B-MTP-NVFP4" # vllmQwen38_27B_MTP_NVFP4
-      "gittensor-model-hub/Qwen3.8-27B-NVFP4-RTX5090" # vllmQwen38_27B_NVFP4_Cuda
-      "meta-models/Muse-Glimmer-1.5-30B-NVFP4" # vllmMuseGlimmer15_30B_NVFP4
-      # The DFlash-2 assistant checkpoint is intentionally NOT listed here:
-      # pull-models would fetch it for every host user even when no DFlash
-      # candidate is used. DFlash candidates fetch it on demand in the
-      # launcher (`hf download`) when the draft model is actually needed.
-    ];
-    home-manager.sharedModules = [
+  config = lib.mkMerge [
+    {
+      environment.systemPackages = [
+        vllmQwen38_27B_NVFP4.vllmPkg
+        vllmQwen38_27B_MTP_NVFP4.vllmPkg
+        # vllmQwen36_27B_int4_AutoRound.vllmPkg
+        # vllmQwen36_27B_int4_AutoRound_Lorbus.vllmPkg
+        vllmQwen38_27B_NVFP4_Cuda.vllmPkg
+        vllmMuseGlimmer15_30B_NVFP4.vllmPkg
+      ];
+      services.llama-swap.settings.models =
+        vllmQwen38_27B_NVFP4.modelConfig
+        // vllmQwen38_27B_MTP_NVFP4.modelConfig
+        # // vllmQwen36_27B_int4_AutoRound.modelConfig
+        # // vllmQwen36_27B_int4_AutoRound_Lorbus.modelConfig
+        // vllmQwen38_27B_NVFP4_Cuda.modelConfig
+        // vllmMuseGlimmer15_30B_NVFP4.modelConfig;
+
+      # Pull specs declared next to the variants above (rather than in
+      # host.thing/default.nix) so a spec isn't silently left behind
+      # (and still downloaded) if its variant is ever dropped from this
+      # file. Only the enabled variants are listed; the commented-out
+      # ones would re-join here when re-enabled.
+      myconfig.ai.llmops.pull_models.models."/home/mhuber/models" = [
+        "unsloth/Qwen3.8-27B-NVFP4" # vllmQwen38_27B_NVFP4
+        "sakamakismile/Qwen3.8-27B-MTP-NVFP4" # vllmQwen38_27B_MTP_NVFP4
+        "gittensor-model-hub/Qwen3.8-27B-NVFP4-RTX5090" # vllmQwen38_27B_NVFP4_Cuda
+        "meta-models/Muse-Glimmer-1.5-30B-NVFP4" # vllmMuseGlimmer15_30B_NVFP4
+        # The DFlash-2 assistant checkpoint is intentionally NOT listed here:
+        # pull-models would fetch it for every host user even when no DFlash
+        # candidate is used. DFlash candidates fetch it on demand in the
+        # launcher (`hf download`) when the draft model is actually needed.
+      ];
+      home-manager.sharedModules = [
+        {
+          # Per-user CLI for the Muse-Glimmer launcher (same store path as
+          # the systemPackages entry above, so no closure change):
+          # build-pkg-for-host.sh builds single home.packages entries, and
+          # benchmark-muse must be able to drive a launcher freshly built
+          # from the working tree (the installed one lags behind module
+          # edits until the next switch).
+          home.packages = [ vllmMuseGlimmer15_30B_NVFP4.vllmPkg ];
+          programs.aichat.settings.clients = [
+            {
+              type = "openai-compatible";
+              name = "vllm";
+              # Matches the port all CUDA vllm variants consolidated onto with
+              # the Podman/CDI migration.
+              api_base = "http://localhost:22545/v1";
+              models = [
+                { name = "Qwen3.8-27B-NVFP4"; }
+                { name = "Qwen3.8-27B-MTP-NVFP4"; }
+                # { name = "Qwen3.6-27B-int4-AutoRound"; }
+                # { name = "Qwen3.6-27B-int4-AutoRound-Lorbus"; }
+                # FP8 is the ROCm variant, served on its own port (22549); add
+                # a second client pointing at 22549 to reach it from aichat
+                # { name = "Qwen3.8-27B-FP8"; }
+                { name = "Qwen3.8-27B-NVFP4-RTX5090"; }
+                { name = "Muse-Glimmer-1.5-30B-NVFP4"; }
+              ];
+            }
+          ];
+        }
+      ];
+    }
+
+    # Boot-time deployment of the Muse-Glimmer container (what the
+    # `vllm-glimmer-*` specialisations on this host serve instead of the
+    # llama-server router). Same launcher and lifecycle as a manual
+    # invocation: Podman runs rootless under the regular user (the image
+    # must already be pulled or be pullable from the registry; unlike the
+    # NInfer launcher there is no in-script image build).
+    (lib.mkIf config.myconfig.ai.vllm.service.enable (
+      let
+        serviceProfile = config.myconfig.ai.vllm.service.profile;
+        # The served context is the profile's MAX_MODEL_LEN
+        # (dflash-hybrid and coding cap it at 80K; only dflash-15
+        # keeps the full 131K).
+        serviceContextWindow =
+          (vllmMuseGlimmer15_30B_NVFP4.resolvedProfile serviceProfile).maxModelLen or 131072;
+      in
       {
-        # Per-user CLI for the Muse-Glimmer launcher (same store path as
-        # the systemPackages entry above, so no closure change):
-        # build-pkg-for-host.sh builds single home.packages entries, and
-        # benchmark-muse must be able to drive a launcher freshly built
-        # from the working tree (the installed one lags behind module
-        # edits until the next switch).
-        home.packages = [ vllmMuseGlimmer15_30B_NVFP4.vllmPkg ];
-        programs.aichat.settings.clients = [
+        systemd.services.vllm-muse-glimmer = {
+          description = "vLLM Muse-Glimmer-1.5-30B-NVFP4 (rootless Podman)";
+          wantedBy = [ "multi-user.target" ];
+          wants = [ "nvidia-container-toolkit-cdi-generator.service" ];
+          after = [ "nvidia-container-toolkit-cdi-generator.service" ];
+          # Rootless Podman resolves its user runtime directory through
+          # XDG_RUNTIME_DIR, which a system unit does not set on its own.
+          # The user has linger enabled, so /run/user/<uid> exists at
+          # boot without a login session.
+          environment = {
+            XDG_RUNTIME_DIR = "/run/user/${toString config.users.users."${myconfig.user}".uid}";
+            VLLM_PROFILE = serviceProfile;
+          };
+          serviceConfig = {
+            User = myconfig.user;
+            # First start pulls the image and (for DFlash profiles) the
+            # assistant checkpoint on demand, so a cold machine can take
+            # tens of minutes before the endpoint answers.
+            ExecStart = "${vllmMuseGlimmer15_30B_NVFP4.vllmPkg}/bin/${vllmMuseGlimmer15_30B_NVFP4.containerName}";
+            Restart = "on-failure";
+            RestartSec = "10s";
+          };
+        };
+
+        # The provider name "vllm" matches the aichat client above; the
+        # model names are the --served-model-name list the launcher passes
+        # (container port 8000), addressed on the shared host port.
+        myconfig.ai.llmops.localModels = [
           {
-            type = "openai-compatible";
             name = "vllm";
-            # Matches the port all CUDA vllm variants consolidated onto with
-            # the Podman/CDI migration.
-            api_base = "http://localhost:22545/v1";
+            host = "localhost";
+            port = vllmMuseGlimmer15_30B_NVFP4.port;
             models = [
-              { name = "Qwen3.8-27B-NVFP4"; }
-              { name = "Qwen3.8-27B-MTP-NVFP4"; }
-              # { name = "Qwen3.6-27B-int4-AutoRound"; }
-              # { name = "Qwen3.6-27B-int4-AutoRound-Lorbus"; }
-              # FP8 is the ROCm variant, served on its own port (22549); add
-              # a second client pointing at 22549 to reach it from aichat
-              # { name = "Qwen3.8-27B-FP8"; }
-              { name = "Qwen3.8-27B-NVFP4-RTX5090"; }
-              { name = "Muse-Glimmer-1.5-30B-NVFP4"; }
+              {
+                name = vllmMuseGlimmer15_30B_NVFP4.servedModelName;
+                contextWindow = serviceContextWindow;
+              }
+              {
+                name = "localhost:${toString vllmMuseGlimmer15_30B_NVFP4.port}";
+                contextWindow = serviceContextWindow;
+              }
             ];
           }
         ];
       }
-    ];
-  };
+    ))
+  ];
 }
