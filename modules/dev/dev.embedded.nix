@@ -114,6 +114,7 @@ in
       openocd
       stlink
       dfu-util
+      probe-rs-tools
       nxp-linkserver
       teensy-udev-rules
       # JLink_Linux_V970_x86_64.tgz is currently unfetchable (segger.com
