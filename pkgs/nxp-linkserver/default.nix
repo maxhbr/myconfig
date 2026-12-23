@@ -4,9 +4,17 @@
 # NXP LinkServer — the MCUXpresso debug host daemon: launches GDB
 # servers for NXP probes (MCU-Link, LPC-Link2, OpenSDA) and their
 # CMSIS-DAP cores, plus `bootloader` and `winusb` subcommands. NXP
-# ships it only as a login-gated makeself .deb.bin download, hence
-# `requireFile`. See doc/TODOs/fill-nxp-linkserver-requirefile-hash.md
-# for how to obtain the file and fill in the real sha256.
+# ships it only as a login-gated makeself .deb.bin download, so the
+# installer cannot be fetched by a builder. The `installer` argument
+# accepts a pre-downloaded copy; when it is not supplied, requireFile
+# asks the user to add the file to the store (see
+# doc/TODOs/fill-nxp-linkserver-requirefile-hash.md).
+#
+# Layout inside the .deb (verified against 26.12.162): the payload
+# lives in usr/local/LinkServer_<version>/; `LinkServer` there is a
+# small ELF trampoline that execs dist/LinkServer, a PyInstaller
+# onefile bundle (self-contained _internal/, own python). udev rules
+# for the probes are in lib/udev/rules.d/85-linkserver_<version>.rules.
 {
   lib,
   stdenv,
@@ -14,24 +22,40 @@
   dpkg,
   autoPatchelfHook,
   makeWrapper,
-  libusb1,
-  udev,
   zlib,
-  ncurses5,
-  pcsclite,
+  glib,
+  gdk-pixbuf,
+  bzip2,
+  libusb1,
+  systemd,
+  cairo,
+  gnutls,
+  libidn2,
+  libtasn1,
+  fontconfig,
+  freetype,
+  libX11,
+  libXcursor,
+  libXrandr,
+  libXinerama,
+  libXi,
   dfu-util,
+  # optional: path to a pre-downloaded LinkServer_<version>.x86_64.deb.bin
+  installer ? null,
 }:
 stdenv.mkDerivation rec {
   pname = "nxp-linkserver";
-  version = "25.12.83";
+  version = "26.12.162";
 
-  src = requireFile {
-    name = "LinkServer_${version}.x86_64.deb.bin";
-    # Placeholder: replace with the hash of the manually downloaded file
-    # (see the TODO doc referenced at the top of this file).
-    sha256 = lib.fakeSha256;
-    url = "https://www.nxp.com/design/design-center/software/development-software/mcuxpresso-software-and-tools-/linkserver-for-microcontrollers:LINKERSERVER";
-  };
+  src =
+    if installer != null then
+      installer
+    else
+      requireFile {
+        name = "LinkServer_${version}.x86_64.deb.bin";
+        sha256 = "19nmd7zj3115gmj0fr3hnnd4y15rslvxy335gz0xwz0l2kj8jdm7";
+        url = "https://www.nxp.com/design/design-center/software/development-software/mcuxpresso-software-and-tools-/linkserver-for-microcontrollers:LINKERSERVER";
+      };
 
   nativeBuildInputs = [
     dpkg
@@ -39,18 +63,49 @@ stdenv.mkDerivation rec {
     makeWrapper
   ];
 
+  # The bundle carries its own python and most libs in _internal/,
+  # but the deb expects the host to provide glib/gdk-pixbuf (GUI
+  # wizards), bzip2 (python stdlib) and the X client libs (tkdnd).
   buildInputs = [
     stdenv.cc.cc.lib
-    libusb1
-    udev
     zlib
-    ncurses5
-    pcsclite
+    bzip2
+    # probe access: redlinkserv / rltool / lib{LPC,RDB}_Link.so
+    libusb1
+    systemd
+    # glib stack expected by the bundled gdk-pixbuf loaders and the
+    # GUI wizards (gnutls, tk, cairo)
+    glib
+    gdk-pixbuf
+    cairo
+    gnutls
+    libidn2
+    libtasn1
+    fontconfig
+    freetype
+    libX11
+    libXcursor
+    libXrandr
+    libXinerama
+    libXi
+  ];
+
+  # The tkinterdnd2 tkdnd plugin links X libs that are only used by the
+  # GUI wizards; keep the headless CLI usable without pulling all of X.
+  autoPatchelfIgnoreMissingDeps = [
+    "libX11*"
+    "libXcursor*"
+    "libXrandr*"
+    "libXinerama*"
+    "libXi*"
+    "libxcb*"
   ];
 
   unpackPhase = ''
     runHook preUnpack
     # The .deb.bin is a makeself archive; extract without executing it.
+    # It also carries LPCScrypt.deb and MCU-Link.deb, but only the
+    # LinkServer payload is installed here.
     sh "$src" --noexec --target ./extracted
     dpkg-deb -x ./extracted/LinkServer_*.deb ./unpacked
     runHook postUnpack
@@ -59,20 +114,21 @@ stdenv.mkDerivation rec {
   installPhase = ''
     runHook preInstall
 
+    payloadDir=$(echo unpacked/usr/local/LinkServer_*)
+
     mkdir -p $out/opt/LinkServer
     mkdir -p $out/bin
     mkdir -p $out/etc/udev/rules.d
 
-    cp -r unpacked/usr/local/LinkServer/* $out/opt/LinkServer/
+    cp -a "$payloadDir"/. $out/opt/LinkServer/
 
-    # Bundled udev rules for MCU-Link / LPC-Link2 / OpenSDA
+    # Bundled udev rules for the supported probes
     if [ -d "unpacked/lib/udev/rules.d" ]; then
       cp unpacked/lib/udev/rules.d/*.rules $out/etc/udev/rules.d/
-    elif [ -d "unpacked/etc/udev/rules.d" ]; then
-      cp unpacked/etc/udev/rules.d/*.rules $out/etc/udev/rules.d/
     fi
 
-    # LinkServer execs dfu-util and loads libusb/udev relative to itself
+    # $out/bin/LinkServer execs the opt/ tree; dfu-util is required by
+    # the deb's Depends and used for MCU-Link probe firmware updates.
     makeWrapper $out/opt/LinkServer/LinkServer $out/bin/LinkServer \
       --prefix PATH : ${lib.makeBinPath [ dfu-util ]}
 
