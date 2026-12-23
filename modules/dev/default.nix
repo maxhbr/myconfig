@@ -33,12 +33,14 @@ in
     ./dev.envs.nix
     ./dev.go.nix
     ./dev.haskell
+    ./dev.lazygit.nix
     ./dev.network.nix
     ./dev.nodejs.nix
     ./dev.python.nix
     ./dev.ruby.nix
     ./dev.rust.nix
     ./dev.tex.nix
+    ./dev.yazi.nix
   ];
   config = {
     myconfig.dev.enable =
