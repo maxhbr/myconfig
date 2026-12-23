@@ -210,25 +210,9 @@ in
       # full system rebuild.
       services.llama-swap.settings.models = hyperflareMuseGlimmer.modelConfig;
 
-      # Publish the Hyperflare endpoint through the same localModels registry
-      # the vLLM/NInfer variants use (provider "hyperflare" on the shared
-      # port 22550). Inert until a Hyperflare container is actually serving.
-      myconfig.ai.llmops.localModels = [
-        {
-          name = "hyperflare";
-          host = "localhost";
-          port = hyperflarePort;
-          models = [
-            {
-              # Default profile's shared KV capacity (524288). The
-              # exl3-dflash-nvfp4-256k profile lowers --kv-cache-limit
-              # to 262144 at launch (same exported core).
-              name = "Muse-Glimmer-1.5-30B";
-              contextWindow = 524288;
-            }
-          ];
-        }
-      ];
+      # The Hyperflare endpoint is published through the host
+      # llama-swap front door (../myconfig.ai.llmops.llama-swap.nix)
+      # from its llama-swap modelConfig entry, not on its baked port.
 
       home-manager.sharedModules = [
         {

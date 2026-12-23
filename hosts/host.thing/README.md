@@ -36,6 +36,7 @@ because each owns its GPU + port.
 |---|---|---|---|---|
 | llama-server router (`rtx5090`) | 33656 | CUDA0 (RTX 5090) | host systemd (`services.llama-cpp`) | `myconfig.ai.llmops.llama-cpp/default.nix` (`rtx-llama-cpp-config`, `serviceVariant = "llama-server"`) |
 | llama-swap (`gfx1151`) | 33657 | Vulkan0/ROCm0 (iGPU) | **NixOS container** `llama-cpp-33657` | same file (`gfx-llama-cpp-config`, `serviceVariant = "llama-swap"`) |
+| llama-swap front door (container engines) | 33658 | CUDA0 + ROCm0 (per group) | host systemd (`services.llama-swap`, as `mhuber`) | `myconfig.ai.llmops.llama-swap.nix` |
 | container launchers (vllm / ninfer / sglang / hyperflare) | 22545 (CUDA), 22549 (ROCm), 22550 (Hyperflare) | see below | rootless podman, hand-launched | `myconfig.ai.vllm/`, `myconfig.ai.ninfer/`, `myconfig.ai.sglang/` |
 
 ### 1. Host llama-server router — port 33656 (`rtx5090`)
@@ -74,7 +75,18 @@ mainline build loads the Kolibri-1.1 layout. The fork has no Vulkan
 every other swap entry); it is also excluded from the rtx INI router
 (the 74.4 GiB Q8_0 weights do not fit the RTX 5090).
 
-### 3. Container engine launchers — ports 22545 / 22549
+### 3. Host llama-swap front door — port 33658 (`myconfig.ai.llmops.llama-swap.nix`)
+
+A host `llama-swap` (`services.llama-swap`, loopback, running as
+`mhuber` so the rootless-Podman launchers work) fronts the vLLM /
+NInfer / Hyperflare containers. Each factory's `modelConfig` entry
+passes llama-swap's `${PORT}` macro as the launcher's host-port
+argument and proxies to `127.0.0.1:${PORT}`; groups swap one CUDA
+backend at a time while ROCm models run independently on the iGPU.
+Published to litellm as providers **`vllm`**, **`ninfer`** and
+**`hyperflare`** (keys like `vllm:Qwen3.8-27B-NVFP4`, plus bare
+aliases). Disabled when an always-on specialisation service takes
+22545 directly (section 4).
 
 vLLM, NInfer and SGLang run as rootless **podman** containers,
 started by hand via generated wrapper binaries (no systemd unit
@@ -92,32 +104,11 @@ variants (Nex-N2.5-mini, Qwen3.8-27B-FP8) share 22549 on the iGPU.
 | `vllm-dockerized-Nex-N2.5-mini-ROCm`, `-Qwen3.8-27B-FP8-ROCm` | 22549 | iGPU (`/dev/kfd`, `/dev/dri`) | `docker.io/rocm/vllm:rocm7.13.0_gfx1151_...` |
 | `hyperflare` CLI (`hyperflare-dockerized-Muse-Glimmer-*` profiles) | 22550 | RTX 5090 (CDI) | locally built `localhost/myconfig-hyperflare-{export,runtime}:<tag>` (see `myconfig.ai.vllm/hyperflare/README.md`) |
 
-Clients reach them **directly** on the container port
-(`{ port = 22545; }` in `myconfig.ai.llmops.localModels` → the
-`localhost:22545` model in litellm/pi/aichat) — whichever container
-is currently running answers. The litellm model aliases
-(`vllm:hermes`, `vllm:opencode`, …) expect this port.
-
-### Known-broken: `llama-swap.service` on the host
-
-`systemctl status llama-swap.service` shows
-`Loaded: bad-setting — Service has no ExecStart=`:
-
-- `services.llama-swap.enable` is **false** on the host (the iGPU
-  llama-swap lives in the container; the host GGUF backend is the
-  llama-server router). The nixpkgs upstream module defines
-  `ExecStart` only under `mkIf cfg.enable`.
-- But `myconfig.ai.vllm/default.nix` unconditionally declares
-  `systemd.services.llama-swap.{wants,after}` (podman + NVIDIA CDI
-  start deps for the container launchers), which materialises a
-  bare unit with only `Wants=`/`After=` — systemd refuses to load
-  it. Nothing references it, so it is inert.
-- Likewise inert: the `services.llama-swap.settings.models` proxy
-  entries (vllm/ninfer `modelConfig`) — written for a host
-  llama-swap front door on 22545 that no longer exists; the
-  container launchers are addressed directly instead.
-
-These are documented, not yet fixed.
+Clients reach them through the llama-swap front door on 33658
+(`vllm:*` / `ninfer:*` / `hyperflare:*` keys in litellm), which
+starts the matching container on demand. Manual launcher runs
+still bind their baked port directly (22545 CUDA / 22549 ROCm /
+22550 Hyperflare) and bypass the front door.
 
 ### 4. vLLM specialisations — always-on Muse-Glimmer on port 22545
 
