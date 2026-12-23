@@ -46,7 +46,7 @@ let
 
   # --- HF profiles (measured 2026-12-22, RTX 5090, suite standard) ---------
   # exl3-plain (HF0): 87.4 decode / 86.7 e2e tok/s.
-  # exl3-dflash-nvfp4 (HF1): 182.6 decode / 104.6 e2e tok/s — adopted default.
+  # exl3-dflash-nvfp4 (HF1): 182.6 decode / 104.6 e2e tok/s at 128K — adopted default (now served with a 512K shared KV pool, unmeasured).
   # HF2/HF3 (unverifiable MXFP8 drafter) and HF4/HF5 (experimental native
   # NVFP4, upstream PR #571) were pruned: they never produced numbers and
   # their guards could not be lifted with in-repo information.
@@ -73,7 +73,7 @@ let
 
     # HF1 — EXL3 4.0 + DFlash-2 NVFP4 (official assistant; adopted default)
     "exl3-dflash-nvfp4" = {
-      description = "HF1: EXL3 4.0 bpw + official NVFP4 DFlash-2 assistant, 15 draft tokens, 16 graph budget";
+      description = "HF1: EXL3 4.0 bpw + official NVFP4 DFlash-2 assistant, 15 draft tokens, 16 graph budget, 512K shared KV";
       purpose = "Official quantized assistant; primary recommended speculative configuration";
       group = "hyperflare";
       groupLabel = "Hyperflare";
@@ -86,16 +86,21 @@ let
       speculativeGraphBudget = 16;
       adaptiveVerification = false;
       exportMode = "mtp";
+      # Serving-only (not part of the exported core's identity): the
+      # 512K pool reuses the core exported for the 128K profile.
+      contextLength = 524288;
+      kvCacheLimit = 524288;
     };
 
-    # HF1-256k — HF1 with a doubled shared KV pool. contextLength and
+    # HF1-256k — HF1 with a 256K shared KV pool (half the default's).
+    # contextLength and
     # kvCacheLimit are serving-only (not part of the exported core's
     # identity), so this reuses the exl3-dflash-nvfp4 core: no
     # re-export. The pool is shared across maxConcurrency sequences,
     # so 262144 is a total budget, not a per-request guarantee.
     "exl3-dflash-nvfp4-256k" = {
       description = "HF1-256k: EXL3 4.0 bpw + official NVFP4 DFlash-2 assistant, 15 draft tokens, 16 graph budget, 256K shared KV";
-      purpose = "Long-context variant of the adopted default; only the shared KV pool grows, the exported core is shared";
+      purpose = "Intermediate-KV variant of the adopted default; only the shared KV pool differs, the exported core is shared";
       group = "hyperflare";
       groupLabel = "Hyperflare";
       parent = "exl3-dflash-nvfp4";
@@ -115,7 +120,7 @@ let
     hostBindAddress = "127.0.0.1";
     gpu = 0;
     gpuArchitecture = "sm120";
-    contextLength = 131072;
+    contextLength = 524288;
     maxConcurrency = 8;
     kvCacheDtype = "fp8";
     defaultProfile = "exl3-dflash-nvfp4";
@@ -215,11 +220,11 @@ in
           port = hyperflarePort;
           models = [
             {
-              # Default profile's shared KV capacity (131072). The
-              # exl3-dflash-nvfp4-256k profile raises --kv-cache-limit
+              # Default profile's shared KV capacity (524288). The
+              # exl3-dflash-nvfp4-256k profile lowers --kv-cache-limit
               # to 262144 at launch (same exported core).
               name = "Muse-Glimmer-1.5-30B";
-              contextWindow = 131072;
+              contextWindow = 524288;
             }
           ];
         }
