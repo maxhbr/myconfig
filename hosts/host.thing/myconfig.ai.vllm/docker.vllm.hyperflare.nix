@@ -22,6 +22,7 @@
   config,
   pkgs,
   lib,
+  myconfig,
   ...
 }:
 
@@ -33,6 +34,9 @@ let
   # $HOME/.cache/hyperflare (persisted via myconfig.persistence.cache-directories)
   # and can be redirected with HYPERFLARE_STORAGE_DIR.
   hyperflarePort = 22550;
+  # Host port the always-on service (myconfig.ai.hyperflare.service)
+  # takes over: the shared CUDA port the vLLM/NInfer services use.
+  hyperflareServicePort = 22545;
 
   # --- Checkpoints (reuse existing /models downloads where possible) -------
   exl3ModelHostPath = "/models/aktor-lab-Muse-Glimmer-1.5-30B-EXL3-4.0bpw";
@@ -150,55 +154,145 @@ in
     }
   ];
 
-  config = {
-    # Per-user CLI tools (mhuber) instead of environment.systemPackages:
-    # build-pkg-for-host.sh builds a single entry of home.packages, so this
-    # placement enables building/testing the hyperflare tooling without a
-    # full system rebuild.
-    services.llama-swap.settings.models = hyperflareMuseGlimmer.modelConfig;
+  # Boot-time deployment of the Muse-Glimmer Hyperflare container (what
+  # the `hyperflare-glimmer-*` specialisation on this host serves instead
+  # of the llama-server router). Runs the very same profile launcher as
+  # a manual invocation, as the regular user: Podman stays rootless, so
+  # the container, its image and the exported cores live in the user's
+  # storage, not root's.
+  options.myconfig.ai.hyperflare.service = {
+    enable = lib.mkEnableOption "deploying the ${museGlimmerHyperflareBase.containerName} Hyperflare container as an always-on rootless-Podman systemd service on port ${toString hyperflareServicePort}";
+    profile = lib.mkOption {
+      type = lib.types.str;
+      default = "exl3-dflash-nvfp4";
+      description = ''
+        Profile the service pins the Muse-Glimmer container to
+        (see museGlimmerHyperflareProfiles; inspect with
+        `hyperflare list-profiles`).
+      '';
+    };
+    port = lib.mkOption {
+      type = lib.types.port;
+      default = hyperflareServicePort;
+      description = ''
+        Host port the service binds the container to (HOST_PORT).
+        Defaults to the shared CUDA port the vLLM/NInfer services
+        use, so only one of them can run at a time.
+      '';
+    };
+  };
 
-    # Publish the Hyperflare endpoint through the same localModels registry
-    # the vLLM/NInfer variants use (provider "hyperflare" on the shared
-    # port 22550). Inert until a Hyperflare container is actually serving.
-    myconfig.ai.llmops.localModels = [
+  config = lib.mkMerge [
+    {
+      # Per-user CLI tools (mhuber) instead of environment.systemPackages:
+      # build-pkg-for-host.sh builds a single entry of home.packages, so this
+      # placement enables building/testing the hyperflare tooling without a
+      # full system rebuild.
+      services.llama-swap.settings.models = hyperflareMuseGlimmer.modelConfig;
+
+      # Publish the Hyperflare endpoint through the same localModels registry
+      # the vLLM/NInfer variants use (provider "hyperflare" on the shared
+      # port 22550). Inert until a Hyperflare container is actually serving.
+      myconfig.ai.llmops.localModels = [
+        {
+          name = "hyperflare";
+          host = "localhost";
+          port = hyperflarePort;
+          models = [
+            {
+              # Default profile's shared KV capacity (exl3-plain: 131072). The
+              # 256K profile raises --kv-cache-limit to 262144 at launch.
+              name = "Muse-Glimmer-1.5-30B";
+              contextWindow = 131072;
+            }
+          ];
+        }
+      ];
+
+      home-manager.sharedModules = [
+        {
+          home.packages = [
+            hyperflareMuseGlimmer.hyperflarePkg
+            hyperflareBuildImages
+            benchmarkHyperflare
+          ]
+          ++ profileLauncherList;
+
+          # Persist exported cores / manifests / caches across reboots (same
+          # mechanism as .cache/llama.cpp and .cache/huggingface).
+          myconfig.persistence.cache-directories = [ ".cache/hyperflare/" ];
+          programs.aichat.settings.clients = [
+            {
+              type = "openai-compatible";
+              name = "hyperflare";
+              api_base = "http://localhost:${toString hyperflarePort}/v1";
+              models = [
+                { name = "Muse-Glimmer-1.5-30B"; }
+              ];
+            }
+          ];
+        }
+      ];
+    }
+
+    # Boot-time deployment of the Muse-Glimmer container (what the
+    # `hyperflare-glimmer-*` specialisation on this host serves instead
+    # of the llama-server router). Same launcher and lifecycle as a
+    # manual invocation: Podman runs rootless under the regular user.
+    # Unlike the vLLM/NInfer launchers there is no in-script image
+    # build or export, so the runtime image and the profile's exported
+    # core must already exist (`hyperflare-build-images`, then
+    # `hyperflare run <profile>` once); `serve` refuses to start
+    # without them.
+    (lib.mkIf config.myconfig.ai.hyperflare.service.enable (
+      let
+        serviceProfile = config.myconfig.ai.hyperflare.service.profile;
+        servicePort = config.myconfig.ai.hyperflare.service.port;
+        launcherName = "hyperflare-${museGlimmerHyperflareBase.containerName}-${serviceProfile}";
+      in
       {
-        name = "hyperflare";
-        host = "localhost";
-        port = hyperflarePort;
-        models = [
-          {
-            # Default profile's shared KV capacity (exl3-plain: 131072). The
-            # 256K profile raises --kv-cache-limit to 262144 at launch.
-            name = "Muse-Glimmer-1.5-30B";
-            contextWindow = 131072;
-          }
-        ];
-      }
-    ];
+        systemd.services.hyperflare-muse-glimmer = {
+          description = "Hyperflare Muse-Glimmer-1.5-30B (${serviceProfile}, rootless Podman)";
+          wantedBy = [ "multi-user.target" ];
+          wants = [ "nvidia-container-toolkit-cdi-generator.service" ];
+          after = [ "nvidia-container-toolkit-cdi-generator.service" ];
+          # Rootless Podman resolves its user runtime directory through
+          # XDG_RUNTIME_DIR, which a system unit does not set on its own.
+          # The user has linger enabled, so /run/user/<uid> exists at
+          # boot without a login session.
+          environment = {
+            XDG_RUNTIME_DIR = "/run/user/${toString config.users.users."${myconfig.user}".uid}";
+            # HOST_PORT overrides the profile's base port (22550) so the
+            # service takes over the shared CUDA port.
+            HOST_PORT = toString servicePort;
+          };
+          serviceConfig = {
+            User = myconfig.user;
+            ExecStart = "${hyperflareMuseGlimmer.profileLaunchers.${serviceProfile}}/bin/${launcherName} serve";
+            Restart = "on-failure";
+            RestartSec = "10s";
+          };
+        };
 
-    home-manager.sharedModules = [
-      {
-        home.packages = [
-          hyperflareMuseGlimmer.hyperflarePkg
-          hyperflareBuildImages
-          benchmarkHyperflare
-        ]
-        ++ profileLauncherList;
-
-        # Persist exported cores / manifests / caches across reboots (same
-        # mechanism as .cache/llama.cpp and .cache/huggingface).
-        myconfig.persistence.cache-directories = [ ".cache/hyperflare/" ];
-        programs.aichat.settings.clients = [
+        # Provider "rtx5090" + the profile launcher's name make LiteLLM
+        # expose this as `rtx5090:hyperflare-dockerized-Muse-Glimmer-<profile>`
+        # (model_name = "<provider>:<model>" in services.litellm). The
+        # localModels model name is forwarded upstream as `model`, so it
+        # must be a name `flare` accepts for the exported core.
+        myconfig.ai.llmops.localModels = [
           {
-            type = "openai-compatible";
-            name = "hyperflare";
-            api_base = "http://localhost:${toString hyperflarePort}/v1";
+            name = "rtx5090";
+            host = "localhost";
+            port = servicePort;
             models = [
-              { name = "Muse-Glimmer-1.5-30B"; }
+              {
+                name = "hyperflare-dockerized-Muse-Glimmer-${serviceProfile}";
+                contextWindow = museGlimmerHyperflareBase.contextLength;
+              }
             ];
           }
         ];
       }
-    ];
-  };
+    ))
+  ];
 }

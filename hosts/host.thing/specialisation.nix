@@ -119,5 +119,28 @@
       };
     };
 
+    # Replace the host's llama-server router on the RTX 5090
+    # (`services.llama-cpp`, port 33656) with the always-on Hyperflare
+    # Muse-Glimmer container (myconfig.ai.hyperflare.service, port
+    # 22545), pinned to the exl3-dflash-nvfp4 profile — the same
+    # `HOST_PORT=22545 hyperflare-hyperflare-dockerized-Muse-Glimmer-exl3-dflash-nvfp4 serve`
+    # a manual launch runs. Both bind CUDA0, so only one of them can
+    # run at a time; the specialisation stops the router and lets the
+    # container own the GPU instead. LiteLLM publishes it as
+    # `rtx5090:hyperflare-dockerized-Muse-Glimmer-exl3-dflash-nvfp4`.
+    # The ad-hoc home-manager hyperflare launchers stay available;
+    # like a manual launch, they just fail while the container holds
+    # the card.
+    hyperflare-glimmer-exl3-dflash-nvfp4 = {
+      inheritParentConfig = true;
+      configuration = {
+        myconfig.ai.llmops.llama-cpp.serviceVariant = lib.mkForce null;
+        myconfig.ai.hyperflare.service = {
+          enable = true;
+          profile = "exl3-dflash-nvfp4";
+        };
+      };
+    };
+
   };
 }
