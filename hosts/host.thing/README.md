@@ -119,6 +119,28 @@ is currently running answers. The litellm model aliases
 
 These are documented, not yet fixed.
 
+### 4. vLLM specialisations — always-on Muse-Glimmer on port 22545
+
+The `vllm-glimmer-dflash-hybrid` and `vllm-glimmer-coding`
+specialisations (`specialisation.nix`) replace the llama-server
+router with the Muse-Glimmer vLLM container, pinned to one
+benchmark profile via `myconfig.ai.vllm.service.profile`
+(VLLM_PROFILE in the `vllm-muse-glimmer` systemd unit — rootless
+Podman as `mhuber`, same launcher as a manual invocation). Both
+bind CUDA0, so the router service is stopped in the specialisation
+(`serviceVariant = null`); the ad-hoc `llama-server_CUDA0_*`
+wrappers and the other 22545 launchers stay available but fail
+while the container holds the card. Activate with:
+
+```
+sudo /run/current-system/specialisation/vllm-glimmer-dflash-hybrid/bin/switch-to-configuration test
+```
+
+The endpoint is published as provider **`vllm`** (models
+`vllm:Muse-Glimmer-1.5-30B-NVFP4`, `vllm:localhost:22545`);
+`contextWindow` follows the profile's `maxModelLen` (80K for both
+retained profiles).
+
 ## Other AI services
 
 | Service | Port | Notes |

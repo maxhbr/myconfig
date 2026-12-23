@@ -129,8 +129,8 @@ let
       recipeRevision ? "e9ca40c4",
       runtimeRepo ? "https://github.com/NVIDIA/hyperflare-inference.git",
       runtimeRevision ? "fa06ae29d",
-      cudaDevelImage ? "nvidia/cuda:12.8.1-devel-ubuntu24.04",
-      cudaRuntimeImage ? "nvidia/cuda:12.8.1-runtime-ubuntu24.04",
+      cudaDevelImage ? "nvidia/cuda:13.2.0-devel-ubuntu24.04",
+      cudaRuntimeImage ? "nvidia/cuda:13.2.0-runtime-ubuntu24.04",
       torchCudaArchList ? "12.0",
       exportExtraArgs ? [ ],
       runtimeExtraArgs ? [ ],
@@ -140,7 +140,22 @@ let
       extraConfig ? { },
     }:
     let
-      containerDir = ./.;
+      # Podman build context as a self-contained store path. The wrapper
+      # embeds CONTEXT_DIR, so the context must be a real runtime
+      # dependency: builtins.toString on a plain path (./.) yields a
+      # context-free string and the flake-source store copy is not kept
+      # on this host when the wrapper builds on a remote builder. The
+      # Containerfile only consumes Containerfile + export.py from the
+      # context; contents (and thus defsHash/image tag) stay identical.
+      # The io_uring seccomp profile rides along so the launcher can pass
+      # it to podman (see hyperflare.sh).
+      containerContext = pkgs.runCommand "hyperflare-container-context" { } ''
+        mkdir -p $out
+        cp ${./Containerfile} $out/Containerfile
+        cp ${./export.py} $out/export.py
+        cp ${./seccomp-io-uring.json} $out/seccomp-io-uring.json
+      '';
+      containerDir = containerContext;
       defsHash = builtins.substring 0 8 (
         builtins.hashString "sha256" (
           builtins.concatStringsSep "\n" [

@@ -17,8 +17,11 @@
 # Build args are intentionally overridable: verify the CUDA base tags and the
 # upstream revisions against the current upstream state before relying on them.
 
-ARG CUDA_DEVEL_IMAGE=nvidia/cuda:12.8.1-devel-ubuntu24.04
-ARG CUDA_RUNTIME_IMAGE=nvidia/cuda:12.8.1-runtime-ubuntu24.04
+# CUDA 13.2 matches the recipe/runtime pins (torch cu132, upstream CI's
+# cuda-minimal-build-13-2). CUDA 12.8's ptxas rejects the recipe's
+# Blackwell PTX (256-bit vector loads, combined eviction-priority hints).
+ARG CUDA_DEVEL_IMAGE=nvidia/cuda:13.2.0-devel-ubuntu24.04
+ARG CUDA_RUNTIME_IMAGE=nvidia/cuda:13.2.0-runtime-ubuntu24.04
 ARG RECIPE_REPO=https://github.com/aktor-lab/hyperflare-recipes.git
 ARG RECIPE_BRANCH=feat/muse-glimmer-1p5-exl3-unified
 ARG RECIPE_REVISION=e9ca40c4
@@ -46,6 +49,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
         ninja-build \
         pkg-config \
         libcurl4-openssl-dev \
+        libssl-dev \
+        liburing-dev \
+        protobuf-compiler \
     && rm -rf /var/lib/apt/lists/*
 
 # uv is installed during the image build; uv sync uses the recipe repo's
@@ -67,6 +73,11 @@ RUN git clone "${RECIPE_REPO}" /opt/hyperflare-recipes \
 RUN git clone "${RUNTIME_REPO}" /opt/hyperflare-inference \
     && git -C /opt/hyperflare-inference checkout --detach "${RUNTIME_REVISION}" \
     && git -C /opt/hyperflare-inference rev-parse HEAD > /opt/hyperflare-inference/.hyperflare-revision
+
+# GitHub's git smart HTTP serves 103 Early Hints, which libgit2 (cargo's
+# default fetch path) treats as a hard error; fetch git deps via the git
+# CLI instead (its libcurl stack skips 1xx informational responses).
+ENV CARGO_NET_GIT_FETCH_WITH_CLI=true
 
 WORKDIR /opt/hyperflare-recipes
 RUN if [ -f uv.lock ]; then uv sync --locked; else uv sync; fi
@@ -117,6 +128,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 RUN curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
     | sh -s -- -y --profile minimal --default-toolchain "${RUSTUP_TOOLCHAIN}"
 ENV PATH="/root/.cargo/bin:${PATH}"
+ENV CARGO_NET_GIT_FETCH_WITH_CLI=true
 
 RUN git clone "${RUNTIME_REPO}" /opt/hyperflare-inference \
     && git -C /opt/hyperflare-inference checkout --detach "${RUNTIME_REVISION}" \

@@ -22,6 +22,7 @@
   config,
   pkgs,
   lib,
+  myconfig,
   ...
 }:
 
@@ -33,18 +34,24 @@ let
   # $HOME/.cache/hyperflare (persisted via myconfig.persistence.cache-directories)
   # and can be redirected with HYPERFLARE_STORAGE_DIR.
   hyperflarePort = 22550;
+  # Host port the always-on service (myconfig.ai.hyperflare.service)
+  # takes over: the shared CUDA port the vLLM/NInfer services use.
+  hyperflareServicePort = 22545;
 
   # --- Checkpoints (reuse existing /models downloads where possible) -------
   exl3ModelHostPath = "/models/aktor-lab-Muse-Glimmer-1.5-30B-EXL3-4.0bpw";
   exl3ModelHfRepo = "aktor-lab/Muse-Glimmer-1.5-30B-EXL3-4.0bpw";
   assistantHostPath = "/models/meta-models-Muse-Glimmer-1.5-30B-NVFP4-assistant";
   assistantHfRepo = "meta-models/Muse-Glimmer-1.5-30B-NVFP4-assistant";
-  nvfp4ModelHostPath = "/models/meta-models-Muse-Glimmer-1.5-30B-NVFP4";
-  nvfp4ModelHfRepo = "meta-models/Muse-Glimmer-1.5-30B-NVFP4";
 
-  # --- HF0–HF5 profile definitions ------------------------------------------
+  # --- HF profiles (measured 2026-12-22, RTX 5090, suite standard) ---------
+  # exl3-plain (HF0): 87.4 decode / 86.7 e2e tok/s.
+  # exl3-dflash-nvfp4 (HF1): 182.6 decode / 104.6 e2e tok/s at 128K — adopted default (now served with a 512K shared KV pool, unmeasured).
+  # HF2/HF3 (unverifiable MXFP8 drafter) and HF4/HF5 (experimental native
+  # NVFP4, upstream PR #571) were pruned: they never produced numbers and
+  # their guards could not be lifted with in-repo information.
   museGlimmerHyperflareProfiles = {
-    # HF0 — EXL3 4.0 plain (baseline, no MTP / no assistant)
+    # HF0 — EXL3 4.0 plain (reference, no MTP / no assistant)
     "exl3-plain" = {
       description = "HF0: EXL3 4.0 bpw plain, 128K ctx, 8 concurrency, FP8 KV, no speculative decoding";
       purpose = "Hyperflare baseline: ordinary decoding throughput and runtime memory";
@@ -64,9 +71,9 @@ let
       kvCacheDtype = "fp8";
     };
 
-    # HF1 — EXL3 4.0 + DFlash-2 NVFP4 (official assistant)
+    # HF1 — EXL3 4.0 + DFlash-2 NVFP4 (official assistant; adopted default)
     "exl3-dflash-nvfp4" = {
-      description = "HF1: EXL3 4.0 bpw + official NVFP4 DFlash-2 assistant, 15 draft tokens, 16 graph budget";
+      description = "HF1: EXL3 4.0 bpw + official NVFP4 DFlash-2 assistant, 15 draft tokens, 16 graph budget, 512K shared KV";
       purpose = "Official quantized assistant; primary recommended speculative configuration";
       group = "hyperflare";
       groupLabel = "Hyperflare";
@@ -79,75 +86,26 @@ let
       speculativeGraphBudget = 16;
       adaptiveVerification = false;
       exportMode = "mtp";
+      # Serving-only (not part of the exported core's identity): the
+      # 512K pool reuses the core exported for the 128K profile.
+      contextLength = 524288;
+      kvCacheLimit = 524288;
     };
 
-    # HF2 — EXL3 4.0 + DFlash-2 MXFP8 (high-performance candidate)
-    "exl3-dflash-mxfp8" = {
-      description = "HF2: EXL3 4.0 bpw + DFlash-2 MXFP8 drafter, 15 draft tokens, 16 graph budget";
-      purpose = "Maximum single-user generation performance (reported high-perf RTX 5090 config)";
+    # HF1-256k — HF1 with a 256K shared KV pool (half the default's).
+    # contextLength and
+    # kvCacheLimit are serving-only (not part of the exported core's
+    # identity), so this reuses the exl3-dflash-nvfp4 core: no
+    # re-export. The pool is shared across maxConcurrency sequences,
+    # so 262144 is a total budget, not a per-request guarantee.
+    "exl3-dflash-nvfp4-256k" = {
+      description = "HF1-256k: EXL3 4.0 bpw + official NVFP4 DFlash-2 assistant, 15 draft tokens, 16 graph budget, 256K shared KV";
+      purpose = "Intermediate-KV variant of the adopted default; only the shared KV pool differs, the exported core is shared";
       group = "hyperflare";
       groupLabel = "Hyperflare";
       parent = "exl3-dflash-nvfp4";
-      drafterMode = "online_mxfp8";
-      drafterPrecision = "online_mxfp8";
-      # The upstream `install.sh --drafter mxfp8` preparation details are not
-      # in the repository checkout; do not silently substitute the NVFP4
-      # drafter. Requires the verified Ignition flags via
-      # HYPERFLARE_EXPORT_EXTRA_ARGS_JSON (see README).
-      unverifiedDrafter = true;
-      unverifiedReason = "online_mxfp8 drafter preparation (install.sh --drafter mxfp8) is not documented in-repo; --drafter mxfp8 is not assumed to be an ignition flag. Provide verified exportExtraArgs.";
-    };
-
-    # HF3 — EXL3 4.0 + DFlash-2 MXFP8, 256K context
-    "exl3-dflash-mxfp8-256k" = {
-      description = "HF3: HF2 with 256K context";
-      purpose = "Community RTX 5090 256K context configuration; long-context prefill and agent workloads";
-      group = "hyperflare";
-      groupLabel = "Hyperflare";
-      parent = "exl3-dflash-mxfp8";
       contextLength = 262144;
-    };
-
-    # HF4 — Native Meta NVFP4 (experimental compatibility candidate)
-    "nvfp4-plain" = {
-      description = "HF4 (experimental): native meta-models NVFP4 target, no assistant, 128K ctx";
-      purpose = "Compare Hyperflare vs vLLM with identical target weights";
-      group = "hyperflare-experimental";
-      groupLabel = "Hyperflare (experimental)";
-      parent = null;
-      modelHostPath = nvfp4ModelHostPath;
-      modelHfRepo = nvfp4ModelHfRepo;
-      servedModelName = "Muse-Glimmer-1.5-30B-NVFP4";
-      quantization = "nvfp4";
-      drafterMode = "none";
-      draftTokens = 0;
-      speculativeGraphBudget = 0;
-      adaptiveVerification = false;
-      exportMode = "no-mtp";
-      contextLength = 131072;
-      maxConcurrency = 8;
-      kvCacheDtype = "fp8";
-      experimental = true;
-      blockedReason = "Native NVFP4 Hyperflare recipe is upstream PR #571 (targets Muse Glimmer 1.5 NVFP4 + DFlash-2 on DGX Spark); SM120/RTX 5090 compatibility unverified. Requires verified recipe/runtime revision overrides.";
-    };
-
-    # HF5 — Native Meta NVFP4 + DFlash-2 (experimental compatibility candidate)
-    "nvfp4-dflash" = {
-      description = "HF5 (experimental): native meta-models NVFP4 target + official DFlash-2 assistant, 15 draft tokens";
-      purpose = "Compare equivalent native quantization + assistant against the vLLM deployment";
-      group = "hyperflare-experimental";
-      groupLabel = "Hyperflare (experimental)";
-      parent = "nvfp4-plain";
-      assistantHostPath = assistantHostPath;
-      assistantHfRepo = assistantHfRepo;
-      drafterMode = "nvfp4";
-      drafterPrecision = "W4A16_NVFP4";
-      draftTokens = 15;
-      speculativeGraphBudget = 16;
-      adaptiveVerification = false;
-      exportMode = "mtp";
-      experimental = true;
-      blockedReason = "Depends on the unverified native NVFP4 Hyperflare recipe (upstream PR #571, DGX Spark); RTX 5090 SM120 compatibility unconfirmed. Requires verified recipe/runtime revision overrides.";
+      kvCacheLimit = 262144;
     };
   };
 
@@ -162,10 +120,10 @@ let
     hostBindAddress = "127.0.0.1";
     gpu = 0;
     gpuArchitecture = "sm120";
-    contextLength = 131072;
+    contextLength = 524288;
     maxConcurrency = 8;
     kvCacheDtype = "fp8";
-    defaultProfile = "exl3-plain";
+    defaultProfile = "exl3-dflash-nvfp4";
     profiles = museGlimmerHyperflareProfiles;
     extraConfig = {
       aliases = [
@@ -173,8 +131,6 @@ let
         "hyperflare:glimmer"
         "hyperflare:glimmer-plain"
         "hyperflare:glimmer-nvfp4"
-        "hyperflare:glimmer-mxfp8"
-        "hyperflare:glimmer-256k"
       ];
     };
   };
@@ -218,51 +174,159 @@ in
     }
   ];
 
-  config = {
-    environment.systemPackages = [
-      hyperflareMuseGlimmer.hyperflarePkg
-      hyperflareBuildImages
-      benchmarkHyperflare
-    ]
-    ++ profileLauncherList;
+  # Boot-time deployment of the Muse-Glimmer Hyperflare container (what
+  # the `hyperflare-glimmer-*` specialisation on this host serves instead
+  # of the llama-server router). Runs the very same profile launcher as
+  # a manual invocation, as the regular user: Podman stays rootless, so
+  # the container, its image and the exported cores live in the user's
+  # storage, not root's.
+  options.myconfig.ai.hyperflare.service = {
+    enable = lib.mkEnableOption "deploying the ${museGlimmerHyperflareBase.containerName} Hyperflare container as an always-on rootless-Podman systemd service on port ${toString hyperflareServicePort}";
+    profile = lib.mkOption {
+      type = lib.types.str;
+      default = "exl3-dflash-nvfp4";
+      description = ''
+        Profile the service pins the Muse-Glimmer container to
+        (see museGlimmerHyperflareProfiles; inspect with
+        `hyperflare list-profiles`).
+      '';
+    };
+    port = lib.mkOption {
+      type = lib.types.port;
+      default = hyperflareServicePort;
+      description = ''
+        Host port the service binds the container to (HOST_PORT).
+        Defaults to the shared CUDA port the vLLM/NInfer services
+        use, so only one of them can run at a time.
+      '';
+    };
+  };
 
-    services.llama-swap.settings.models = hyperflareMuseGlimmer.modelConfig;
+  config = lib.mkMerge [
+    {
+      # Per-user CLI tools (mhuber) instead of environment.systemPackages:
+      # build-pkg-for-host.sh builds a single entry of home.packages, so this
+      # placement enables building/testing the hyperflare tooling without a
+      # full system rebuild.
+      services.llama-swap.settings.models = hyperflareMuseGlimmer.modelConfig;
 
-    # Publish the Hyperflare endpoint through the same localModels registry
-    # the vLLM/NInfer variants use (provider "hyperflare" on the shared
-    # port 22550). Inert until a Hyperflare container is actually serving.
-    myconfig.ai.llmops.localModels = [
+      # Publish the Hyperflare endpoint through the same localModels registry
+      # the vLLM/NInfer variants use (provider "hyperflare" on the shared
+      # port 22550). Inert until a Hyperflare container is actually serving.
+      myconfig.ai.llmops.localModels = [
+        {
+          name = "hyperflare";
+          host = "localhost";
+          port = hyperflarePort;
+          models = [
+            {
+              # Default profile's shared KV capacity (524288). The
+              # exl3-dflash-nvfp4-256k profile lowers --kv-cache-limit
+              # to 262144 at launch (same exported core).
+              name = "Muse-Glimmer-1.5-30B";
+              contextWindow = 524288;
+            }
+          ];
+        }
+      ];
+
+      home-manager.sharedModules = [
+        {
+          home.packages = [
+            hyperflareMuseGlimmer.hyperflarePkg
+            hyperflareBuildImages
+            benchmarkHyperflare
+          ]
+          ++ profileLauncherList;
+
+          # Persist exported cores / manifests / caches across reboots (same
+          # mechanism as .cache/llama.cpp and .cache/huggingface).
+          myconfig.persistence.cache-directories = [ ".cache/hyperflare/" ];
+          programs.aichat.settings.clients = [
+            {
+              type = "openai-compatible";
+              name = "hyperflare";
+              api_base = "http://localhost:${toString hyperflarePort}/v1";
+              models = [
+                { name = "Muse-Glimmer-1.5-30B"; }
+              ];
+            }
+          ];
+        }
+      ];
+    }
+
+    # Boot-time deployment of the Muse-Glimmer container (what the
+    # `hyperflare-glimmer-*` specialisation on this host serves instead
+    # of the llama-server router). Same launcher and lifecycle as a
+    # manual invocation: Podman runs rootless under the regular user.
+    # Unlike the vLLM/NInfer launchers there is no in-script image
+    # build or export, so the runtime image and the profile's exported
+    # core must already exist (`hyperflare-build-images`, then
+    # `hyperflare run <profile>` once); `serve` refuses to start
+    # without them.
+    (lib.mkIf config.myconfig.ai.hyperflare.service.enable (
+      let
+        serviceProfile = config.myconfig.ai.hyperflare.service.profile;
+        servicePort = config.myconfig.ai.hyperflare.service.port;
+        launcherName = "hyperflare-${museGlimmerHyperflareBase.containerName}-${serviceProfile}";
+        # contextLength is inherited through the profile parent chain
+        # (common.nix resolveProfile); fall back to the base default.
+        profileContextLength =
+          name:
+          let
+            p = museGlimmerHyperflareProfiles.${name};
+          in
+          if p ? contextLength then
+            p.contextLength
+          else if (p.parent or null) == null then
+            museGlimmerHyperflareBase.contextLength
+          else
+            profileContextLength p.parent;
+      in
       {
-        name = "hyperflare";
-        host = "localhost";
-        port = hyperflarePort;
-        models = [
-          {
-            # Default profile's shared KV capacity (exl3-plain: 131072). The
-            # 256K profile raises --kv-cache-limit to 262144 at launch.
-            name = "Muse-Glimmer-1.5-30B";
-            contextWindow = 131072;
-          }
-        ];
-      }
-    ];
+        systemd.services.hyperflare-muse-glimmer = {
+          description = "Hyperflare Muse-Glimmer-1.5-30B (${serviceProfile}, rootless Podman)";
+          wantedBy = [ "multi-user.target" ];
+          wants = [ "nvidia-container-toolkit-cdi-generator.service" ];
+          after = [ "nvidia-container-toolkit-cdi-generator.service" ];
+          # Rootless Podman resolves its user runtime directory through
+          # XDG_RUNTIME_DIR, which a system unit does not set on its own.
+          # The user has linger enabled, so /run/user/<uid> exists at
+          # boot without a login session.
+          environment = {
+            XDG_RUNTIME_DIR = "/run/user/${toString config.users.users."${myconfig.user}".uid}";
+            # HOST_PORT overrides the profile's base port (22550) so the
+            # service takes over the shared CUDA port.
+            HOST_PORT = toString servicePort;
+          };
+          serviceConfig = {
+            User = myconfig.user;
+            ExecStart = "${hyperflareMuseGlimmer.profileLaunchers.${serviceProfile}}/bin/${launcherName} serve";
+            Restart = "on-failure";
+            RestartSec = "10s";
+          };
+        };
 
-    home-manager.sharedModules = [
-      {
-        # Persist exported cores / manifests / caches across reboots (same
-        # mechanism as .cache/llama.cpp and .cache/huggingface).
-        myconfig.persistence.cache-directories = [ ".cache/hyperflare/" ];
-        programs.aichat.settings.clients = [
+        # Provider "rtx5090" + the profile launcher's name make LiteLLM
+        # expose this as `rtx5090:hyperflare-dockerized-Muse-Glimmer-<profile>`
+        # (model_name = "<provider>:<model>" in services.litellm). The
+        # localModels model name is forwarded upstream as `model`, so it
+        # must be a name `flare` accepts for the exported core.
+        myconfig.ai.llmops.localModels = [
           {
-            type = "openai-compatible";
-            name = "hyperflare";
-            api_base = "http://localhost:${toString hyperflarePort}/v1";
+            name = "rtx5090";
+            host = "localhost";
+            port = servicePort;
             models = [
-              { name = "Muse-Glimmer-1.5-30B"; }
+              {
+                name = "hyperflare-dockerized-Muse-Glimmer-${serviceProfile}";
+                contextWindow = profileContextLength serviceProfile;
+              }
             ];
           }
         ];
       }
-    ];
-  };
+    ))
+  ];
 }

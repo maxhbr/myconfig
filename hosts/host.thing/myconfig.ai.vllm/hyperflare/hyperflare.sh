@@ -147,6 +147,7 @@ resolve_settings() {
     TORCH_CUDA_ARCH_LIST="${HYPERFLARE_TORCH_CUDA_ARCH_LIST-$BASE_TORCH_CUDA_ARCH_LIST}"
     EXPORT_EXTRA_ARGS_JSON="${HYPERFLARE_EXPORT_EXTRA_ARGS_JSON-$BASE_EXPORT_EXTRA_ARGS_JSON}"
     RUNTIME_EXTRA_ARGS_JSON="${HYPERFLARE_RUNTIME_EXTRA_ARGS_JSON-$BASE_RUNTIME_EXTRA_ARGS_JSON}"
+    # shellcheck disable=SC2034 # reserved for a future non-host IPC setup
     SHM_SIZE="${HYPERFLARE_SHM_SIZE-$BASE_SHM_SIZE}"
     REMOVE_EXISTING_CONTAINER="${REMOVE_EXISTING_CONTAINER:-1}"
     # The pinned flare CLI does not accept a --context flag; the context is
@@ -719,6 +720,11 @@ cmd_export() {
         podman run --rm
         --device nvidia.com/gpu=all
         --ipc=host
+        # b12x's checkpoint bounce ring registers fixed buffers via
+        # io_uring; the OCI default seccomp profile denies io_uring_setup/
+        # enter/register (ENOSYS) and the registered buffers need memlock.
+        --security-opt seccomp="$CONTEXT_DIR/seccomp-io-uring.json"
+        --ulimit memlock=-1:-1
         -v "$MODEL_HOST_PATH:/model:ro"
     )
     if [ "$NEEDS_ASSISTANT" = "1" ]; then
@@ -831,16 +837,53 @@ build_serve_args() {
         podman run --rm
         --device nvidia.com/gpu=all
         --ipc=host
+        # flare's Engram disk reader (embedding tables, prefix-cache
+        # offload) submits O_DIRECT reads through io_uring with registered
+        # buffers; the OCI default seccomp profile denies those syscalls.
+        --security-opt seccomp="$CONTEXT_DIR/seccomp-io-uring.json"
+        --ulimit memlock=-1:-1
         --name "$CONTAINER_NAME"
         -p "${HOST_BIND_ADDRESS}:${HOST_PORT}:8000"
     )
-    if [ -n "$SHM_SIZE" ]; then
-        SERVE_ARGS+=(--shm-size "$SHM_SIZE")
-    fi
+    # --shm-size is never passed: the containers run with --ipc=host, where
+    # podman rejects it ("cannot set shmsize when running in the {host} IPC
+    # Namespace") and /dev/shm is the host's anyway. HYPERFLARE_SHM_SIZE is
+    # kept in the profile settings for a future non-host IPC setup.
     SERVE_ARGS+=(
         -v "$CORE_PATH:/core:ro"
+    )
+    # Development cores are signed with a per-export key; flare refuses them
+    # ("core signer is not a configured publisher") unless the matching
+    # publisher profile is supplied via --publisher-keys, and unattended
+    # first use additionally needs the exact fingerprint (--dangerously-
+    # approve-key) and namespace (--dangerously-accept-publisher). The
+    # exporter saved all of that beside the core manifest
+    # ($MANIFESTS_DIR/<coreKey>.publisher.json); mount it read-only when
+    # present. A production-signed core needs none of these flags.
+    local publisher_profile="$MANIFESTS_DIR/${CORE_KEY}.publisher.json"
+    local publisher_meta="$MANIFESTS_DIR/${CORE_KEY}.publisher.meta.json"
+    if [ -f "$publisher_profile" ] && [ -f "$publisher_meta" ]; then
+        PUBLISHER_FINGERPRINT="$(jq -r '.fingerprint // ""' "$publisher_meta")"
+        PUBLISHER_NAMESPACE="$(jq -r '.namespace // ""' "$publisher_meta")"
+        SERVE_ARGS+=(
+            -v "$publisher_profile:/publisher/publisher.json:ro"
+        )
+    else
+        PUBLISHER_FINGERPRINT=""
+        PUBLISHER_NAMESPACE=""
+    fi
+    SERVE_ARGS+=(
         "$RUNTIME_IMAGE"
         flare run /core
+    )
+    if [ -n "$PUBLISHER_FINGERPRINT" ]; then
+        SERVE_ARGS+=(
+            --publisher-keys /publisher/publisher.json
+            --dangerously-approve-key "$PUBLISHER_FINGERPRINT"
+            --dangerously-accept-publisher "$PUBLISHER_NAMESPACE"
+        )
+    fi
+    SERVE_ARGS+=(
         --gpus "$GPU"
         --host 0.0.0.0
         --port 8000
@@ -988,6 +1031,14 @@ cmd_status() {
     local found=0 manifest
     for manifest in "$MANIFESTS_DIR"/*.json; do
         [ -f "$manifest" ] || continue
+        # Skip non-manifest sidecars that live beside the manifests
+        # (by-profile/<profile>.json pointers, <coreKey>.publisher.json
+        # development-signing profiles (a JSON array) and their .meta.json).
+        case "$manifest" in
+            "$MANIFESTS_DIR"/by-profile/*) continue ;;
+            "$MANIFESTS_DIR"/*.publisher.json) continue ;;
+            "$MANIFESTS_DIR"/*.publisher.meta.json) continue ;;
+        esac
         found=1
         local p status context core exported
         p="$(jq -r '.profile // "?"' "$manifest")"

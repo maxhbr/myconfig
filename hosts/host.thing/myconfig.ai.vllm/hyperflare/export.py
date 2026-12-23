@@ -20,6 +20,7 @@ stays valid. The script does not delete any existing core or cache.
 from __future__ import annotations
 
 import datetime as _dt
+import hashlib
 import json
 import os
 import re
@@ -446,6 +447,51 @@ def write_manifest(manifest: dict) -> Path:
     return target
 
 
+def write_development_publisher(home_dir: Path, core_key: str) -> None:
+    """Persist the export's development publisher profile next to the core
+    manifest. Cores exported without a [publishing] config are signed with a
+    per-export development key; `flare run` refuses them ("core signer is not
+    a configured publisher") unless the matching profile is passed via
+    --publisher-keys. Unattended first use additionally needs the exact
+    fingerprint and namespace, so store them alongside the profile. The
+    export container's HOME is ephemeral, so without this copy the profile
+    (and with it the core) would be unusable."""
+    source = home_dir / ".config" / "flare" / "development-publisher.json"
+    if not source.is_file():
+        log(f"no development publisher profile at {source}; core was signed with a production key")
+        return
+    profiles = json.loads(source.read_text())
+    if not isinstance(profiles, list) or len(profiles) != 1:
+        raise SystemExit(
+            f"[hyperflare-export] unexpected development publisher profile layout in {source}"
+        )
+    public_key = profiles[0].get("public_key")
+    namespace = profiles[0].get("namespace", "local-development")
+    if not isinstance(public_key, list) or len(public_key) != 32:
+        raise SystemExit(
+            f"[hyperflare-export] development publisher profile in {source} has no public_key"
+        )
+    fingerprint = hashlib.sha256(bytes(public_key)).hexdigest()
+    MANIFESTS.mkdir(parents=True, exist_ok=True)
+    # The profile file stays the bare array flare expects for --publisher-keys;
+    # fingerprint/namespace ride in a sidecar for --dangerously-approve-key.
+    target = MANIFESTS / f"{core_key}.publisher.json"
+    target.write_text(source.read_text())
+    meta = MANIFESTS / f"{core_key}.publisher.meta.json"
+    meta.write_text(
+        json.dumps(
+            {
+                "fingerprint": fingerprint,
+                "namespace": namespace,
+            },
+            indent=2,
+            sort_keys=True,
+        )
+        + "\n"
+    )
+    log(f"saved development publisher profile: {target} (fingerprint {fingerprint})")
+
+
 def main() -> int:
     profile = os.environ.get("HF_PROFILE", "")
     core_key = os.environ.get("HF_CORE_KEY", "")
@@ -530,6 +576,7 @@ def main() -> int:
         "exportLog": export_log,
     }
     target = write_manifest(manifest)
+    write_development_publisher(home_dir, core_key)
     log(f"exported core: {core_path}")
     log(f"manifest written: {target}")
     return 0
