@@ -87,6 +87,21 @@ let
       adaptiveVerification = false;
       exportMode = "mtp";
     };
+
+    # HF1-256k — HF1 with a doubled shared KV pool. contextLength and
+    # kvCacheLimit are serving-only (not part of the exported core's
+    # identity), so this reuses the exl3-dflash-nvfp4 core: no
+    # re-export. The pool is shared across maxConcurrency sequences,
+    # so 262144 is a total budget, not a per-request guarantee.
+    "exl3-dflash-nvfp4-256k" = {
+      description = "HF1-256k: EXL3 4.0 bpw + official NVFP4 DFlash-2 assistant, 15 draft tokens, 16 graph budget, 256K shared KV";
+      purpose = "Long-context variant of the adopted default; only the shared KV pool grows, the exported core is shared";
+      group = "hyperflare";
+      groupLabel = "Hyperflare";
+      parent = "exl3-dflash-nvfp4";
+      contextLength = 262144;
+      kvCacheLimit = 262144;
+    };
   };
 
   museGlimmerHyperflareBase = {
@@ -200,8 +215,9 @@ in
           port = hyperflarePort;
           models = [
             {
-              # Default profile's shared KV capacity (exl3-plain: 131072). The
-              # 256K profile raises --kv-cache-limit to 262144 at launch.
+              # Default profile's shared KV capacity (131072). The
+              # exl3-dflash-nvfp4-256k profile raises --kv-cache-limit
+              # to 262144 at launch (same exported core).
               name = "Muse-Glimmer-1.5-30B";
               contextWindow = 131072;
             }
@@ -249,6 +265,19 @@ in
         serviceProfile = config.myconfig.ai.hyperflare.service.profile;
         servicePort = config.myconfig.ai.hyperflare.service.port;
         launcherName = "hyperflare-${museGlimmerHyperflareBase.containerName}-${serviceProfile}";
+        # contextLength is inherited through the profile parent chain
+        # (common.nix resolveProfile); fall back to the base default.
+        profileContextLength =
+          name:
+          let
+            p = museGlimmerHyperflareProfiles.${name};
+          in
+          if p ? contextLength then
+            p.contextLength
+          else if (p.parent or null) == null then
+            museGlimmerHyperflareBase.contextLength
+          else
+            profileContextLength p.parent;
       in
       {
         systemd.services.hyperflare-muse-glimmer = {
@@ -287,7 +316,7 @@ in
             models = [
               {
                 name = "hyperflare-dockerized-Muse-Glimmer-${serviceProfile}";
-                contextWindow = museGlimmerHyperflareBase.contextLength;
+                contextWindow = profileContextLength serviceProfile;
               }
             ];
           }

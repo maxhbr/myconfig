@@ -146,6 +146,7 @@ hyperflare run exl3-dflash-nvfp4
 |---|---|---|---|---|---|---|---|---|---|---|
 | `exl3-plain` | HF0 | `aktor-lab/...-EXL3-4.0bpw` | none | 0 | 0 | 131072 | 8 | fp8 | `--no-mtp` | reference baseline (measured: 87.4 decode / 86.7 e2e tok/s) |
 | `exl3-dflash-nvfp4` | HF1 | EXL3 4.0 bpw | official NVFP4 assistant, `W4A16_NVFP4` | 15 | 16 | 131072 | 8 | fp8 | MTP | **adopted default** (measured: 182.6 decode / 104.6 e2e tok/s) |
+| `exl3-dflash-nvfp4-256k` | HF1-256k | EXL3 4.0 bpw | official NVFP4 assistant, `W4A16_NVFP4` | 15 | 16 | 262144 | 8 | fp8 | MTP | long-context variant of HF1: only `--kv-cache-limit` grows, same exported core (unmeasured) |
 
 HF2/HF3 (unverifiable `online_mxfp8` drafter) and HF4/HF5 (experimental
 native NVFP4, upstream PR #571) were pruned after the 2026-12-22
@@ -261,7 +262,8 @@ therefore **nominal** (`context_limit_enforced: "0"`, `max_model_len: null`).
 The pinned CLI does provide `--kv-cache-limit <tokens>`, which bounds the
 shared KV capacity (not a per-request limit). The launcher passes
 `--kv-cache-limit "$HYPERFLARE_KV_CACHE_LIMIT"`, defaulting to the profile's
-context (131072 for both retained profiles)
+context (131072 for `exl3-plain` / `exl3-dflash-nvfp4`, 262144 for
+`exl3-dflash-nvfp4-256k`)
 unless `HYPERFLARE_KV_CACHE_LIMIT=0` or the user supplied the flag via
 `HYPERFLARE_RUNTIME_EXTRA_ARGS_JSON` (a user flag wins). Effective-config
 reports the effective `kv_cache_limit` (plus `kv_cache_limit_profile` for the
