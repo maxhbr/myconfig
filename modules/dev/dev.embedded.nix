@@ -38,6 +38,10 @@ let
     pyocd
     stlink
     picotool
+    # NXP's own GDB-server host for MCU-Link / LPC-Link2 / OpenSDA
+    # probes (local package: login-gated download, see
+    # pkgs/nxp-linkserver and its TODO note for the hash fill-in).
+    nxp-linkserver
 
     # Flashing over bootloader protocols: dfu-util (DFU),
     # stm32flash (UART bootloader), teensy-loader-cli, esptool
@@ -101,6 +105,7 @@ in
         builtins.elem (lib.getName pkg) [
           "segger-jlink"
           "STM32CubeProg"
+          "nxp-linkserver"
         ];
       segger-jlink.acceptLicense = true;
     };
@@ -109,6 +114,7 @@ in
       openocd
       stlink
       dfu-util
+      nxp-linkserver
       teensy-udev-rules
       # JLink_Linux_V970_x86_64.tgz is currently unfetchable (segger.com
       # rejects resume, not in the tarball mirror); re-enable once it builds.

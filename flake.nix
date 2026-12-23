@@ -150,6 +150,7 @@
                     nixpkgs.overlays = [
                       (_: _: {
                         mybackup = pkgs.callPackage ../pkgs/mybackup { inherit pkgs; };
+                        nxp-linkserver = pkgs.callPackage ./pkgs/nxp-linkserver { };
                         nix_get_input = pkgs.callPackage ./pkgs/nix_get_input { };
                         playwright-cli = pkgs.callPackage ./pkgs/playwright-cli { };
                         thinkrail = pkgs.callPackage ./pkgs/thinkrail { };
