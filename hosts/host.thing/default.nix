@@ -45,12 +45,12 @@
     (
       { ... }:
       {
+        # The llama-swap front door (./myconfig.ai.llmops.llama-swap.nix)
+        # serves the container engines on 33658 and publishes its own
+        # localModels providers; 22545/22546 stay ad-hoc only.
         myconfig.ai.llmops.localModels = [
           {
             port = 22546;
-          }
-          {
-            port = 22545;
           }
         ];
       }
@@ -58,6 +58,7 @@
     ./nixpkgs.overlays.llama-cpp-kolibri.nix
     ./nixpkgs.overlays.llama-cpp-glimmer.nix
     ./myconfig.ai.llmops.llama-cpp
+    ./myconfig.ai.llmops.llama-swap.nix
     ./myconfig.observability.llama-swap-metrics.nix
     ./myconfig.ai.vllm
     ./myconfig.ai.ninfer
