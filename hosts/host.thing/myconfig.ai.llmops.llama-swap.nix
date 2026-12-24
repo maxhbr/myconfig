@@ -121,7 +121,15 @@ in
         # Rootless Podman needs a real user: the nixpkgs module's
         # DynamicUser hardening would leave the launchers without user
         # storage, $HOME, or a runtime dir.
-        environment.XDG_RUNTIME_DIR = "/run/user/${toString config.users.users."${myconfig.user}".uid}";
+        environment = {
+          XDG_RUNTIME_DIR = "/run/user/${toString config.users.users."${myconfig.user}".uid}";
+          # The module also sets XDG_CACHE_HOME=/var/cache/llama-swap,
+          # which would send the hyperflare launcher's serve path to a
+          # different storage tree than the interactive export/run
+          # commands write to (~/.cache/hyperflare, the persisted one).
+          # Pin it so both resolve the same exported cores.
+          HYPERFLARE_STORAGE_DIR = "/home/${myconfig.user}/.cache/hyperflare";
+        };
         serviceConfig = {
           User = lib.mkForce myconfig.user;
           DynamicUser = lib.mkForce false;
