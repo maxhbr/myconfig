@@ -90,6 +90,12 @@ in
         openFirewall = false;
 
         settings = lib.mkIf config.services.llama-swap.enable {
+          # debug proxy logs, and forward the upstream (container)
+          # stdout/stderr to journald: the default logToStdout "proxy"
+          # drops it, hiding the actual start/stop failure behind
+          # "upstream command exited prematurely".
+          logLevel = "debug";
+          logToStdout = "both";
           sendLoadingState = true;
           # Ephemeral backend ports stay in the 336xx block.
           startPort = 33660;
