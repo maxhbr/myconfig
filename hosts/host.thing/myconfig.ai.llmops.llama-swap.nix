@@ -136,6 +136,16 @@ in
           ProtectHome = lib.mkForce false;
           ProtectSystem = lib.mkForce "full";
           PrivateUsers = lib.mkForce false;
+          # The container-engine launchers (vLLM/NInfer/Hyperflare) run
+          # rootless Podman, which must unshare a user namespace and call
+          # the newuidmap/newgidmap setuid helpers; the nixpkgs module's
+          # sandbox denies both ("cannot set user namespace",
+          # "unshare: Operation not permitted").
+          RestrictNamespaces = lib.mkForce false;
+          NoNewPrivileges = lib.mkForce false;
+          CapabilityBoundingSet = lib.mkForce "~";
+          SystemCallFilter = lib.mkForce "~";
+          SystemCallErrorNumber = lib.mkForce "";
         };
       };
 
