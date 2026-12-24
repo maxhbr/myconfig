@@ -47,7 +47,7 @@ let
     modelHostDir = "/models/neroued-Qwen3.8-27B-nvfp4-NInfer";
     modelFilename = "qwen3_8_27b_nvfp4.ninfer";
     # Published SHA-256 (model card / README table / SHA256SUMS).
-    modelSha256 = "bb3360522a06e136e0367f5703414d26272b7285c8a6ab6194135c17dbd81b32";
+    modelSha256 = "74d2c57145e6ff11d1d2faa79594477f9bc903a611af1fb20218189fbbb77d82";
     modelHfRepo = "neroued/Qwen3.8-27B-nvfp4-NInfer";
     inherit modelId;
     servedModelName = "Qwen3.8-27B-NVFP4";
