@@ -26,56 +26,58 @@ let
   # Cross toolchains: ARM Cortex-M (gcc-arm-embedded is a full
   # xpack-style distribution with newlib) — the default target set
   # covers arm-none-eabi. picotool needs the RP2040 SDK anyway.
-  tools = with pkgs; [
-    gcc-arm-embedded
+  tools =
+    with pkgs;
+    [
+      gcc-arm-embedded
 
-    # Debug-probe clients: openocd (SWD/JTAG, also drives QEMU),
-    # probe-rs-tools (cargo-flash/cargo-embed CLI suite), pyocd
-    # (python, CMSIS-Pack based), stlink (st-flash/st-info) and
-    # picotool (RP2040/RP2350).
-    openocd
-    probe-rs-tools
-    pyocd
-    stlink
-    picotool
+      # Debug-probe clients: openocd (SWD/JTAG, also drives QEMU),
+      # probe-rs-tools (cargo-flash/cargo-embed CLI suite), pyocd
+      # (python, CMSIS-Pack based), stlink (st-flash/st-info) and
+      # picotool (RP2040/RP2350).
+      openocd
+      probe-rs-tools
+      pyocd
+      stlink
+      picotool
+
+      # Flashing over bootloader protocols: dfu-util (DFU),
+      # stm32flash (UART bootloader), teensy-loader-cli, esptool
+      # (ESP32/ESP8266 ROM bootloader), and platformio-core for
+      # Arduino/framework projects.
+      dfu-util
+      stm32flash
+      teensy-loader-cli
+      esptool
+      platformio-core
+
+      # Zephyr tooling: west is the meta-tool (init/update/flash);
+      # the Zephyr SDK itself stays outside the closure — a project
+      # pins its own SDK version via west, and builds fetch it into
+      # the sandbox's writable tmpfs home. toPythonApplication gives
+      # a standalone `west` binary that coexists with the baseline
+      # python3 in toolsEnv (a python3.withPackages env would
+      # collide with it in buildEnv's bin/).
+      (python3Packages.toPythonApplication python3Packages.west)
+
+      # Board emulation: qemu carries all softmmu targets including
+      # arm (qemu-system-arm) — mps2-an385, netduino and the STM32
+      # Discovery boards Zephyr/QEMU support run entirely inside.
+      qemu
+
+      # Serial terminals: tio for captured UART logs (e.g. from a
+      # usbip-exported device or a socket), picocom/minicom as the
+      # classic alternatives.
+      tio
+      picocom
+      minicom
+
+      gdb
+    ]
     # NXP's own GDB-server host for MCU-Link / LPC-Link2 / OpenSDA
-    # probes (local package: login-gated download, see
-    # pkgs/nxp-linkserver and its TODO note for the hash fill-in).
-    nxp-linkserver
-
-    # Flashing over bootloader protocols: dfu-util (DFU),
-    # stm32flash (UART bootloader), teensy-loader-cli, esptool
-    # (ESP32/ESP8266 ROM bootloader), and platformio-core for
-    # Arduino/framework projects.
-    dfu-util
-    stm32flash
-    teensy-loader-cli
-    esptool
-    platformio-core
-
-    # Zephyr tooling: west is the meta-tool (init/update/flash);
-    # the Zephyr SDK itself stays outside the closure — a project
-    # pins its own SDK version via west, and builds fetch it into
-    # the sandbox's writable tmpfs home. toPythonApplication gives
-    # a standalone `west` binary that coexists with the baseline
-    # python3 in toolsEnv (a python3.withPackages env would
-    # collide with it in buildEnv's bin/).
-    (python3Packages.toPythonApplication python3Packages.west)
-
-    # Board emulation: qemu carries all softmmu targets including
-    # arm (qemu-system-arm) — mps2-an385, netduino and the STM32
-    # Discovery boards Zephyr/QEMU support run entirely inside.
-    qemu
-
-    # Serial terminals: tio for captured UART logs (e.g. from a
-    # usbip-exported device or a socket), picocom/minicom as the
-    # classic alternatives.
-    tio
-    picocom
-    minicom
-
-    gdb
-  ];
+    # probes: off by default because the installer is login-gated
+    # (see pkgs/nxp-linkserver).
+    ++ lib.optionals cfg.linkserver.enable [ pkgs.nxp-linkserver ];
 
   # Binutils for artifact inspection: objdump/readelf/size on the ELF
   # files the toolchains emit (`arm-none-eabi-*` are in gcc-arm-embedded
@@ -90,6 +92,10 @@ let
   binutilsSandbox = [ pkgs.binutils ];
 in
 {
+  options.myconfig.dev.embedded.linkserver = {
+    enable = lib.mkEnableOption "NXP LinkServer (pkgs/nxp-linkserver) in the embedded toolset";
+  };
+
   config = lib.mkIf cfg.enable {
     myconfig.ai.dev.mysbx.profiles.embedded.extraTools = tools ++ binutilsSandbox;
     myconfig.dev.envs.embedded.packages = tools ++ binutilsHost;
@@ -102,25 +108,29 @@ in
     nixpkgs.config = {
       allowUnfreePredicate =
         pkg:
-        builtins.elem (lib.getName pkg) [
-          "segger-jlink"
-          "STM32CubeProg"
-          "nxp-linkserver"
-        ];
+        builtins.elem (lib.getName pkg) (
+          [
+            "segger-jlink"
+            "STM32CubeProg"
+          ]
+          ++ lib.optionals cfg.linkserver.enable [ "nxp-linkserver" ]
+        );
       segger-jlink.acceptLicense = true;
     };
-    services.udev.packages = with pkgs; [
-      platformio-core
-      openocd
-      stlink
-      dfu-util
-      probe-rs-tools
-      nxp-linkserver
-      teensy-udev-rules
-      # JLink_Linux_V970_x86_64.tgz is currently unfetchable (segger.com
-      # rejects resume, not in the tarball mirror); re-enable once it builds.
-      # segger-jlink-headless
-    ];
+    services.udev.packages =
+      with pkgs;
+      [
+        platformio-core
+        openocd
+        stlink
+        dfu-util
+        probe-rs-tools
+        teensy-udev-rules
+        # JLink_Linux_V970_x86_64.tgz is currently unfetchable (segger.com
+        # rejects resume, not in the tarball mirror); re-enable once it builds.
+        # segger-jlink-headless
+      ]
+      ++ lib.optionals cfg.linkserver.enable [ pkgs.nxp-linkserver ];
     # Extra “belt-and-suspenders” rules for very common probes:
     services.udev.extraRules = ''
       # CMSIS-DAP (hidraw access)
