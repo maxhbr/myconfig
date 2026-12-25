@@ -1,0 +1,28 @@
+From 89593d1af5502ada43ef00eae5b70dfe73c825be Mon Sep 17 00:00:00 2001
+From: Max Huber <oss@maximilian-huber.de>
+Date: Fri, 25 Dec 2026 15:30:00 +0100
+Subject: [PATCH] NSBackgroundActivityScheduler: drop BLOCK_SCOPE from ivar
+
+clang 23 rejects `__block` on Objective-C instance variables, so the
+`BLOCK_SCOPE GSScheduledBlock _block;` declaration in
+NSBackgroundActivityScheduler.h fails every TU that includes it.
+Upstream libs-base master ships this without BLOCK_SCOPE already
+(the ivar never needs block-copy semantics).
+
+Needed while gnustep-base 1.29.0 is built with clang 23.
+See doc/TODOs/drop-nixpkgs-cdaea04-build-fixes.md.
+
+---
+diff --git a/Headers/Foundation/NSBackgroundActivityScheduler.h b/Headers/Foundation/NSBackgroundActivityScheduler.h
+index c5b20a2..c87dbc1 100644
+--- a/Headers/Foundation/NSBackgroundActivityScheduler.h
++++ b/Headers/Foundation/NSBackgroundActivityScheduler.h
+@@ -78,7 +78,7 @@ GS_EXPORT_CLASS
+   NSActivityOptions _opts;
+   id _token;
+   NSString *_reason;
+-  BLOCK_SCOPE GSScheduledBlock _block;
++  GSScheduledBlock _block;
+ }
+   
+ - (instancetype) initWithIdentifier: (NSString *)identifier;
