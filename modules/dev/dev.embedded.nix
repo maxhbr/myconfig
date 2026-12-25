@@ -57,8 +57,16 @@ let
       # the sandbox's writable tmpfs home. toPythonApplication gives
       # a standalone `west` binary that coexists with the baseline
       # python3 in toolsEnv (a python3.withPackages env would
-      # collide with it in buildEnv's bin/).
-      (python3Packages.toPythonApplication python3Packages.west)
+      # collide with it in buildEnv's bin/). west's flash runner
+      # imports `elftools` (pyelftools) to parse the ELF the build
+      # emits, and the nixpkgs west package does not propagate it —
+      # carry it inside the same application's closure so the wrapped
+      # binary finds it.
+      (python3Packages.toPythonApplication (
+        python3Packages.west.overridePythonAttrs (old: {
+          dependencies = old.dependencies ++ [ python3Packages.pyelftools ];
+        })
+      ))
 
       # Board emulation: qemu carries all softmmu targets including
       # arm (qemu-system-arm) — mps2-an385, netduino and the STM32
