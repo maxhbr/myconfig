@@ -836,15 +836,24 @@ let
       resolvedProfile = resolveProfile;
       modelConfig = {
         "vllm:${servedModelName}" = {
-          cmd = "${vllmPkg}/bin/${containerName}";
-          proxy = "http://127.0.0.1:${toString port}";
+          # ${PORT} is assigned by llama-swap per load; the launcher
+          # takes it as $1 (HOST_PORT). Only the primary entry on a
+          # shared port claims the localhost:<port> alias — duplicate
+          # aliases hard-fail llama-swap validation.
+          cmd = "${vllmPkg}/bin/${containerName} \${PORT}";
+          proxy = "http://127.0.0.1:\${PORT}";
           name = servedModelName;
           useModelName = servedModelName;
           aliases = [
             servedModelName
-            "localhost:${toString port}"
           ]
+          ++ (if extraConfig.localhostAlias or true then [ "localhost:${toString port}" ] else [ ])
           ++ (extraConfig.aliases or [ ]);
+          contextWindow =
+            if defaultProfile != null && profiles ? ${defaultProfile} then
+              (resolveProfile defaultProfile).maxModelLen or maxModelLen
+            else
+              maxModelLen;
           cmdStop = "${runtimeBin} stop ${containerName}";
           ttl = 0;
         };

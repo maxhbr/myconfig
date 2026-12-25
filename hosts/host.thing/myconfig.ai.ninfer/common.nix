@@ -424,8 +424,10 @@ let
         ;
       modelConfig = {
         "ninfer:${servedModelName}" = {
-          cmd = "${ninferPkg}/bin/${containerName}";
-          proxy = "http://127.0.0.1:${toString port}";
+          # ${PORT} is assigned by llama-swap per load; the launcher
+          # takes it as $1 (HOST_PORT).
+          cmd = "${ninferPkg}/bin/${containerName} \${PORT}";
+          proxy = "http://127.0.0.1:\${PORT}";
           name = "NInfer ${servedModelName}";
           # The public model id the container accepts (artifact
           # identity.model_id), not the llama-swap key.
@@ -433,7 +435,12 @@ let
           # See the file header: only the artifact-unique alias is
           # claimed here; the bare "ninfer" alias is claimed by the
           # primary variant via extraConfig.aliases.
-          aliases = [ "ninfer:${modelId}" ] ++ (extraConfig.aliases or [ ]);
+          # Drop any alias equal to the key itself (when modelId ==
+          # servedModelName): llama-swap rejects self-aliases.
+          aliases = builtins.filter (a: a != "ninfer:${servedModelName}") (
+            [ "ninfer:${modelId}" ] ++ (extraConfig.aliases or [ ])
+          );
+          contextWindow = maxContext;
           cmdStop = "${runtimeBin} stop ${containerName}";
           ttl = 0;
         };

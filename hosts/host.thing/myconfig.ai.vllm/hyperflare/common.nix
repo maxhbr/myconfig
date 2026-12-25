@@ -397,8 +397,10 @@ let
         ;
       modelConfig = {
         "hyperflare:${servedModelName}" = {
-          cmd = "${hyperflarePkg}/bin/hyperflare serve ${defaultProfileStr}";
-          proxy = "http://127.0.0.1:${toString port}";
+          # ${PORT} is assigned by llama-swap per load; `serve`
+          # takes it as its second positional (HOST_PORT).
+          cmd = "${hyperflarePkg}/bin/hyperflare serve ${defaultProfileStr} \${PORT}";
+          proxy = "http://127.0.0.1:\${PORT}";
           name = servedModelName;
           useModelName = servedModelName;
           aliases = [
@@ -406,6 +408,11 @@ let
             "localhost:${toString port}"
           ]
           ++ (extraConfig.aliases or [ ]);
+          contextWindow =
+            if defaultProfile != null && profiles ? ${defaultProfile} then
+              (resolveProfile defaultProfile).contextLength or contextLength
+            else
+              contextLength;
           cmdStop = "${pkgs.podman}/bin/podman stop ${containerName}-${defaultProfileStr}";
           ttl = 0;
         };

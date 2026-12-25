@@ -45,6 +45,11 @@
     (
       { ... }:
       {
+        # Ad-hoc started services (no llama-swap entry): published as
+        # bare host:port providers so litellm can reach whatever binds
+        # 22545/22546 directly. The container engines are served via
+        # the llama-swap front door on 33658 instead
+        # (./myconfig.ai.llmops.llama-swap.nix).
         myconfig.ai.llmops.localModels = [
           {
             port = 22546;
@@ -58,6 +63,7 @@
     ./nixpkgs.overlays.llama-cpp-kolibri.nix
     ./nixpkgs.overlays.llama-cpp-glimmer.nix
     ./myconfig.ai.llmops.llama-cpp
+    ./myconfig.ai.llmops.llama-swap.nix
     ./myconfig.observability.llama-swap-metrics.nix
     ./myconfig.ai.vllm
     ./myconfig.ai.ninfer
