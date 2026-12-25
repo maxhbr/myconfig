@@ -1,10 +1,10 @@
 # Copyright 2026 Maximilian Huber <oss@maximilian-huber.de>
 # SPDX-License-Identifier: MIT
 
-# switch-to-configuration-ng decides "is this user alive?" by stat()ing
-# /run/user/<uid>, claiming that the directory exists iff the user
-# manager is active (BindsTo= on user@.service). That invariant does
-# not hold for:
+# switch-to-configuration-ng decides "is this user alive?" by iterating
+# over every user logind reports (ListUsers) and unconditionally spawning
+# the per-user child. That includes users whose user manager is not
+# running even though logind still tracks them:
 #   * the greeter user (uid 990): greetd's PAM session creates the
 #     runtime dir, but user@990.service is not kept running while
 #     greetd.service sits idle between sessions;
@@ -17,8 +17,7 @@
 #
 # The patch connects to the session bus socket before spawning the
 # child and skips users whose bus refuses connections (a stale socket
-# file is left behind, so a stat() alone does not detect this),
-# matching the intent of the upstream comment.
+# file is left behind, so a stat() alone does not detect this).
 #
 # TODO: remove once upstream nixpkgs ships a fix (no upstream issue has
 # been filed yet; see doc/TODOs/drop-switch-to-configuration-skip-dead-users-patch.md
