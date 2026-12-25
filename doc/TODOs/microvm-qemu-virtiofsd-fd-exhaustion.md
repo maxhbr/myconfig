@@ -136,3 +136,29 @@ Still needing a live host (f13 or thing):
 Next check: after the next live validation pass on a
 microvm-qemu host (see
 `mysbx/docs/microvm-qemu-validation-log.md`).
+
+## Re-triage 2026-12-25
+
+Code-side verification pass on the current tree (after the mysbx
+move to the top level and the flake.lock updates since 2026-10-31):
+
+- The Triage 2026-10-31 mitigation (commit 2b6ce88db3, merged to
+  main) is intact and still green: the
+  `mysbx-microvm-qemu-launcher` check builds (cargo suite green,
+  both nofile unit tests pass), and test-f13/test-thing evaluate
+  `user@.service` and the user-manager
+  `DefaultLimitNOFILE` to `1024:8388608`; hosts with no VM
+  backend leave both unset. Only drift since the fix commit: path
+  updates from the mysbx move.
+- virtiofsd is still 1.14.0 on the pinned nixpkgs — the negative
+  eviction-mode result stands, the NOFILE raise remains the only
+  mitigation.
+- The open items above are all live-host work and cannot be done
+  from a sandbox session: the host-side virtiofsd of a host-run
+  microvm-qemu sandbox is not observable from inside one, and a
+  nested repro cannot reach fd exhaustion before OOM (8M pinned
+  inodes vs single-digit GB guest RAM). Recorded in
+  bd myconfig-qq3i.
+
+Next check: unchanged — after the next live validation pass on a
+microvm-qemu host.
