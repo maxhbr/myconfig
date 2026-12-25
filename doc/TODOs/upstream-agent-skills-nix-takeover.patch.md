@@ -67,3 +67,38 @@ BLOCKED — upstream still lacks both changes.
 - Next check: re-fetch upstream master (or watch Kyure-A/agent-skills-nix
   commits on `modules/home-manager/agent-skills.nix`) and rerun the
   whole-tree diff; when upstream matches, run the drop steps above.
+
+## Triage 2026-12-25
+
+STILL BLOCKED — upstream module unchanged since the last triage.
+
+- Checked: cloned upstream master afresh (HEAD 6286dc2). New commits since
+  2026-10-31 are elsewhere: sync-plan refactor (5133c87), bundle eval fix
+  (93a02cb), Antigravity skills path fix (6286dc2), a README→`docs/`
+  reorg, and flake.lock updates. `modules/home-manager/agent-skills.nix`
+  itself was last touched by 19ece6ec (2026-09-12) — still
+  `entryAfter [ "writeBoundary" ]` only, still no takeover entry.
+- No upstream issue/PR covers the ordering or the takeover (full issue
+  list re-checked; #71 is about variable fallbacks for link targets,
+  unrelated).
+- New since last triage: the whole-tree diff is no longer "upstream master
+  + exactly this patch" — `lib/bundle.nix`, `lib/targets.nix`,
+  `modules/common.nix`, an examples snippet and test fixtures also
+  diverged upstream. The next `git subtree pull` will be a larger merge;
+  resolve those files in favor of upstream and keep only the two local
+  changes from the "Changes" section until upstream adopts them.
+- Local relevance: unchanged — `modules/myconfig.ai.dev/skills/default.nix`
+  still imports the vendored module, and
+  `tests/agent-skills-activation.sh` still asserts the takeover and the
+  user-data refusal.
+- Commands run: fresh `git clone --depth 50` of upstream + diff against
+  `vendor/agent-skills-nix`; GitHub issues API listing. `nix eval` still
+  not possible from this sandbox (libgit2 repo-ownership error); nothing
+  local changed that would require it — this triage only updates this
+  note.
+- Next check: watch for commits touching
+  `modules/home-manager/agent-skills.nix` in Kyure-A/agent-skills-nix; when
+  upstream has both the
+  `linkGeneration` ordering and a takeover/marker bootstrap, run the drop
+  steps above (now expecting conflicts beyond `agent-skills.nix`, see
+  previous bullet).
