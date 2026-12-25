@@ -21,6 +21,22 @@
     # ESP32-C6 display board (TODO_implement_grafana_relay.md).
     host.co2Relay.enable = true;
 
+    # BLE ambient-census board (Raytac AN7002Q-DB-5340, Zephyr) plugged
+    # into this host over USB: scraped on its CDC ECM link
+    # (board 192.0.2.1, host side 192.0.2.2/24). Dashboard provisioned
+    # via host.ble-census.nix (uid `myconfig-ble-census`).
+    client.bleCensus = {
+      enable = true;
+      # The kernel names a CDC ECM interface after the USB product
+      # string (truncated to 15 chars), so the board appears as
+      # something like "zephyrusbn" — NOT "usb0". Verify after
+      # plugging it in with:
+      #   ip -br link | grep -v -E '^(lo|enp|wlp)'
+      # The unit also matches the USB product string, so a rename is
+      # tolerated once the name below is at least approximately right.
+      interfaceName = "zephyrusbn";
+    };
+
     # Outdoor weather metrics for Augsburg, fetched from Open-Meteo
     # every 10 minutes and emitted via the node_exporter textfile
     # collector. Central Grafana dashboard provisioned via

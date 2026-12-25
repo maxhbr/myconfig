@@ -57,8 +57,16 @@ let
       # the sandbox's writable tmpfs home. toPythonApplication gives
       # a standalone `west` binary that coexists with the baseline
       # python3 in toolsEnv (a python3.withPackages env would
-      # collide with it in buildEnv's bin/).
-      (python3Packages.toPythonApplication python3Packages.west)
+      # collide with it in buildEnv's bin/). west's flash runner
+      # imports `elftools` (pyelftools) to parse the ELF the build
+      # emits, and the nixpkgs west package does not propagate it —
+      # carry it inside the same application's closure so the wrapped
+      # binary finds it.
+      (python3Packages.toPythonApplication (
+        python3Packages.west.overridePythonAttrs (old: {
+          dependencies = old.dependencies ++ [ python3Packages.pyelftools ];
+        })
+      ))
 
       # Board emulation: qemu carries all softmmu targets including
       # arm (qemu-system-arm) — mps2-an385, netduino and the STM32
@@ -139,6 +147,14 @@ in
       # STMicroelectronics ST-LINK/V2 (various IDs; keep MODE conservative)
       SUBSYSTEM=="usb", ATTR{idVendor}=="0483", ATTR{idProduct}=="3748", TAG+="uaccess"
       SUBSYSTEM=="usb", ATTR{idVendor}=="0483", ATTR{idProduct}=="374b", TAG+="uaccess"
+
+      # SEGGER J-Link probes (1366:*): raw USB access for JLinkExe,
+      # nrfutil device, probe-rs, pyocd and friends. Without this they
+      # see the probe but fail with LIBUSB_ERROR_ACCESS when opening
+      # it. (The udev rules shipped in segger-jlink-headless would do
+      # this, but that package is currently unfetchable.)
+      SUBSYSTEM=="usb", ATTR{idVendor}=="1366", TAG+="uaccess"
+      KERNEL=="hidraw*", SUBSYSTEM=="hidraw", ATTRS{idVendor}=="1366", TAG+="uaccess"
 
       # Nordic Semiconductor USB devices (1915:*): the Raytac
       # MDBT50Q-CX-40 dongle (nRF52840) exposes a Nordic DFU-trigger
