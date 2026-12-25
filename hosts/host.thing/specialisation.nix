@@ -61,26 +61,6 @@
       };
     };
 
-    # Glimmer: serve the host's llama-cpp service from the fork pin
-    # (../nixpkgs.overlays.llama-cpp-glimmer.nix) so the RTX 5090
-    # router can load the Muse-Glimmer 1.5 vision projector. The rtx
-    # Muse-Glimmer entries detect this (they compare
-    # services.llama-cpp.package against the fork in
-    # ../myconfig.ai.llmops.llama-cpp/default.nix) and drop their
-    # per-model serverPackage, joining the router INI so they are
-    # served and published to localModels/LiteLLM; their ad-hoc CUDA0
-    # wrappers then run the mainline device-default build (no vision
-    # ad hoc). Drop with doc/TODOs/drop-llama-cpp-glimmer-fork-pin.md.
-    glimmer = {
-      inheritParentConfig = true;
-      configuration = {
-        # CUDA flavor: the router passes `--device CUDA0`, so the fork
-        # build must have a CUDA backend (the plain `llama-cpp-glimmer`
-        # has none and fails with "invalid device: CUDA0").
-        services.llama-cpp.package = lib.mkForce pkgs.llama-cpp-glimmer-cuda;
-      };
-    };
-
     # Replace the host's llama-server router on the RTX 5090
     # (`services.llama-cpp`, port 33656) with the always-on vLLM
     # Muse-Glimmer container (myconfig.ai.vllm.service, port 22545),
