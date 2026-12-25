@@ -32,6 +32,18 @@
 # | python3.14       | podman-py 5.8.0 unit tests assert uppercase `%2F` in      |
 # | (podman-py)      | socket-path URLs; Python 3.14's urllib normalizes to       |
 # |                  | lowercase `%2f`, failing 5 tests. disabledTests override.  |
+# | platformio-core  | nixpkgs pins marshmallow 3.26.1 in an inner python        |
+# |                  | scope, whose pyproject requires `flit_core<4` while the    |
+# |                  | inherited build-system resolves to flit-core 4.2.0.        |
+# |                  | Override injects flit-core_3 into that scope.              |
+# | python3.14       | opentelemetry-instrumentation-fastapi 0.64b0 tests fail   |
+# | (otel-fastapi)   | against fastapi 0.162.0 (middleware stack / span-count      |
+# |                  | skew). disabledTests override.                            |
+# | ranger           | 1.9.4-unstable-2026-11-26 ships no dist metadata, failing  |
+# |                  | pythonMetadataCheckPhase. dontCheckPythonMetadata.        |
+# | gnustep-base     | 1.29.0 configure/build breaks under clang 23: the          |
+# |                  | -fconstant-string-class check and a BLOCK_SCOPE ivar      |
+# |                  | hit new hard errors. Patch + -Wno-error flag.              |
 # | gcc-arm-         | The prebuilt tarball bundles its own gdb 17.2 plus         |
 # | embedded         | `include/gdb/`, `share/gdb/**` and gdb info pages, which |
 # |                  | conflict with the multitarget `pkgs.gdb` in the same      |
@@ -195,5 +207,122 @@
         });
       }
     )
+    # platformio-core: nixpkgs pins marshmallow 3.26.1 inside a private
+    # python scope (`python3.override { packageOverrides = ... }`). That pin
+    # inherits `build-system = [ flit-core ]` from the scope's 4.4.0
+    # marshmallow, resolving to flit-core 4.2.0 — but marshmallow 3.26.1's
+    # pyproject requires `flit_core<4`, so pypaBuildPhase aborts with
+    # "ERROR Unmet dependencies". platformio-core 6.2.0 itself accepts
+    # marshmallow <5 (the pin is stale — see nixpkgs PR #607168), but the
+    # pin lives in the package *expression*, which no outer overrideAttrs
+    # can reach. Instead pass a python3 stub whose `.override` re-composes
+    # our marshmallow build-system fix (flit-core_3) on top of whatever
+    # packageOverrides the expression requests, so the inner pin keeps the
+    # working builder.
+    #
+    # See doc/TODOs/drop-nixpkgs-cdaea04-build-fixes.md.
+    #
+    # TODO: remove once nixpkgs drops the marshmallow pin (PR #607168) or
+    # builds it against flit-core 3.x.
+    (
+      _final: prev:
+      let
+        fixMarshmallow = pyFinal: pyPrev: {
+          marshmallow = pyPrev.marshmallow.overridePythonAttrs (_old: {
+            build-system = [ pyPrev.flit-core_3 ];
+          });
+        };
+        python3ForPlatformio = prev.python3.override (old: {
+          packageOverrides = prev.lib.composeExtensions (old.packageOverrides or (_: _: { })) fixMarshmallow;
+        });
+      in
+      {
+        platformio-core = prev.platformio-core.override {
+          # `.override` on the interpreter *replaces* packageOverrides, so a
+          # plain fixed-point python3 would lose the fix inside the pin's
+          # scope. The stub re-composes it after the expression's own
+          # overrides, keeping the flit-core_3 builder in place.
+          python3 = python3ForPlatformio // {
+            override =
+              args:
+              (python3ForPlatformio.override (
+                args
+                // {
+                  packageOverrides = prev.lib.composeExtensions (args.packageOverrides or (_: _: { })) fixMarshmallow;
+                }
+              ));
+          };
+        };
+      }
+    )
+    # python3.14 opentelemetry-instrumentation-fastapi 0.64b0: the test
+    # suite fails against fastapi 0.162.0 (span-count mismatches like
+    # `7 != 3` in sub-app tests; `TestFastAPIFallback.test_no_instrumentation`
+    # sees spans after instrumentation skipped on the changed middleware
+    # stack). Library behavior is unaffected — test-expectation skew only.
+    #
+    # See doc/TODOs/drop-nixpkgs-cdaea04-build-fixes.md.
+    #
+    # TODO: remove once an otel-fastapi release compatible with fastapi
+    # 0.162.0 lands in nixpkgs.
+    (
+      _final: prev:
+      let
+        pyTestsOff = pyFinal: pyPrev: {
+          opentelemetry-instrumentation-fastapi =
+            pyPrev.opentelemetry-instrumentation-fastapi.overridePythonAttrs
+              (old: {
+                disabledTests = (old.disabledTests or [ ]) ++ [
+                  "test_sub_app_fastapi_call"
+                  "test_uninstrument_app"
+                  "test_uninstrument_app_after_instrument"
+                  "TestFastAPIFallback"
+                ];
+              });
+        };
+      in
+      {
+        python314 = prev.python314.override (old: {
+          packageOverrides = prev.lib.composeExtensions (old.packageOverrides or (_: _: { })) pyTestsOff;
+        });
+      }
+    )
+    # ranger 1.9.4-unstable-2026-11-26: the snapshot ships no dist-info
+    # metadata, so pythonMetadataCheckPhase aborts with "No package
+    # metadata was found for ranger". The binary itself works.
+    #
+    # See doc/TODOs/drop-nixpkgs-cdaea04-build-fixes.md.
+    #
+    # TODO: remove once a ranger snapshot/release that installs proper
+    # metadata lands in nixpkgs.
+    (_final: prev: {
+      ranger = prev.ranger.overridePythonAttrs (_old: {
+        dontCheckPythonMetadata = true;
+      });
+    })
+    # gnustep-base 1.29.0 under clang 23 (two new hard errors):
+    # 1. configure's -fconstant-string-class check compiles a test whose
+    #    constant-string assignment now trips the (error-by-default since
+    #    clang 23) -Wincompatible-pointer-types diagnostic, so configure
+    #    reports the flag as unsupported and aborts.
+    # 2. Headers/Foundation/NSBackgroundActivityScheduler.h declares an
+    #    instance variable with BLOCK_SCOPE (= __block), which clang 23
+    #    rejects outright. Fixed upstream in gnustep libs-base master.
+    #
+    # See doc/TODOs/drop-nixpkgs-cdaea04-build-fixes.md.
+    #
+    # TODO: remove once a gnustep-base release compatible with clang 23
+    # (or an nixpkgs build fix) lands in the pinned nixpkgs.
+    (_final: prev: {
+      gnustep-base = prev.gnustep-base.overrideAttrs (old: {
+        env = (old.env or { }) // {
+          NIX_CFLAGS_COMPILE =
+            ((old.env or { }).NIX_CFLAGS_COMPILE or "") + " -Wno-error=incompatible-pointer-types";
+        };
+        patches = (old.patches or [ ]) ++ [
+          ./misc/patches/gnustep-base-1.29.0-clang23-nsbackgroundactivity-no-blockscope.patch
+        ];
+      });
+    })
   ];
 }
