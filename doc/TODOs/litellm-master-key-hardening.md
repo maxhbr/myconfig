@@ -79,3 +79,28 @@ writable: Invalid argument`); the above is from static analysis of
 the flake sources. Next check: if thing's litellm ever gets a
 non-wg0 listener, firewall opening, or a public reverse proxy, execute
 the steps above.
+
+## Triage 2026-12-25
+
+Condition still NOT met — note stays. Unlike the 2026-10-31 pass,
+this check ran `nix eval` against `nixosConfigurations.test-thing`
+(no-priv eval; clone under /tmp to work around the sandbox's
+libgit2 repo-ownership check):
+
+- `services.litellm.host = "0.0.0.0"`, port 4000,
+  `dangerously_permit_weak_or_unset_master_key = true`,
+  `environmentFile = null` — unchanged.
+- Port 4000 is open only via
+  `networking.firewall.interfaces."wg0".allowedTCPPorts` (together
+  with 80/443/3000/6768). Global (`all interfaces`) TCP openings
+  have drifted since 2026-10-31: now 22 (ssh), 22022 and 33656
+  (llama-cpp router) — none of them litellm.
+- Every Caddy vhost, `litellm.thing.wg0.maxhbr.local` included,
+  listens on `10.199.199.60` (thing's wg0 IP) only. No tailscale,
+  no nginx on thing.
+- The f13 and p14 litellm instances still bind `127.0.0.1`.
+- Plumbing intact: `services.litellm.environmentFile` is declared
+  in the pinned nixpkgs litellm module (litellm-1.113.0), and
+  `myconfig.ai.llmops.litellm.proxy.apiKey` as well as
+  `container.headroom.targetApiUrl` exist; headroom on test-thing
+  targets `http://litellm.thing.wg0.maxhbr.local/v1`.
