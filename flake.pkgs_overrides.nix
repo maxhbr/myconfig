@@ -29,6 +29,9 @@
 # |                  | too tight under parallel build load and fails the build    |
 # |                  | with `-1 == 0`. Upstream raised it to 60s; backport the    |
 # |                  | test-only fix.                                             |
+# | python3.14       | podman-py 5.8.0 unit tests assert uppercase `%2F` in      |
+# | (podman-py)      | socket-path URLs; Python 3.14's urllib normalizes to       |
+# |                  | lowercase `%2f`, failing 5 tests. disabledTests override.  |
 # | gcc-arm-         | The prebuilt tarball bundles its own gdb 17.2 plus         |
 # | embedded         | `include/gdb/`, `share/gdb/**` and gdb info pages, which |
 # |                  | conflict with the multitarget `pkgs.gdb` in the same      |
@@ -156,5 +159,41 @@
         '';
       });
     })
+    # python3.14 podman-py 5.8.0: under Python 3.14, urllib normalizes the
+    # percent-encoded unix socket path in URLs to lowercase (%2f), but the
+    # unit tests assert the literal uppercase form (%2F), failing 5 tests
+    # (test_list_sparse_*, test_reload_with_compatible_options) with
+    # case-only AssertionError mismatches. The library behavior is
+    # unaffected; only the test expectations are stale.
+    #
+    # See doc/TODOs/drop-python314-podman-py-disabled-tests.md.
+    #
+    # TODO: remove once nixpkgs' podman-py test suite passes under
+    # Python 3.14 (podman-py release with updated test expectations or a
+    # nixpkgs-side disabledTests entry).
+    (
+      _final: prev:
+      let
+        pyTestsOff = pyFinal: pyPrev: {
+          podman = pyPrev.podman.overrideAttrs (old: {
+            disabledTests = (old.disabledTests or [ ]) ++ [
+              "test_list_sparse_compat_default"
+              "test_list_sparse_compat_true"
+              "test_list_sparse_libpod_default"
+              "test_list_sparse_libpod_false"
+              "test_reload_with_compatible_options"
+            ];
+          });
+        };
+      in
+      {
+        # packageOverrides only feeds the passthru package scope, so the
+        # python314 derivation itself (and its reverse dependencies) keeps
+        # its outPath — no interpreter rebuild cascade.
+        python314 = prev.python314.override (old: {
+          packageOverrides = prev.lib.composeExtensions (old.packageOverrides or (_: _: { })) pyTestsOff;
+        });
+      }
+    )
   ];
 }
