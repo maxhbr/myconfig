@@ -25,10 +25,15 @@ any machine with an empty local directory always fails. `implicit = "create"`
 is vdirsyncer's own non-interactive answer to that one prompt.
 
 home-manager's `programs.vdirsyncer` does not expose the pair-level `implicit`
-option (verified in the pinned `home` input, rev `c47b2cc6`: it is absent from
+option (verified in the pinned `home` input, rev `46141248e1f027240150fe3c140c25ec66523efa`,
+which as of 2026-12-25 equals upstream master: `implicit` is absent from
 `modules/programs/vdirsyncer/accounts.nix` and from the `getAttrs` list of
-`pair` in `modules/programs/vdirsyncer/default.nix`), which is why the value
-is injected into the generated text rather than set through an option.
+`pair` in `modules/programs/vdirsyncer/default.nix`; the `vdirsyncer` account
+submodule has no freeform type, so it cannot be smuggled through
+`homeManagerOverwrites` either; no upstream PR proposes it — the closest is
+open issue nix-community/home-manager#4197 about `discover` handling), which is
+why the value is injected into the generated text rather than set through an
+option.
 
 ## What to do
 
@@ -38,11 +43,11 @@ When home-manager exposes `implicit` on `accounts.calendar.accounts.<n>.vdirsync
 1. Drop the `awk` block plus the `source`/`workdir`/`config` copy from
    `syncAll` and pass `--config` the config file directly again (as
    `baseConfig` computes it).
-2. Expose the option in `lib/myconfig-calendar-account.nix` and in the contact
-   account module in `modules/myconfig.accounts.nix`, default it to `"create"`
-   for the pairs these modules generate, and pass it through the
-   `toHomeManagerAccount` functions of `modules/myconfig.calendar.nix` and
-   `modules/myconfig.contacts.nix`.
+2. Expose the option in `modules/myconfig.accounts/calendar-account.nix` and
+   in the contact account module in `modules/myconfig.accounts/default.nix`,
+   default it to `"create"` for the pairs these modules generate, and pass it
+   through the `toHomeManagerAccount` functions of
+   `modules/myconfig.calendar.nix` and `modules/myconfig.contacts.nix`.
 3. Update the fourth bullet of the header comment in
    `modules/services.vdirsyncer.nix` and delete this note.
 
