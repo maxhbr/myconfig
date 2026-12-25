@@ -162,9 +162,15 @@
         # Model defaults for every agent harness (hermes, pi, opencode,
         # aichat), routed through this host's own LiteLLM (the providers
         # `gfx1151:`/`rtx5090:` are thing's GPU backends):
-        #   - huge: qwen3.5-122B-A10B on the gfx1151 llama.cpp router
+        #   - huge: Muse-Glimmer-1.5-30B INT4 (llama.cpp, DFlash) on
+        #     the gfx1151 llama-swap. The `rtx5090:` twin of the same
+        #     INT4 weights only joins the 33656 router under the
+        #     `glimmer` specialisation, so the `gfx1151:` ID is the one
+        #     served in the parent config. Reasoning is mandatory on
+        #     this model (default xhigh), so it must not replace the
+        #     fast default below.
         #   - fast: Qwen3.6-35B-A3B-UD-Q5_K_XL on the rtx5090 router
-        dev.defaultHugeModel = "gfx1151:qwen3.5-122B-A10B-Q5_K_M";
+        dev.defaultHugeModel = "gfx1151:Muse-Glimmer-1.5-30B-INT4";
         dev.defaultFastModel = "rtx5090:Qwen3.6-35B-A3B-UD-Q5_K_XL";
         dev.mysbx.enable = true;
         dev.mysbx = {
