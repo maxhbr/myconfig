@@ -1,17 +1,15 @@
 # Drop the workmux `nativeCheckInputs` tmux override
 
-The workmux package (flake input `workmux`, pinned at `eb2867f` when this
-note was written; the pin has since moved — see Triage below — without any
-change to the packaging) is consumed via two places that both add tmux to
-the package's check phase:
+The workmux package (flake input `workmux`) is consumed via one place that
+adds tmux to the package's check phase:
 
 - `modules/myconfig.ai.dev/myconfig.ai.workmux/default.nix` —
   `workmuxPkg` (feeds `myconfig.ai.dev.workmux.package` and thereby all
-  jail / mysbx / microvm / home.packages consumers)
-- `modules/myconfig.ai.dev/sandboxes/myconfig.ai.qemu-agent-sandbox/default.nix`
-  — the standalone `runnerExpression` embeds the package in a `writeText`,
-  so it must pin the same (patched) store path; the override is duplicated
-  there on purpose.
+  home.packages consumers)
+
+(The former second site, the standalone `runnerExpression` in
+`sandboxes/myconfig.ai.qemu-agent-sandbox/`, was removed with the sandbox
+tiers in commit 87c6d3a429.)
 
 ## Why it exists
 
@@ -33,7 +31,7 @@ tracked as bd myconfig-wrd).
 
 ## What to do
 
-Remove the `overrideAttrs` blocks (keep the plain
+Remove the `overrideAttrs` block (keep the plain
 `inputs.workmux.packages.${system}.default`) once the locked workmux
 revision builds its package with tmux available in the check phase — e.g.
 upstream adds `pkgs.tmux` to `nativeBuildInputs`/`nativeCheckInputs`, or
@@ -53,38 +51,45 @@ without tmux.
   must complete including its `cargo test` run (check the log for
   `remove_uses_context_repository_not_process_cwd ... ok`).
 
-## Flaky test skip (`checkFlags`)
+## Flaky test skip (`checkFlags`) — resolved
 
-Both overrides also pass
+The overrides also used to pass
 `--skip=multiplexer::tmux::tests::run_shell_preserves_literal_tmux_formats`
-(`src/multiplexer/tmux.rs`). That test returns early without tmux, so it
-only runs because of the tmux override, and it races: it stops polling as
-soon as `format-output` exists, but the shell's `>` creates the file before
-`printf` writes to it (failed on `builder.workstation` with workmux
-`761ad3b`; the same test passed at `1d5e7da`). Drop the skip together with
-the tmux override, or earlier once upstream waits for the file's content
-instead of its existence.
+(`src/multiplexer/tmux.rs`): the test raced because it stopped polling as
+soon as `format-output` *existed*, but the shell's `>` creates the file
+before `printf` writes to it. Upstream fixed this at the pinned rev
+`ed6f3ac` ("Publish only after printf finishes":
+`printf > format-output.pending && mv ... format-output`), so the skip was
+dropped from `workmuxPkg` on branch `drop-workmux-nativecheckinputs`.
 
 ## Triage 2026-10-31
 
-Pin moved again — checked the drop condition at the new locked rev and at
-upstream `main`; NOT met.
+Checked the drop condition at locked rev `23c09d88…` (bumped `3cef212` →
+`23c09d8` in commit 9853c47162, 2026-10-25) and at upstream `main`: NOT met.
 
-- flake.lock `workmux` rev: `23c09d88a1bce1b63c2d894439bb79915dd71901`
-  (bumped `3cef212` → `23c09d8` in commit 9853c47162, 2026-10-25).
-- Upstream `flake.nix` at 23c09d8 and at `main` (raw.githubusercontent.com):
-  still `nativeBuildInputs = [ pkgs.installShellFiles pkgs.git ]`, no tmux
-  in build/check inputs, no `doCheck = false`.
-- `src/workflow/remove.rs` at 23c09d8: `remove_uses_context_repository_not_process_cwd`
-  still drives `BackendType::Tmux` → `TmuxBackend::is_running()` →
-  `tmux has-session`.
-- `src/multiplexer/tmux.rs` at 23c09d8: `run_shell_preserves_literal_tmux_formats`
-  still polls `output.exists()` — the race (read between `>` and `printf`)
-  is not fixed, so the `checkFlags` skip must stay too.
-- Override verified only by store presence (workmux-23c09d8 built via a
-  home.packages consumer); `nix eval`/`nix build` are not runnable in this
-  sandbox (read-only /nix/store, no daemon socket). Full build verification
-  only applies once the drop condition is met.
+- Upstream `flake.nix`: still `nativeBuildInputs = [ installShellFiles git ]`,
+  no tmux in build/check inputs, no `doCheck = false`.
+- `src/workflow/remove.rs`:
+  `remove_uses_context_repository_not_process_cwd` still drives
+  `BackendType::Tmux` → `TmuxBackend::is_running()` → `tmux has-session`.
+- `src/multiplexer/tmux.rs`: `run_shell_preserves_literal_tmux_formats`
+  still polls `output.exists()` — race not fixed at that rev.
 - This note remains the permanent tracking doc per the close reason of bead
   myconfig-wrd (won't file upstream; keep the override).
+
+## Triage 2026-12-14 (pin `ed6f3ac961a3`) — tmux override still required
+
+- Upstream `flake.nix` at `ed6f3ac` and at `main`: still
+  `nativeBuildInputs = [ pkgs.installShellFiles pkgs.git ]`, no tmux in
+  build/check inputs, no `doCheck = false` → **drop condition NOT met**, the
+  `nativeCheckInputs ++ [ pkgs.tmux ]` override stays.
+- `src/workflow/remove.rs` at `ed6f3ac`: the test now runs as an isolated
+  child process but still reaches `TmuxBackend::is_running()` →
+  `tmux has-session`.
+- `src/multiplexer/tmux.rs` at `ed6f3ac`: race FIXED
+  (`.pending` + `mv` publish) → the `checkFlags` skip was dropped from
+  `workmuxPkg` (this branch).
+- Verified by building the workmux derivation (incl. `cargo test`) with
+  tmux from the override only — the previously skipped test now passes
+  deterministically.
 - Next check: next workmux pin bump.
