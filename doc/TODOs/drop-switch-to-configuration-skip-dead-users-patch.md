@@ -47,6 +47,35 @@ the link here:
   `skipping user agent: ... (user manager not running)` (or equivalent)
   instead of `warning: user activation for agent failed`.
 
+## Triage 2026-12-25
+
+- Checked the pinned nixpkgs (rev `9ae611a455b90cf061d8f332b977e387bda8e1ca`,
+  nixos-unstable, current `flake.lock`): upstream has restructured the
+  "Reload user units" loop — it now iterates over `logind.list_users()`
+  (ListUsers) and reads each user's `RuntimePath` via DBus instead of
+  stat()ing `/run/user/<uid>`, but it still spawns the per-user child
+  for EVERY listed user without probing whether the user manager /
+  session bus is actually up. Condition NOT met.
+- PR nixpkgs#575744 "switch-to-configuration-ng: add check for active
+  user service manager" is still open and unmerged (re-checked via the
+  GitHub API this triage).
+- Consequence of the restructure for the local patch: the old patch
+  still applied with fuzz 2, but inserted `runtime_path.join("bus")`
+  where `runtime_path` is now a `String` — a guaranteed compile error
+  (E0599, verified with `cargo check`). The patch was therefore
+  REWRITTEN against the new pinned source: probe socket is now
+  `Path::new(&runtime_path).join("bus")`, and the hunk context follows
+  the logind DBus lookup. Verified with `cargo check` against the
+  pinned source (compiles clean); `cargo clippy` reports only two
+  pre-existing upstream lints (swap handling, lines ~2002/2004)
+  unrelated to the patch. Filing the upstream issue remains blocked —
+  no GitHub credentials from this sandbox either.
+- Result: still BLOCKED, patch + overlay stay (patch refreshed).
+  Next check: after the next flake.lock bump, re-fetch `main.rs` at the
+  new pinned rev and look for the merge of #575744 (or any other
+  explicit user-manager probe); then drop the patch per "What to remove
+  once upstream is fixed".
+
 ## Triage 2026-10-31
 
 - Checked the pinned nixpkgs (rev `1c89083e451e891152365b799595cf7790a43325`,
