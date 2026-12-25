@@ -28,11 +28,13 @@ A candidate may receive a production alias ONLY if ALL of:
 
 ## What has been done (not pending)
 
-- llama.cpp upgraded from b10056 to b10549 (stable, includes PR #25494).
+- llama.cpp served from the pinned nixpkgs (currently v1.2.0), with a
+  version-drift assertion (base=vulkan=rocm detectable).
 - Version-drift assertion added (base=vulkan=rocm detectable).
 - sharp.jinja vendored with provenance + SHA-256.
 - Per-model options (serverPackage/extraEnv/noMmap/sha256) + startup banner.
-- Nathanw1014 fork packaged separately (only DFlash2 uses it).
+- DFlash2 candidate re-enabled on the upstream build (the Nathanw1014
+  fork pin has been removed; the upstream abort was fixed by PR #31114).
 - DFlash2 + ROCm candidates added as opt-in profiles (no aliases moved).
 - amdgpu.lockup_timeout=-1 specialisation added (opt-in, documented).
 - All Nix evaluation + toplevel build verified clean.
@@ -41,8 +43,9 @@ A candidate may receive a production alias ONLY if ALL of:
 
 ## What is pending (requires the gfx1151 hardware)
 
-1. **Build the host** — `nix build .#nixosConfigurations.thing.config.system.build.toplevel`
-   (the overlay + fork must actually build on the target architecture).
+1. **Build the host** — `nix build .#nixosConfigurations.test-thing.config.system.build.toplevel`
+   (the flake exposes hosts as `test-<name>`; the pinned upstream build
+   must actually build on the target architecture).
 2. **Tool-call fixtures** — run `tests/qwen38-toolcall-fixture.sh` against
    each candidate (DFlash2 with sharp.jinja, ROCm with embedded template)
    and the production profile.
@@ -55,23 +58,20 @@ A candidate may receive a production alias ONLY if ALL of:
 
 ## Preliminary assessment
 
-### DFlash2 candidate (Vulkan, fork)
+### DFlash2 candidate (Vulkan, upstream)
 
 - **Pros:** Uses the PieBru-validated DFlash2 draft + sharp.jinja template.
-  f16 KV is higher quality than the production q8_0. The fork may include
-  Strix-Halo-specific Vulkan improvements not yet in upstream b10549.
-- **Cons:** Uses a **fork** (Nathanw1014, not upstream) — a maintenance
-  and trust liability. The fork is pinned to a specific commit; future
-  Vulkan fixes would require re-pinning. 131k context is half the
-  production's 262k. mmap+mlock (vs production --no-mmap) is untested
-  on this hardware.
-- **Key risk:** the fork may diverge from upstream in ways that break
-  future upgrades. Only promote if the DFlash2 speed/quality gain is
-  substantial and sustained.
+  f16 KV is higher quality than the production q8_0. Runs on the
+  device-default upstream build — no fork to maintain.
+- **Cons:** 131k context is half the production's 262k. mmap+mlock (vs
+  production --no-mmap) is untested on this hardware.
+- **Key risk:** the op-NONE pre-allocated-tensor abort was fixed upstream
+  (PR #31114, in v1.0.0) but has not been confirmed on the gfx1151
+  hardware with this exact candidate.
 
-### ROCm MTP/ngram candidate (upstream b10549, no fork)
+### ROCm MTP/ngram candidate (upstream, no fork)
 
-- **Pros:** Uses upstream b10549 (no fork — lower maintenance risk).
+- **Pros:** Uses the upstream pinned build (no fork — lower maintenance risk).
   q4_0 KV + ngram-mod may improve throughput. 262k context matches
   production. The HSA env vars are candidate-only (no global impact).
 - **Cons:** q4_0 KV is lower quality than the production's q8_0 KV.
@@ -85,7 +85,7 @@ A candidate may receive a production alias ONLY if ALL of:
 ### If neither candidate clears the gate
 
 Per the task: "keep the upgraded upstream engine and template fixes while
-retaining Q8/MTP as the production route." The b10549 bump, version-drift
+retaining Q8/MTP as the production route." The upstream pin, version-drift
 assertion, sharp.jinja vendoring, per-model options, and startup banner
 are improvements independent of the candidate profiles and should be
 kept regardless of the candidate outcome.

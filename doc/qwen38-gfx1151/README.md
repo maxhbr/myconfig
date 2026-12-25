@@ -14,17 +14,18 @@ profiles, deep-context safety, rollback, and runtime version verification.
 
 ## Summary of changes
 
-1. **llama.cpp b10056 → b10549** — newest stable tag including PR #25494
-   (Vulkan q8_0 KV dequant) and Qwen3.8 / MTP / ngram-mod / draft-dflash.
+1. **llama.cpp upstream pin** — the pinned nixpkgs provides llama.cpp
+   (currently v1.2.0, which includes the DFlash2 drafter arch and the
+   PR #31114 fix for the op-NONE pre-allocated-tensor abort).
    Version-drift assertion added so base/vulkan/rocm stay in sync.
 2. **sharp.jinja vendored** — PieBru's tool-call template
    (`qwen3.8-froggeric-v22.3`, MIT) pinned with provenance + SHA-256.
 3. **Per-model options** — `serverPackage`, `extraEnv`, `noMmap`, `sha256`
    added to the model submodule; startup banner logs revision/backend/
    device/model-hash/cache-type/context/flags.
-4. **Nathanw1014 fork** — `llama-cpp-strix-halo` packaged separately so
-   the DFlash2 candidate uses the Vulkan fork without moving other
-   backends off upstream b10549.
+4. **Nathanw1014 fork (retired)** — the DFlash2 candidate originally
+   used the strix-halo-vulkan fork; it now runs on the device-default
+   upstream build (the fork overlay has been removed).
 5. **DFlash2 candidate** — Vulkan0, Q6_K_XL, DFlash2 Q8_0 draft,
    draft-dflash n-max 6, f16 KV, 131k, mmap+mlock, sharp.jinja.
 6. **ROCm MTP/ngram candidate** — ROCm0, Q4_K_XL, mtp-Q8_0 draft,
@@ -42,15 +43,12 @@ gates in the task document and the operator explicitly approves.
 
 ```bash
 # Nix eval + build (per AGENTS.md, prefer host-scoped over full flake check)
-nix eval --raw .#nixosConfigurations.thing.config.system.build.toplevel.drvPath
-nix build --dry-run .#nixosConfigurations.thing.config.system.build.toplevel
+nix eval --raw .#nixosConfigurations.test-thing.config.system.build.toplevel.drvPath
+nix build --dry-run .#nixosConfigurations.test-thing.config.system.build.toplevel
 
-# Version-drift assertion (should show base=vulkan=rocm=10549)
-nix eval .#nixosConfigurations.thing.config.myconfig.ai.llama-cpp.backendVersions
-
-# Check the fork package
-nix eval .#nixosConfigurations.thing.pkgs.llama-cpp-strix-halo.version
+# Version-drift assertion (base = vulkan = rocm = the pinned nixpkgs tag)
+nix eval .#nixosConfigurations.test-thing.config.myconfig.ai.llmops.llama-cpp.backendVersions
 
 # Check candidate models in the gfx container
-nix eval .#nixosConfigurations.thing.config.containers.llama-cpp-33657.config.myconfig.ai.llama-cpp.models
+nix eval .#nixosConfigurations.test-thing.config.containers.llama-cpp-33657.config.myconfig.ai.llama-cpp.models
 ```
