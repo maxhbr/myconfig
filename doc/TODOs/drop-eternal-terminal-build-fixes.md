@@ -13,9 +13,11 @@ combined note is done — see "Triage 2026-10-31" below):
 ```
 
 The earlier `postPatch` bumping `set(CMAKE_CXX_STANDARD 17)` → `20` was
-dropped when nixpkgs started shipping `pkgs/by-name/et/eternal-terminal/
-cmake-cxx-version.patch` (still present at the pinned rev, together with
-`thread-pool-c++20-result-of.patch`).
+dropped when nixpkgs started shipping the package's
+`cmake-cxx-version.patch`. That patch was removed upstream again with
+the 7.0.0 → 7.1.1 bump (nixpkgs `98a99667`): ET 7.1.1 sets the C++
+standard itself, so only `thread-pool-c++20-result-of.patch` remains
+at the current pinned rev (see "Triage 2026-12-25" below).
 
 `doCheck = false` and `enableParallelBuilding = false` are needed in the
 mysbx build sandbox (`/run/mysbx-nix/state/builds`):
@@ -55,6 +57,30 @@ patches again, the override may shrink to nothing.
 - Next check: on f13 hardware, drop both flags temporarily and run
   `nix build .#nixosConfigurations.test-f13.pkgs.eternal-terminal`
   inside the mysbx build sandbox.
+
+## Triage 2026-12-25 (nixpkgs cdaea04)
+
+The 2026-12-25 `nix flake update` moved the pinned rev to `cdaea04`
+(nixos-unstable, 2026-12-24); the package facts above are stale now:
+
+- eternal-terminal is **7.1.1** (nixpkgs `98a99667`, 2026-11-04):
+  `cmake-cxx-version.patch` was dropped (ET 7.1.1 sets
+  `CMAKE_CXX_STANDARD 20` itself); only
+  `thread-pool-c++20-result-of.patch` remains. Upstream still ships
+  `doCheck = true`, now via `ctestCheckHook` + a `disabledTests` list.
+- The chown root cause is unchanged: the `UserTerminalRouter`
+  constructor still calls `FATAL_FAIL(::chown(...))` on its socket
+  path (`src/terminal/UserTerminalRouter.cpp`), and the upstream
+  `disabledTests` list (daemon pid files, Creation, telemetry,
+  PTY/fifo security tests) does NOT cover `UserTerminalRouterTest` or
+  the `TerminalServer*` tests, which construct the router in-process.
+- The PCH root cause is unchanged: `target_precompile_headers` is
+  still in `CMakeLists.txt` (line 418), so the parallel-`cc1plus`
+  OOM risk stands.
+- STILL BLOCKED, same reason as above: verification needs a live
+  build inside the f13 mysbx build sandbox, which this worktree
+  agent does not have. No change made to the override; only the
+  stale facts were corrected (here and in the override's comment).
 
 ## How to verify
 
