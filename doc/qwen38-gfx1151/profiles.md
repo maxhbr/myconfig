@@ -22,11 +22,13 @@ and the version bump is a forward-only overlay change. If a candidate
 causes problems, stop it via llama-swap (it swaps out automatically) and
 the production profile continues serving.
 
-To revert the llama.cpp version bump (if b10549 proves unstable on the
-hardware), change `version` and `hash` in
-`hosts/host.thing/nixpkgs.overlays.llama-cpp.nix` back to b10056 and
-rebuild. The version-drift assertion will still pass (all backends
-move together).
+To revert the llama.cpp version bump (if the pinned build proves
+unstable on the hardware), pin an older llama.cpp in a host
+overlay/host config — the old dedicated
+`hosts/host.thing/nixpkgs.overlays.llama-cpp.nix` file is gone;
+the pinned nixpkgs provides `llama-cpp` directly (version bumps go
+through the pinned nixpkgs itself). The version-drift assertion will
+still pass (all backends move together).
 
 ## Candidate profiles
 
@@ -42,11 +44,11 @@ device lists.
 |-------|-------|
 | Name | `Qwen3.8-27B-DFlash2-Q6_K_XL` |
 | Backend | Vulkan0 only |
-| Engine | Nathanw1014 strix-halo-vulkan fork (`llama-cpp-strix-halo`) |
+| Engine | upstream llama.cpp (device-default `serverPackage = null` → `pkgs.llama-cpp-vulkan`)
 | Target | `Qwen3.8-27B-UD-Q6_K_XL.gguf` (25.3 GB) |
 | Draft | `z-lab/Qwen3.8-27B-DFlash2-GGUF/Qwen3.8-27B-DFlash2-Q8_0.gguf` (2.0 GB) |
 | Speculation | `draft-dflash`, `spec-draft-n-max = 6` |
-| Workaround | `--override-tensor-draft output.weight=CPU` + `--no-op-offload` — the fork aborts creating the DFlash2 draft context (`pre-allocated tensor (output.weight) ... cannot run the operation (NONE)`); see `doc/TODOs/fix-dflash2-fork-abort-draft-output-weight.md` |
+| Abort workaround | none — the upstream op-NONE pre-allocated-tensor abort (fixed by llama.cpp PR #31114, in the pinned v1.2.0) no longer needs `--override-tensor-draft output.weight=CPU` + `--no-op-offload` |
 | KV cache | f16 (target + draft) |
 | Context | 131,072 tokens |
 | Batch / microbatch | 4096 / 4096 |
@@ -56,7 +58,7 @@ device lists.
 | Template | `--jinja --chat-template <sharp.jinja store path>` |
 | mmap | mmap+mlock (`noMmap = false`) — tested against the repo's current `--no-mmap` |
 | Penalties | neutral (none added; benchmark profile) |
-| Tags | candidate, vulkan, dflash2, Q6_K_XL, f16, ctx131072, fork-strix-halo |
+| Tags | candidate, vulkan, dflash2, Q6_K_XL, f16, ctx131072 |
 
 ### ROCm MTP/ngram candidate
 
@@ -107,7 +109,7 @@ model without duplicating metadata:
 
 | Option | Type | Default | Used by |
 |--------|------|---------|---------|
-| `serverPackage` | nullOr package | null | DFlash2 (fork) |
+| `serverPackage` | nullOr package | null | fork-pinned models (e.g. Muse-Glimmer vision; DFlash2 uses the device-default upstream build) |
 | `extraEnv` | attrsOf str | {} | ROCm (HSA vars) |
 | `noMmap` | nullOr bool | null | DFlash2 (false = mmap+mlock) |
 | `sha256` | nullOr str | null | Both (pinned LFS oid, logged in banner) |
@@ -125,15 +127,15 @@ stderr at launch:
 [llama-cpp]   model:     Qwen3.8-27B-DFlash2-Q6_K_XL
 [llama-cpp]   backend:   vulkan
 [llama-cpp]   device:    Vulkan0
-[llama-cpp]   version:   0eb5280-strix-halo
-[llama-cpp]   srcRev:    0eb528051a56f34567312ce63ab4e14a3fc71d89
+[llama-cpp]   version:   1.2.0
+[llama-cpp]   srcRev:    v1.2.0
 [llama-cpp]   modelPath: /models/unsloth-Qwen3.8-27B-GGUF/Qwen3.8-27B-UD-Q6_K_XL.gguf
 [llama-cpp]   sha256:    701d8fa9ed214ab21bfc130cd2a7df19ca89bbef7713e2dfb19f3c63696aa917
 [llama-cpp]   cacheType: f16
 [llama-cpp]   ctxSize:   131072
 [llama-cpp]   parallel:  1
 [llama-cpp]   noMmap:    false(mmap+mlock)
-[llama-cpp]   serverPkg: fork:llama-cpp-0eb5280-strix-halo
+[llama-cpp]   serverPkg: device-default
 [llama-cpp] === effective flags (see set -x below) ===
 ```
 

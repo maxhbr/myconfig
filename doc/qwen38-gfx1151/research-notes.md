@@ -27,9 +27,10 @@ be caught without the gfx1151 hardware to test builds. b10549 is ~141
 commits ahead of b10408 vs ~590 for b10646.
 
 b10646 (the newest prerelease) is documented as **operator-upgradeable**:
-the overlay's `version` and `hash` are localised in
-`hosts/host.thing/nixpkgs.overlays.llama-cpp.nix`. An operator who has
-tested a newer build on the hardware can bump it there.
+the version pin is localised in the pinned nixpkgs (the old dedicated
+overlay file `hosts/host.thing/nixpkgs.overlays.llama-cpp.nix` is
+gone). An operator who has tested a newer build on the hardware bumps
+the pinned nixpkgs instead.
 
 ### What was rechecked (not assumed)
 
