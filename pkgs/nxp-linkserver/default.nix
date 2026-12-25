@@ -7,8 +7,11 @@
 # ships it only as a login-gated makeself .deb.bin download, so the
 # installer cannot be fetched by a builder. The `installer` argument
 # accepts a pre-downloaded copy; when it is not supplied, requireFile
-# asks the user to add the file to the store (see
-# doc/TODOs/fill-nxp-linkserver-requirefile-hash.md).
+# pins the expected sha256 and asks the user to add the file to the
+# store via `nix store add-file LinkServer_<version>.x86_64.deb.bin`.
+# On a new NXP release: update `version` and the requireFile sha256
+# (`nix hash file <new installer>`), and adjust unpackPhase/installPhase
+# if the .deb layout inside the makeself archive changed.
 #
 # Layout inside the .deb (verified against 26.12.162): the payload
 # lives in usr/local/LinkServer_<version>/; `LinkServer` there is a
