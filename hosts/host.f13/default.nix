@@ -147,6 +147,11 @@ in
       ];
     }
     {
+      myconfig.desktop.wayland.waybar.idleInhibitor.thunderboltDevices = [
+        "ThinkPad Thunderbolt.*"
+      ];
+    }
+    {
       home-manager.sharedModules = [
         {
           home.packages =
