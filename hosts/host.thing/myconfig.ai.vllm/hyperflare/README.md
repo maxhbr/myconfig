@@ -36,13 +36,16 @@ One multi-stage `Containerfile` (in this directory) builds two images:
 
 | Target | Image | Contents |
 |---|---|---|
-| `hyperflare-export` | `localhost/myconfig-hyperflare-export:<tag>` | CUDA **devel** base, Python + uv, cloned recipe repo at `RECIPE_REVISION`, pinned `hyperflare-inference` checkout at `RUNTIME_REVISION` with its Ignition package force-installed over the recipe's unpinned dependency, `export.py`. Needs the GPU at **run** time only. |
+| `hyperflare-export` | `localhost/myconfig-hyperflare-export:<tag>` | CUDA **devel** base, Python + uv, cloned recipe repo at `RECIPE_REVISION` with its Ignition source redirected to the pinned `hyperflare-inference` checkout at `RUNTIME_REVISION`, `export.py`. Needs the GPU at **run** time only. |
 | `hyperflare-runtime` | `localhost/myconfig-hyperflare-runtime:<tag>` | CUDA **runtime** base + the `flare` binary built from `RUNTIME_REVISION` (no root Cargo workspace: `cargo build --release` inside `flare-cli/`, binary at `flare-cli/target/release/flare`). No Python, no toolchain. |
 
-Because the recipe repository has no `uv.lock` and its Ignition dependency
-tracks `main`, the export image checks out `hyperflare-inference` at
-`RUNTIME_REVISION` and force-installs that Ignition package over the
-recipe's unpinned dependency (and `UV_NO_SYNC=1` prevents `uv run` from
+Because the recipe repository has no `uv.lock` and its Ignition
+dependency tracks `main`, the export image checks out
+`hyperflare-inference` at `RUNTIME_REVISION` and rewrites the recipe's
+Ignition source to that checkout before `uv sync`: ignition and its
+built-from-source extras (`flare-heliopause`, which compiles the
+`flare-selene` crate) all resolve from the pinned revision, and the build
+fails if they did not (and `UV_NO_SYNC=1` prevents `uv run` from
 re-syncing it at export time). The tag encodes both revisions, the GPU
 architecture, hashes of every build input (repos, CUDA base images, CUDA
 arch list) and of the container definition:
@@ -61,9 +64,8 @@ Build args (overridable via `--build-arg` or the `HYPERFLARE_*` env vars):
 
 **Assumptions to verify before the first build**: the exact CUDA base
 image tags available, whether `cargo build -p flare-cli` needs extra
-system packages (e.g. OpenSSL headers, which are installed), whether
-upstream PyTorch/FlashInfer builds support the chosen CUDA version, and
-whether `uv sync --locked` works with the recipe repo's lockfile.
+system packages (e.g. OpenSSL headers, which are installed), and whether
+upstream PyTorch/FlashInfer builds support the chosen CUDA version.
 
 ## Storage layout
 
@@ -377,7 +379,7 @@ range, the official assistant ~1.9 GB. Exported runtime cores and
 
 | Symptom | Check |
 |---|---|
-| Image build fails at `uv sync` | recipe repo revision/lockfile; `HYPERFLARE_RECIPE_BRANCH`/`_REVISION` |
+| Image build fails at `uv sync` | recipe repo revision; `HYPERFLARE_RECIPE_BRANCH`/`_REVISION`; a changed runtime revision must exist as a checkoutable revision in `RUNTIME_REPO` |
 | `cargo build -p flare-cli` fails | runtime revision; missing system libs in `Containerfile` |
 | Export produces no manifest | inspect `logs/export-*.log`; `export.py` requires the core under `/cores` |
 | Export cannot determine core dir | run with `HYPERFLARE_EXPORT_EXTRA_ARGS_JSON` or check Ignition output; no manifest is written on ambiguity |
