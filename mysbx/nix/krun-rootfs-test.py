@@ -400,6 +400,70 @@ class InitTests(unittest.TestCase):
         self.assertIn('store_dev=$(pick_vd 1 "the store disk")', INIT)
         self.assertIn('scratch_dev=$(pick_vd 0 "the scratch")', INIT)
 
+    def test_store_watcher_armed_fail_open_after_the_overlay(self):
+        # bd myconfig-yiw (doc/TODOs/krun-guest-flake-source-symlink.md):
+        # the DIRECT backend's payload runs the raw toolsEnv nix — no
+        # wrapper intercepts its calls — so the init itself must arm
+        # the poisoning instrumentation's watcher, INSIDE the scratch
+        # block (no scratch, no overlay, nothing to watch), AFTER the
+        # overlay mounts (before it, the inotify watch would sit on
+        # the share mount the overlay replaces) and best-effort: a
+        # missing binary skips the step, never kills the guest.
+        scratch = INIT.index('if [ "${MYSBX_VM_SCRATCH:-}" = "1" ]; then')
+        share_overlay = INIT.index('lowerdir=/tmp/mysbx-shares/stage-ro/store')
+        start = INIT.index('if [ -x /bin/store-watch ]; then')
+        command = INIT.index('/bin/store-watch /nix/store /tmp/mysbx-store-watch.log /dev/shm/mysbx-store-watch.lock', start)
+        end = INIT.index('fi', command)
+        block = INIT[start:end]
+        self.assertLess(scratch, start, "the watcher arming must live inside the scratch block")
+        self.assertLess(share_overlay, start, "the watcher must start after the store overlay mounts")
+        self.assertIn('>/dev/null 2>&1 &', block, "the watcher start must be backgrounded fail-open")
+        # The binary itself is baked, like sqlite3 and store-scan.
+        self.assertTrue((ROOTFS / "bin/store-watch").is_file(),
+                        "the rootfs does not bake bin/store-watch")
+
+        # The baked watcher, live (the podman check's own pattern): a
+        # new *-source symlink and a *-source dir must each leave a
+        # typed line in the log — the exact evidence a captured
+        # poisoning would produce — and a non-source entry and a
+        # second instance (the flock gate) must not.
+        watch = str(ROOTFS / "bin/store-watch")
+        wdir = self.base / "watched"
+        wdir.mkdir()
+        wlog = self.base / "watch.log"
+        wlock = self.base / "watch.lock"
+        proc = subprocess.Popen(
+            [watch, str(wdir), str(wlog), str(wlock)],
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        )
+        try:
+            import time
+            # The flock gate FIRST, while the first instance holds the
+            # lock: a second instance must exit 0 quietly instead of
+            # running in the foreground (a long timeout would hang the
+            # test if the gate broke).
+            second = subprocess.run(
+                [watch, str(wdir), str(wlog), str(wlock)],
+                capture_output=True, text=True, timeout=10,
+            )
+            self.assertEqual(second.returncode, 0,
+                             "a second watcher instance must exit quietly via the flock gate")
+            self.assertEqual(second.stdout, "")
+            os.symlink(str(wdir / "nothing"), str(wdir / "poison-source"))
+            (wdir / "healthy-source").mkdir()
+            (wdir / "noise").touch()
+            time.sleep(1)
+        finally:
+            proc.terminate()
+            proc.wait(timeout=10)
+        log = wlog.read_text()
+        self.assertIn("SYMLINK poison-source -> ", log,
+                      f"the baked watcher does not log a poisoned symlink: {log!r}")
+        self.assertIn("DIR healthy-source", log,
+                      f"the baked watcher does not log a source dir: {log!r}")
+        self.assertNotIn("noise", log,
+                         f"the baked watcher logs non-source entries: {log!r}")
+
     def test_pick_vd_finds_the_single_matching_disk(self):
         # One disk per mode attached: the store pick finds the
         # read-only vd*, the scratch pick the writable one, and a

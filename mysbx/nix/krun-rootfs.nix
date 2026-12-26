@@ -75,6 +75,15 @@
   # myconfig-ild7 — n8kv.2 C3): the init starts it before any store
   # path is visible — pkgsStatic, like busybox.
   vsockBridgeStatic,
+  # The STATIC inotify store watcher of the flake-source poisoning
+  # instrumentation (bd myconfig-yiw, doc/TODOs/
+  # krun-guest-flake-source-symlink.md): the DIRECT backend's
+  # payload runs the RAW toolsEnv nix — the guest-nix wrappers
+  # never intercept its calls — so the init itself arms the
+  # watcher right after the store overlay mounts. A real copy,
+  # like busybox: it must run without any store path
+  # (nix/krun-store-watch.nix).
+  storeWatchStatic,
   python3,
   bash,
 }:
@@ -169,6 +178,10 @@ runCommand "mysbx-krun-rootfs"
     # before the store share is mounted, under
     # MYSBX_KRUN_NET=restricted.
     cp ${vsockBridgeStatic}/bin/vsock-bridge $out/bin/mysbx-vsock-bridge
+    # The poisoning instrumentation's store watcher (bd
+    # myconfig-yiw): same real-copy contract — the init arms it
+    # right after the store overlay mounts, before the payload runs.
+    cp ${storeWatchStatic}/bin/store-watch $out/bin/store-watch
     # The payload's shells: store symlinks, valid once mysbx-init has
     # mounted the store share.
     ln -s ${bash}/bin/bash $out/bin/bash
@@ -208,6 +221,14 @@ runCommand "mysbx-krun-rootfs"
     # interactive runs have no job control and /dev/tty is ENXIO.
     grep -qF 'setsid -c' $out/bin/mysbx-init \
         || { echo "mysbx-krun-rootfs: init lost the payload ctty acquisition" >&2; exit 1; }
+    # The poisoning instrumentation, direct-backend twin (bd
+    # myconfig-yiw): the payload here runs the raw toolsEnv nix, so
+    # the init — not the guest-nix wrappers — must arm the store
+    # watcher, fail-open, right after the store overlay is up.
+    grep -qF '/bin/store-watch /nix/store' $out/bin/mysbx-init \
+        || { echo "mysbx-krun-rootfs: init lost the store-watcher arming" >&2; exit 1; }
+    grep -qF '/bin/store-watch /nix/store /tmp/mysbx-store-watch.log /dev/shm/mysbx-store-watch.lock' $out/bin/mysbx-init \
+        || { echo "mysbx-krun-rootfs: the store-watcher arming drifted from the wrapper contract" >&2; exit 1; }
     # The manifest argv records (bd myconfig-hq7k): the payload rides
     # the manifest on the qemu backend — the init must both CONSUME
     # the records and refuse a corrupted one.
