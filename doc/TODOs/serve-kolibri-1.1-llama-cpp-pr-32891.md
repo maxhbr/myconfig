@@ -18,13 +18,14 @@ Re-enable the Kolibri-1.1 model entries disabled in
 (`amdModels` is empty; the entry is kept commented). Steps:
 
 1. Drop the pin: mainline llama.cpp must contain the Kolibri-1.1
-   loader (PR ggml-org/llama.cpp#32891, "model : add Kolibri-1.1
-   support", hirschsn, open 2026-11-23). Then the host-wide overlay
-   pin `hosts/host.thing/nixpkgs.overlays.llama-cpp.nix`
-   (currently tag v1.1.1) needs rebasing past that merge anyway — check
-   whether it can be dropped back to the stock nixpkgs package at the
-   same time (its other reason, Inkling-2-Mini, is merged since
-   #32694/#32704).
+   loader (PR ggml-org/llama.cpp#32891, "model : add Bienenelfe-1.1
+   support" after the upstream Kolibri→Bienenelfe rename in #34301,
+   hirschsn). The former mainline pin overlay
+   `hosts/host.thing/nixpkgs.overlays.llama-cpp.nix` (tag v1.1.1) was
+   dropped in 8246ecee5e — the mainline build is now the flake.lock
+   nixpkgs itself (currently llama-cpp v1.2.0), which moves past any
+   future merge via routine flake.lock bumps, so only the PR merge
+   remains a real gate.
 2. ~~Uncomment the entry in `Kolibri-1.1.nix`~~ Done: live with
    `devices = [ "ROCm0" ]` and
    `serverPackage = llama-cpp-kolibri`; the two Vulkan device-forcing
@@ -66,3 +67,32 @@ Re-enable the Kolibri-1.1 model entries disabled in
   sparse attention indexer and inter-layer K/V sharing).
 
 Tracked in bd as `myconfig-fssp`.
+
+## Triage 2026-12-26
+
+- Still BLOCKED on the upstream merge: PR #32891 is open (retitled
+  "model : add Bienenelfe-1.1 support" after #34301; head
+  `d7461c9a3e`, last updated 2026-12-25, active review with
+  third-party gfx1151 Vulkan/ROCm tests in the comments — the same
+  APU as host.thing). No successor landed under either name:
+  `src/models/bienenelfe1.cpp` at master is still 1.0-only (no
+  indexer hparams, no `kv_source_map`, no `GGML_OP_ROUND_NVFP4`).
+- Step 1's wording was stale (the v1.1.1 overlay file is gone);
+  corrected above — see also bd myconfig-1uqq for the same premise in
+  the sibling TODO.
+- The re-enable (step 2) is done and verified against the tree: the
+  entry in `Kolibri-1.1.nix` is live (ROCm0-only,
+  `serverPackage = llama-cpp-kolibri`), the fork pin overlay
+  (`5f4d2228`) and the two Vulkan device-forcing filters in
+  `default.nix` are unchanged.
+- The fork pin predates the rename; the PR head has moved to
+  `d7461c9a3e`. If the pin is touched before the merge, re-pin to
+  the head (`npmDepsHash` and the disabled-tests set may have
+  drifted). The GGUF still declares
+  `general.architecture = kolibri1` — the legacy alias kept for old
+  GGUFs — so the old pin keeps loading.
+- Remaining open item: the on-GPU load of the real 74.4 GiB Q8_0
+  file on gfx1151 (step 3) needs physical access to host.thing; not
+  verifiable from a sandbox.
+- Next check: re-query the PR state and the bienenelfe1 loader after
+  the next flake.lock bump.
