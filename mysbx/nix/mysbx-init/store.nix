@@ -283,6 +283,25 @@
       fi
       export NIX_CONFIG="$nix_config_defaults"
       step "the nix scratch is $dev at /mysbx-nix; the store overlay is up"
+
+      # The flake-source poisoning instrumentation, the DIRECT-backend
+      # twin of the podman wrapper's watcher start (bd myconfig-yiw,
+      # doc/TODOs/krun-guest-flake-source-symlink.md): the 2026-10-14
+      # poison was captured in a DIRECT-backend session, and the
+      # payload here runs the RAW toolsEnv nix — no wrapper ever
+      # intercepts its calls — so the init must arm the watcher
+      # itself, right after the store overlay exists (the watcher
+      # writes one typed line per new *-source entry; a captured
+      # SYMLINK line is the evidence the bead's next step needs).
+      # Fail-open throughout: a rootfs without the binary, a full
+      # inotify table or an unwritable log skips the step, never
+      # kills the guest. The log rides the /tmp tmpfs and dies with
+      # the VM — a session that sees the poisoning error must copy
+      # /tmp/mysbx-store-watch.log out before the VM exits.
+      if [ -x /bin/store-watch ]; then
+          step "arming the store watcher (flake-source poisoning instrumentation)"
+          /bin/store-watch /nix/store /tmp/mysbx-store-watch.log /dev/shm/mysbx-store-watch.lock >/dev/null 2>&1 &
+      fi
   fi
 
 ''

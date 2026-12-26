@@ -63,12 +63,11 @@ catch the creation live.
    krun backend the payload PATH carries `toolsEnv`'s raw `nix`
    (MYSBX_TOOLS_PATH) and a baked store disk — the wrapper (and
    with it the instrumentation) never runs there, even though the
-   wrapper tree rides the disk's roots. The direct backend needs
-   either the watcher armed in `krun-rootfs.nix`'s init or the
-   wrappers placed on the payload PATH before live observation
-   there is possible. Next: let agent sessions run (podman-krun
-   sessions, or after arming the direct backend too), then read
-   the log after a mid-session `nix_get_input`-style eval fails.
+   wrapper tree rides the disk's roots. CLOSED 2026-12-26: the init now arms the baked
+   watcher itself on the direct backend (see the Triage
+   2026-12-26 section). Next: let agent sessions run on BOTH
+   krun backends, then read the log after a mid-session
+   `nix_get_input`-style eval fails.
 2. Identify the responsible nix code path (git fetcher fallback to
    path fetch for a dirty tree, symlink-preserving store
    registration) and file it upstream. Suspect ingredients: the
@@ -150,3 +149,34 @@ hypotheses are a concurrent-nix race in the overlay store and
 virtiofs/overlay dentry nondeterminism. Next: run instrumented
 agent sessions (probe-6c pattern) and read the log after the
 next mid-session poisoning.
+
+## Triage 2026-12-26 (branch krun-guest-flake-symlink)
+
+The 2026-10-31 instrumentation gap is now CLOSED in-repo, not
+just worked around: the direct backend's init arms the watcher
+itself (`mysbx-init/store.nix` starts the baked static
+`/bin/store-watch` right after the store overlay mounts,
+fail-open; `krun-rootfs.nix` bakes the binary and guards the
+arming lines; `krun-rootfs-test.py` pins the ordering and
+live-runs the baked watcher). Ordinary DIRECT-backend sessions
+are therefore instrumented too — no hand-built probe-6c payload
+needed — and a next mid-session poisoning on either krun
+backend leaves its typed SYMLINK line in
+`/tmp/mysbx-store-watch.log`. The log still dies with the VM's
+/tmp tmpfs: a session that sees the poisoning error must copy
+the log out before the VM exits (the 2026-11-05 caveat stands).
+
+New upstream fact for the fix-by-pin step (TODO item 3): nix
+2.36 (2026-11-16) reworked source registration ("sources are
+copied to the store more lazively", #15711/#15920) — the
+fetchToStore/addToStore copy path the 2026-11-05 analysis
+implicated. The pinned nixpkgs still ships nix 2.34.7 (the
+eager path), so the guest remains on the vulnerable code; once
+the input provides ≥2.36 the poisoning may be unreachable and
+the pin step collapses into the regular nixpkgs bump —
+re-triage then.
+
+Remaining (all need live VMs on f13, out of sandbox scope):
+run ordinary agent sessions on both krun backends, copy the
+watch log out on the next mid-session poisoning, then pinpoint
+the nix code path and file upstream.
