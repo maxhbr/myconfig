@@ -189,96 +189,39 @@ let
     };
   };
 
-  # Controlled benchmark candidates (groups A-H) plus three practical
-  # combined profiles. Every entry inherits from its parent via `parent`;
-  # unspecified settings come from museGlimmerBase. The original launcher
-  # behavior (no VLLM_PROFILE, or VLLM_PROFILE=baseline) is preserved.
+  # Final profile set, measured 2026-12-22 on the RTX 5090 (suite
+  # standard, ~/benchmarks/muse-glimmer/vllm/): baseline 70.8 decode
+  # tok/s at 131K multimodal; dflash-15 168.7 tok/s at the same shape —
+  # production default; dflash-hybrid 228.9 decode / 213.2 e2e tok/s at
+  # 80K — best for mixed short/long generation (see specialisation.nix);
+  # coding 205.7 / 186.7 tok/s at 80K text-only — best at short prompts
+  # and 64K prefill. The losing A–H sweep candidates (prefill sizes,
+  # prefix caching, hybrid KV alone, dflash-7, text-only, concurrency,
+  # long-context ladder, runtime knobs) were pruned after the same runs.
   museGlimmerProfiles = {
-    # --- A: prefill batch size ---
     baseline = {
-      description = "A0 reference: original Muse Glimmer configuration";
+      description = "Reference: original Muse-Glimmer configuration";
       group = "a-baseline";
       groupLabel = "A · baseline";
       parent = null;
     };
-    "prefill-2048" = {
-      description = "A1: inherit baseline, MAX_NUM_BATCHED_TOKENS=2048";
-      group = "a-prefill";
-      groupLabel = "A · prefill batch size";
-      parent = "baseline";
-      maxNumBatchedTokens = 2048;
-    };
-    "prefill-4096" = {
-      description = "A2: inherit baseline, MAX_NUM_BATCHED_TOKENS=4096";
-      group = "a-prefill";
-      groupLabel = "A · prefill batch size";
-      parent = "baseline";
-      maxNumBatchedTokens = 4096;
-    };
-    "prefill-8192" = {
-      description = "A3: inherit baseline, MAX_NUM_BATCHED_TOKENS=8192";
-      group = "a-prefill";
-      groupLabel = "A · prefill batch size";
-      parent = "baseline";
-      maxNumBatchedTokens = 8192;
-    };
-    "prefill-16384" = {
-      description = "A4: inherit baseline, MAX_NUM_BATCHED_TOKENS=16384";
-      group = "a-prefill";
-      groupLabel = "A · prefill batch size";
-      parent = "baseline";
-      maxNumBatchedTokens = 16384;
-    };
-
-    # --- B: prefix caching ---
-    "prefix-cache-on" = {
-      description = "B1: inherit prefill-8192, ENABLE_PREFIX_CACHING=1";
-      group = "b-prefix";
-      groupLabel = "B · prefix caching";
-      parent = "prefill-8192";
-      enablePrefixCaching = true;
-    };
-    "prefix-cache-off" = {
-      description = "B2: inherit prefill-8192, ENABLE_PREFIX_CACHING=0";
-      group = "b-prefix";
-      groupLabel = "B · prefix caching";
-      parent = "prefill-8192";
-      enablePrefixCaching = false;
-    };
-
-    # --- C: hybrid NVFP4/FP8 KV cache ---
-    "hybrid-kv" = {
-      description = "C1: inherit prefill-8192, KV_CACHE_DTYPE=nvfp4_swa_fp8";
-      group = "c-hybrid-kv";
-      groupLabel = "C · hybrid KV";
-      parent = "prefill-8192";
-      kvCacheDtype = "nvfp4_swa_fp8";
-    };
 
     # --- D: DFlash-2 speculative decoding ---
-    "dflash-7" = {
-      description = "D1: inherit prefill-8192, DFlash on with 7 speculative tokens";
+    "dflash-15" = {
+      description = "DFlash on with 15 speculative tokens (official default), prefill batch 8192";
       group = "d-dflash";
       groupLabel = "D · DFlash-2 speculative decoding";
-      parent = "prefill-8192";
+      parent = "baseline";
+      maxNumBatchedTokens = 8192;
       enableDflash = true;
-      numSpeculativeTokens = 7;
+      numSpeculativeTokens = 15;
       # Draft model weights (~2 GiB) come on top of the base budget;
       # measured from vLLM's startup log (dflash-15, "to fully utilize
       # gpu memory": 3069032960).
       kvCacheMemory = 3000000000;
     };
-    "dflash-15" = {
-      description = "D2: inherit prefill-8192, DFlash on with 15 speculative tokens (official default)";
-      group = "d-dflash";
-      groupLabel = "D · DFlash-2 speculative decoding";
-      parent = "prefill-8192";
-      enableDflash = true;
-      numSpeculativeTokens = 15;
-      kvCacheMemory = 3000000000;
-    };
     "dflash-hybrid" = {
-      description = "D3: inherit dflash-15, KV_CACHE_DTYPE=nvfp4_swa_fp8, 82K ctx (hybrid KV + DFlash does not fit 131K in 32 GiB)";
+      description = "DFlash 15 + KV_CACHE_DTYPE=nvfp4_swa_fp8, 82K ctx (hybrid KV + DFlash does not fit 131K in 32 GiB)";
       group = "d-dflash";
       groupLabel = "D · DFlash-2 speculative decoding";
       parent = "dflash-15";
@@ -296,101 +239,8 @@ let
     # concurrency (c2/c4: 200/214 vs 236/321) — the win was text-only's,
     # and the 2-seq cap only throttles. Dominated by dflash-hybrid;
     # 2026-12-22, ~/benchmarks/muse-glimmer/vllm/20261222-145649.)
-    "text-only" = {
-      description = "E1: inherit prefill-8192, LANGUAGE_MODEL_ONLY=1";
-      group = "e-text-only";
-      groupLabel = "E · text-only";
-      parent = "prefill-8192";
-      languageModelOnly = true;
-    };
-    "text-only-dflash" = {
-      description = "E2: inherit dflash-15, LANGUAGE_MODEL_ONLY=1";
-      group = "e-text-only";
-      groupLabel = "E · text-only";
-      parent = "dflash-15";
-      languageModelOnly = true;
-    };
-    "text-only-dflash-hybrid" = {
-      description = "E3: inherit dflash-hybrid, LANGUAGE_MODEL_ONLY=1";
-      group = "e-text-only";
-      groupLabel = "E · text-only";
-      parent = "dflash-hybrid";
-      languageModelOnly = true;
-    };
 
-    # --- F: concurrency and memory budget ---
-    "single-sequence" = {
-      description = "F1: inherit prefill-8192, MAX_NUM_SEQS=1";
-      group = "f-concurrency";
-      groupLabel = "F · concurrency/memory";
-      parent = "prefill-8192";
-      maxNumSeqs = 1;
-    };
-    "two-sequences" = {
-      description = "F2: inherit prefill-8192, MAX_NUM_SEQS=2";
-      group = "f-concurrency";
-      groupLabel = "F · concurrency/memory";
-      parent = "prefill-8192";
-      maxNumSeqs = 2;
-    };
-
-    # --- G: long context with hybrid KV ---
-    "long-context-128k" = {
-      description = "G1: inherit hybrid-kv, 128K ctx, 1 seq, 4096 prefill batch, text-only";
-      group = "g-long-context";
-      groupLabel = "G · long context";
-      parent = "hybrid-kv";
-      maxModelLen = 131072;
-      maxNumSeqs = 1;
-      maxNumBatchedTokens = 4096;
-      languageModelOnly = true;
-    };
-    "long-context-256k" = {
-      description = "G2: inherit long-context-128k, MAX_MODEL_LEN=262144";
-      group = "g-long-context";
-      groupLabel = "G · long context";
-      parent = "long-context-128k";
-      maxModelLen = 262144;
-    };
-    "long-context-512k" = {
-      description = "G3: inherit long-context-128k, MAX_MODEL_LEN=524288";
-      group = "g-long-context";
-      groupLabel = "G · long context";
-      parent = "long-context-128k";
-      maxModelLen = 524288;
-    };
-    "long-context-1m" = {
-      description = "G4 (experimental): inherit long-context-128k, MAX_MODEL_LEN=1048576";
-      group = "g-long-context";
-      groupLabel = "G · long context";
-      parent = "long-context-128k";
-      maxModelLen = 1048576;
-    };
-
-    # --- H: generation config, eager mode, native loading ---
-    "generation-auto" = {
-      description = "H1: inherit prefill-8192, GENERATION_CONFIG=auto";
-      group = "h-runtime";
-      groupLabel = "H · runtime knobs";
-      parent = "prefill-8192";
-      generationConfig = "auto";
-    };
-    "eager" = {
-      description = "H2: inherit prefill-8192, ENFORCE_EAGER=1";
-      group = "h-runtime";
-      groupLabel = "H · runtime knobs";
-      parent = "prefill-8192";
-      enableEnforceEager = true;
-    };
-    "native-model-loading" = {
-      description = "H3: inherit prefill-8192, TRUST_REMOTE_CODE=0";
-      group = "h-runtime";
-      groupLabel = "H · runtime knobs";
-      parent = "prefill-8192";
-      trustRemoteCode = false;
-    };
-
-    # --- Practical combined profiles (proposals for evaluation) ---
+    # --- Practical combined profiles ---
     # (balanced was dropped: its only real knob, explicit prefix caching,
     # matches the engine default, so it measured identical to baseline —
     # 2026-12-22, ~/benchmarks/muse-glimmer/vllm/20261222-142711.)
