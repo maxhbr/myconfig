@@ -50,3 +50,29 @@ button child allocation is not CSS-addressable).
   profile 852/853 (2026-11-12) → waybar 0.16.0, styling broken.
 - The repo's own waybar CSS/config last changed long before
   (commit `0e9388e434`, unrelated to styling).
+
+## Triage 2026-12-26: not actionable yet
+
+Re-checked after rebase onto main; the workaround stays.
+
+- The pinned `nixpkgs` input (rev `cdaea047`) still builds the
+  waybar `0.16.0` release tag; 0.16.0 is still the latest upstream
+  release (published 2026-11-05).
+- Upstream master still packs the label without expand/fill in both
+  `src/AIconLabel.cpp` (`box_.add(label_)`) and
+  `src/modules/niri/workspace.cpp` (`pack_start(label_, false, false, 0)`),
+  so the regression is unfixed even on master.
+- Concrete upstream PRs implementing this exact fix exist but are
+  open and unmerged — watch these:
+  - Alexays/Waybar#5346 "fix(custom): let the label fill the module so
+    align and justify apply"
+  - Alexays/Waybar#5585 "fix(custom): fill the module with the label in
+    vertical bars"
+  - Alexays/Waybar#5302 "fix(niri/workspaces): center workspace labels
+    when taskbar is disabled"
+- The July backward-compat commit `f72f84e01101` ("fix: backward-compat
+  + bug fixes ... for 0.16.0") restores `#custom-<name>.<class>` selectors
+  and icon handling but does *not* touch the packing.
+- The patch still applies cleanly to the 0.16.0 tag sources (verified
+  with `git apply --check`), so nothing in the pinned inputs regressed
+  the override.

@@ -54,9 +54,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
         protobuf-compiler \
     && rm -rf /var/lib/apt/lists/*
 
-# uv is installed during the image build; uv sync uses the recipe repo's
-# lockfile when present. The version is intentionally not pinned here —
-# pin it with an explicit build arg/update once upstream has a preferred one.
+# uv is installed during the image build. The version is intentionally not
+# pinned here — pin it with an explicit build arg/update once upstream has
+# a preferred one.
 RUN python3 -m pip install --no-cache-dir --break-system-packages uv
 
 ARG RUNTIME_REPO
@@ -67,9 +67,9 @@ RUN git clone "${RECIPE_REPO}" /opt/hyperflare-recipes \
     && git -C /opt/hyperflare-recipes rev-parse HEAD > /opt/hyperflare-recipes/.hyperflare-revision
 
 # The pinned recipe repo has no uv.lock and its Ignition dependency is not
-# revision-pinned, so `uv sync` may resolve Ignition from main. Check out the
-# pinned runtime repo and force its Ignition package to that revision so the
-# export implementation matches RUNTIME_REVISION.
+# revision-pinned. Check out the pinned runtime repo: the uv sync step below
+# redirects the recipe's Ignition source to this checkout so the export
+# implementation and its built-from-source extras match RUNTIME_REVISION.
 RUN git clone "${RUNTIME_REPO}" /opt/hyperflare-inference \
     && git -C /opt/hyperflare-inference checkout --detach "${RUNTIME_REVISION}" \
     && git -C /opt/hyperflare-inference rev-parse HEAD > /opt/hyperflare-inference/.hyperflare-revision
@@ -80,16 +80,44 @@ RUN git clone "${RUNTIME_REPO}" /opt/hyperflare-inference \
 ENV CARGO_NET_GIT_FETCH_WITH_CLI=true
 
 WORKDIR /opt/hyperflare-recipes
-RUN if [ -f uv.lock ]; then uv sync --locked; else uv sync; fi
-RUN set -eux; \
-    if [ -f /opt/hyperflare-inference/pyproject.toml ]; then \
-        uv pip install --reinstall --no-deps /opt/hyperflare-inference; \
-    elif [ -f /opt/hyperflare-inference/ignition/pyproject.toml ]; then \
-        uv pip install --reinstall --no-deps /opt/hyperflare-inference/ignition; \
-    else \
-        echo "error: pinned hyperflare-inference at ${RUNTIME_REVISION} has no installable Ignition package" >&2; \
-        exit 1; \
-    fi; \
+
+# `uv sync` resolves Ignition and its extras through the recipe repo's
+# [tool.uv.sources] entry, which tracks the runtime repo's default branch:
+# the wheels (ignition itself, plus flare-heliopause built from source via
+# maturin/cargo, which compiles the flare-selene crate) would come from an
+# unpinned tip that can drift from RUNTIME_REVISION. Point the recipe's
+# Ignition source at the already-cloned pinned checkout so every
+# Ignition-extra wheel is built from RUNTIME_REVISION exactly.
+RUN python3 -c "import json, pathlib, re; root = pathlib.Path('/opt/hyperflare-inference'); cands = [root, root / 'ignition']; pin = next((c for c in cands if (c / 'pyproject.toml').is_file() and re.search(r'^name\s*=\s*\"ignition\"', (c / 'pyproject.toml').read_text(), re.M)), None); assert pin is not None, 'pinned hyperflare-inference at ' + str(root) + ' has no installable Ignition package'; p = pathlib.Path('pyproject.toml'); t = p.read_text(); pat = re.compile(r'^ignition\s*=\s*\{[^}]*git\s*=[^}]*\}\s*$', re.M); assert pat.search(t), 'recipe repo has no git source for ignition to override'; p.write_text(pat.sub('ignition = { path = ' + json.dumps(str(pin)) + ' }', t)); print('[hyperflare] ignition source overridden to', pin)"
+
+# A uv.lock recorded before the override pins ignition to its previous git
+# source, so `--locked` can never validate the edited pyproject; sync
+# unlocked and let uv re-resolve ignition to the pinned checkout.
+RUN uv sync
+
+# Fail the build unless the installed wheels came from the pinned checkout
+# (flare-selene is a pure cargo crate compiled inside the heliopause build
+# from the same tree, so it has no Python dist-info to check).
+RUN set -eu; \
+    pin="/opt/hyperflare-inference"; \
+    pin_uri="file://${pin}"; \
+    pin_rev="$(cat "${pin}/.hyperflare-revision")"; \
+    fail=0; \
+    for pkg in ignition flare_heliopause; do \
+        dist_info="$(ls -d .venv/lib/python*/site-packages/"${pkg}"-*.dist-info 2>/dev/null | head -n1 || true)"; \
+        if [ -z "${dist_info}" ]; then \
+            echo "[hyperflare] ERROR: ${pkg} is not installed" >&2; \
+            fail=1; \
+            continue; \
+        fi; \
+        if .venv/bin/python -c 'import json, sys; m = json.load(open(sys.argv[1])); u = m.get("url", ""); c = (m.get("vcs_info") or {}).get("commit_id", ""); ok = (u == sys.argv[3] or u.startswith(sys.argv[3] + "/") or (bool(c) and c == sys.argv[4])); print("[hyperflare] " + sys.argv[2] + " origin:", u or c or "unknown"); sys.exit(0 if ok else 1)' "${dist_info}/direct_url.json" "${pkg}" "${pin_uri}" "${pin_rev}"; then \
+            echo "[hyperflare] ${pkg} verified against the pinned runtime revision ${pin_rev}"; \
+        else \
+            echo "[hyperflare] ERROR: ${pkg} did not come from the pinned checkout (expected ${pin_rev})" >&2; \
+            fail=1; \
+        fi; \
+    done; \
+    [ "${fail}" -eq 0 ]; \
     .venv/bin/python -c "import ignition; print('[hyperflare] ignition from', getattr(ignition, '__file__', 'unknown'))"
 
 # Compile/export plans target Blackwell SM120 on the RTX 5090. Other GPU

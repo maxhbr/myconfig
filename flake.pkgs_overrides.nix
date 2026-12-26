@@ -97,17 +97,21 @@
       });
     })
 
-    # eternal-terminal: the C++17→C++20 bump (needed against the
-    # `abseil-cpp_20260817.0` + `protobuf 36.2` toolchain) is now shipped
-    # upstream via the package's `cmake-cxx-version.patch` and
-    # `thread-pool-c++20-result-of.patch`, so no patching is needed here.
+    # eternal-terminal 7.1.1 (nixpkgs 98a99667) sets `CMAKE_CXX_STANDARD 20`
+    # itself; only `thread-pool-c++20-result-of.patch` remains upstream.
     #
     # `doCheck = false` and `enableParallelBuilding = false` are still needed
     # for the sandbox the f13 build runs in (`/run/mysbx-nix/state/builds`):
-    # - the integration tests spawn an et daemon that `chown`s its socket
-    #   path, which fails with `Error: (22): Invalid argument` there;
-    # - at `-j24` the C++20 PCH makes parallel `cc1plus` processes OOM the
-    #   build sandbox (`Killed signal terminated program cc1plus`).
+    # - the Catch2 tests still construct `UserTerminalRouter`, whose
+    #   constructor `FATAL_FAIL(::chown(...))`s its socket path (fails with
+    #   `Error: (22): Invalid argument` there) — upstream's 7.1.1
+    #   `disabledTests` list does not cover the router/server-lifecycle
+    #   tests;
+    # - `target_precompile_headers` (CMakeLists.txt) still builds a C++20
+    #   PCH, and parallel `cc1plus` processes OOM the build sandbox at
+    #   `-j24` (`Killed signal terminated program cc1plus`).
+    #
+    # See doc/TODOs/drop-eternal-terminal-build-fixes.md.
     #
     # TODO: remove once the build sandbox supports the chown-based
     # integration tests and the PCH memory footprint.

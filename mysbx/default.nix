@@ -1617,11 +1617,16 @@ in
             # under MYSBX_KRUN_NET=restricted, before any store path
             # is visible.
             vsockBridgeStatic = pkgs.callPackage ./nix/krun-vsock-bridge.nix { };
+            # The poisoning instrumentation's static store watcher
+            # (bd myconfig-yiw): the direct backend's init arms it
+            # right after the store overlay mounts — the podman
+            # guest's wrapper-started watcher's twin.
+            storeWatchStatic = pkgs.callPackage ./nix/krun-store-watch.nix { };
             # The `env` of the /usr/bin/env shebangs (the podman
             # image's usrBinEnv twin).
             coreutils = pkgs.coreutils;
           };
-          defaultText = literalExpression "pkgs.callPackage ./nix/krun-rootfs.nix { busyboxStatic = pkgs.pkgsStatic.busybox; e2fsprogsStatic = pkgs.pkgsStatic.e2fsprogs; sqliteStatic = pkgs.pkgsStatic.sqlite.bin; storeScanStatic = pkgs.callPackage ./nix/krun-store-scan.nix { }; vsockBridgeStatic = pkgs.callPackage ./nix/krun-vsock-bridge.nix { }; coreutils = pkgs.coreutils; }";
+          defaultText = literalExpression "pkgs.callPackage ./nix/krun-rootfs.nix { busyboxStatic = pkgs.pkgsStatic.busybox; e2fsprogsStatic = pkgs.pkgsStatic.e2fsprogs; sqliteStatic = pkgs.pkgsStatic.sqlite.bin; storeScanStatic = pkgs.callPackage ./nix/krun-store-scan.nix { }; vsockBridgeStatic = pkgs.callPackage ./nix/krun-vsock-bridge.nix { }; storeWatchStatic = pkgs.callPackage ./nix/krun-store-watch.nix { }; coreutils = pkgs.coreutils; }";
           description = ''
             The guest rootfs of the direct-libkrun backend —
             the Nix-built plain directory (./nix/krun-rootfs.nix)

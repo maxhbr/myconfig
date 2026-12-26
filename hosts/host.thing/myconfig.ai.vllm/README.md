@@ -1,11 +1,10 @@
 # Muse-Glimmer-1.5-30B-NVFP4 on the RTX 5090 (vLLM)
 
 This document covers the Muse-Glimmer deployment in
-`hosts/host.thing/myconfig.ai.vllm/` and its benchmark candidate
-architecture. **Nothing here has been validated on the RTX 5090 yet** —
-the configurations and tooling were prepared from the repository checkout
-only. Treat every candidate as a proposal until on-hardware measurements
-are available.
+`hosts/host.thing/myconfig.ai.vllm/` and its profile architecture.
+The candidate benchmarking ran 2026-12-22 on the RTX 5090 (suite
+standard, `~/benchmarks/muse-glimmer/vllm/`); the losing candidates
+were pruned and the measured winners are the shipped defaults.
 
 > **Hyperflare backend:** a separate NVIDIA Hyperflare deployment (EXL3 /
 > native NVFP4 Muse Glimmer candidates, port 22550) lives in
@@ -35,22 +34,6 @@ Muse Glimmer variant is defined in `docker.vllm.cuda.nix`
 (`vllmMuseGlimmer15_30B_NVFP4`), built from `museGlimmerBase` plus the
 `museGlimmerProfiles` candidate map.
 
-## Architecture expectations (documentation only)
-
-From the model architecture (no vLLM allocation measured):
-
-- ~29.6B parameters, 52 transformer layers
-- 13 global attention layers, 39 sliding-window attention layers
-- Sliding-window length 2048, 2 KV heads, head dim 128
-- ~17.4 GB checkpoint weights; ~1.9 GB optional assistant
-- Native context 1,048,576 tokens
-
-Theoretical KV cache sizes (e.g. BF16 global layers) are interesting on a
-32 GiB card, but **must not be confused with vLLM allocation**. vLLM also
-uses cache blocks, CUDA graphs, runtime workspaces, the vision encoder,
-speculative-decoding overhead, activation memory, quantization metadata
-and desktop GPU usage. Do not claim a candidate fits without measurement.
-
 ## Candidate architecture
 
 - **`museGlimmerBase`** — all shared settings (model path/name, image,
@@ -61,7 +44,7 @@ and desktop GPU usage. Do not claim a candidate fits without measurement.
   names (`maxNumBatchedTokens`, `kvCacheDtype`, `enableDflash`, ...).
 - The **launcher embeds a generated profile JSON** (`profilesJson`), so
   selection and inspection share one source of truth.
-- Candidate definitions are declarative; extending them means adding an
+- Profile definitions are declarative; extending them means adding an
   attrset entry. No per-candidate scripts, no duplicated model configs,
   no duplicated weights (all share the same `/models` mounts unless a
   profile explicitly changes them).
@@ -106,49 +89,28 @@ original `museGlimmerBase` values verbatim:
 - prefix caching left at vLLM's engine default (`ENABLE_PREFIX_CACHING` unset)
 - `toolCallParser = ""` as before, aliases and served names unchanged
 
-The only behavior change is that `--max-model-len` is now a runtime value
-whose default is the Nix attribute (131072) instead of a hardcoded shell
-literal. Running the launcher with no profile reproduces the original
-inference settings.
+The `--max-model-len` default is the Nix attribute (131072) instead of
+a hardcoded shell literal. Running the launcher with no profile serves
+the `dflash-15` defaults; `VLLM_PROFILE=baseline` reproduces the
+original inference settings.
 
 ## Candidate comparison table
 
-| Candidate | Parent | Changed parameters | Purpose |
-|-----------|--------|--------------------|---------|
-| `baseline` (A0) | — | original defaults | Retired reference (selectable by name) |
-| `prefill-2048` (A1) | baseline | `MAX_NUM_BATCHED_TOKENS=2048` | Prefill throughput/TTFT sweep |
-| `prefill-4096` (A2) | baseline | `MAX_NUM_BATCHED_TOKENS=4096` | Prefill sweep |
-| `prefill-8192` (A3) | baseline | `MAX_NUM_BATCHED_TOKENS=8192` | Prefill sweep |
-| `prefill-16384` (A4) | baseline | `MAX_NUM_BATCHED_TOKENS=16384` | Prefill sweep |
-| `prefix-cache-on` (B1) | prefill-8192 | `ENABLE_PREFIX_CACHING=1` | Repeated prefixes |
-| `prefix-cache-off` (B2) | prefill-8192 | `ENABLE_PREFIX_CACHING=0` | Prefix cache off |
-| `hybrid-kv` (C1) | prefill-8192 | `KV_CACHE_DTYPE=nvfp4_swa_fp8` | Hybrid NVFP4/FP8 KV |
-| `dflash-7` (D1) | prefill-8192 | `ENABLE_DFLASH=1`, `NUM_SPECULATIVE_TOKENS=7` | Speculative decoding |
-| `dflash-15` (D2) | prefill-8192 | `ENABLE_DFLASH=1`, `NUM_SPECULATIVE_TOKENS=15` | Official DFlash default |
-| `dflash-hybrid` (D3) | dflash-15 | `KV_CACHE_DTYPE=nvfp4_swa_fp8`, `MAX_MODEL_LEN=81920` | DFlash + hybrid KV (131K does not fit in 32 GiB with the draft weights) |
-| `text-only` (E1) | prefill-8192 | `LANGUAGE_MODEL_ONLY=1` | Skip vision encoder |
-| `text-only-dflash` (E2) | dflash-15 | `LANGUAGE_MODEL_ONLY=1` | Text-only + DFlash |
-| `text-only-dflash-hybrid` (E3) | dflash-hybrid | `LANGUAGE_MODEL_ONLY=1` | Text-only + DFlash + hybrid KV |
-| `single-sequence` (F1) | prefill-8192 | `MAX_NUM_SEQS=1` | Concurrency sweep |
-| `two-sequences` (F2) | prefill-8192 | `MAX_NUM_SEQS=2` | Concurrency sweep |
-| `long-context-128k` (G1) | hybrid-kv | `MAX_MODEL_LEN=131072`, `MAX_NUM_SEQS=1`, `MAX_NUM_BATCHED_TOKENS=4096`, `LANGUAGE_MODEL_ONLY=1` | Long context |
-| `long-context-256k` (G2) | long-context-128k | `MAX_MODEL_LEN=262144` | Long context |
-| `long-context-512k` (G3) | long-context-128k | `MAX_MODEL_LEN=524288` | Long context |
-| `long-context-1m` (G4) | long-context-128k | `MAX_MODEL_LEN=1048576` | Experimental; may not fit |
-| `generation-auto` (H1) | prefill-8192 | `GENERATION_CONFIG=auto` | Model generation config |
-| `eager` (H2) | prefill-8192 | `ENFORCE_EAGER=1` | Disable CUDA graphs |
-| `native-model-loading` (H3) | prefill-8192 | `TRUST_REMOTE_CODE=0` | No remote code |
+| Profile | Parent | Changed parameters | Result (2026-12-22, suite standard) |
+|---------|--------|--------------------|---------|
+| `baseline` | — | original defaults | Retired reference: 70.8 decode tok/s at 131K multimodal |
+| `dflash-15` | baseline | `ENABLE_DFLASH=1`, `NUM_SPECULATIVE_TOKENS=15`, `MAX_NUM_BATCHED_TOKENS=8192`, `KV_CACHE_MEMORY=3000000000` | **Production default**: 168.7 tok/s, sub-second TTFT, same 131K multimodal shape |
+| `dflash-hybrid` | dflash-15 | `KV_CACHE_DTYPE=nvfp4_swa_fp8`, `MAX_MODEL_LEN=81920` | 228.9 decode / 213.2 e2e tok/s at 80K — best for mixed short/long generation (served by the `vllm-glimmer-dflash-hybrid` specialisation) |
+| `coding` | — (practical) | 82K ctx, 2 seqs, prefill 8192, hybrid KV, prefix cache on, text-only, DFlash 15 | 205.7 / 186.7 tok/s — best at short prompts and 64K prefill (served by the `vllm-glimmer-coding` specialisation) |
+| `long-context` | — (practical) | 256K ctx, 1 seq, prefill 4096, hybrid KV, prefix cache on, text-only | Long-context serving shape (256K via hybrid KV) |
 
-### Practical combined profiles (proposals for evaluation)
-
-| Candidate | GPU_MEM | MAX_MODEL_LEN | Seqs | Batch | KV | Prefix | LMO | DFlash |
-|-----------|---------|---------------|------|-------|----|--------|-----|--------|
-| `coding` | 1.0 | 81920 | 2 | 8192 | nvfp4_swa_fp8 | 1 | 1 | 1 (15 tokens) |
-| `long-context` | 1.0 | 262144 | 1 | 4096 | nvfp4_swa_fp8 | 1 | 1 | 0 |
-
-(`balanced` was dropped: explicit prefix caching matches the engine
-default, so it measured identical to baseline — 2026-12-22,
-`~/benchmarks/muse-glimmer/vllm/20261222-142711`.)
+The losing A–H sweep candidates (prefill batch sizes, prefix caching on/off,
+hybrid KV alone, dflash-7, text-only variants, concurrency, the long-context
+ladder, runtime knobs) were pruned after the same 2026-12-22 runs;
+`balanced` measured identical to baseline (its only real knob, explicit
+prefix caching, matches the engine default — `~/benchmarks/muse-glimmer/vllm/20261222-142711`)
+and `dflash-hybrid-2seq` was dominated by `dflash-hybrid`
+(`~/benchmarks/muse-glimmer/vllm/20261222-145649`).
 
 Adjust these by editing the `museGlimmerProfiles` entries in
 `docker.vllm.cuda.nix`; no other file changes are needed.
@@ -156,9 +118,8 @@ Adjust these by editing the `museGlimmerProfiles` entries in
 ## Candidate selection and inspection
 
 ```bash
-# Select a candidate (environment variable)
+# Select a profile (environment variable)
 VLLM_PROFILE=baseline vllm-dockerized-Muse-Glimmer-1.5-30B-NVFP4
-VLLM_PROFILE=prefill-8192 vllm-dockerized-Muse-Glimmer-1.5-30B-NVFP4
 VLLM_PROFILE=dflash-hybrid vllm-dockerized-Muse-Glimmer-1.5-30B-NVFP4
 VLLM_PROFILE=coding vllm-dockerized-Muse-Glimmer-1.5-30B-NVFP4
 VLLM_PROFILE=long-context vllm-dockerized-Muse-Glimmer-1.5-30B-NVFP4
@@ -191,7 +152,7 @@ production state.
 
 | Variable | Meaning | Default |
 |----------|---------|---------|
-| `VLLM_PROFILE` | Candidate selection | `baseline` |
+| `VLLM_PROFILE` | Profile selection | `dflash-15` |
 | `HOST_PORT` | Host port (also positional arg 1) | `22545` |
 | `HOST_BIND_ADDRESS` | Bind address for published port | `0.0.0.0` (historical `-p HOST_PORT:8000`) |
 | `DOCKER_IMAGE` | Container image override | `docker.io/vllm/vllm-openai:muse-glimmer-15` |
@@ -248,10 +209,11 @@ production state.
 ## Hybrid KV cache requirements
 
 `KV_CACHE_DTYPE=nvfp4_swa_fp8` selects the hybrid NVFP4 global-attention /
-FP8 sliding-window KV cache. This is expected to require flashinfer-cubin
-support in the dedicated `muse-glimmer-15` image. **This dependency is
-unverified** (the image was not available during preparation). If the
-candidate fails to start, record it as a failure and check the startup log.
+FP8 sliding-window KV cache, served by flashinfer in the dedicated
+`muse-glimmer-15` image. Validated on the RTX 5090 by the 2026-12-22
+runs (dflash-hybrid and both practical profiles start and serve); on
+image bumps, re-check the startup log if a hybrid-KV profile fails to
+start.
 
 ## Persistent compilation caches
 
@@ -309,8 +271,7 @@ benchmark port (default `22547`, never the production ports
 benchmark-muse --list
 benchmark-muse --backend hyperflare --list   # Hyperflare candidates (see hyperflare/README.md)
 benchmark-muse --profile baseline
-benchmark-muse --profiles baseline,prefill-4096,prefill-8192
-benchmark-muse --group prefill
+benchmark-muse --profiles baseline,dflash-15,dflash-hybrid
 benchmark-muse --group dflash
 benchmark-muse --all
 benchmark-muse --dry-run --profile coding
@@ -323,7 +284,7 @@ Options:
 | `--launcher PATH` | launcher binary (default `vllm-dockerized-Muse-Glimmer-1.5-30B-NVFP4`) |
 | `--profile NAME` | single candidate |
 | `--profiles a,b,c` | comma-separated candidates |
-| `--group GROUP` | candidates in a group (e.g. `prefill`, `dflash`) |
+| `--group GROUP` | candidates in a group (e.g. `dflash`, `practical`) |
 | `--all` | every candidate (must be explicit) |
 | `--dry-run` | inspect only; never starts containers |
 | `--suite {quick,standard,extended,agentic}` | workload suite (default `quick`) |
@@ -367,10 +328,8 @@ benchmark-muse --profiles coding,long-context --suite standard
 
 ```bash
 benchmark-muse --all --suite quick        # broad screen
-benchmark-muse --group prefill --suite standard
 benchmark-muse --group dflash --suite standard
 benchmark-muse --group practical --suite extended
-benchmark-muse --group e-text-only --suite agentic
 ```
 
 ### Where results are stored
@@ -402,23 +361,23 @@ outside the tracked repository; do not commit measurements.
   comparable.
 - Compare startup separately (cold vs warm cache, see `ENABLE_CACHE`).
 
-## Suggested benchmark sequence
+## Benchmark history
 
-1. Establish `baseline` (A0, retired reference).
-2. Compare prefill batch sizes (A1–A4).
-3. Compare prefix caching on/off (B1–B2).
-4. Compare `auto` vs hybrid KV (C1 vs A3).
-5. Compare DFlash configurations (D1–D3; D2 measured as the
-   production default, D3 at 80K ctx).
-6. Compare multimodal vs text-only (E1–E3).
-7. Compare concurrency budgets (F1–F2).
-8. Investigate long-context limits (G1–G4); G4 is experimental and may not
-   fit on 32 GiB.
-9. Evaluate practical profiles (`coding`, `long-context`).
-10. Select defaults from measured results.
+The candidate sweep ran 2026-12-22 (suite standard, results under
+`~/benchmarks/muse-glimmer/vllm/`):
 
-The winner of one group may become the reference for later experiments;
-keep the original `baseline` available throughout.
+1. Established `baseline` (A0, retired reference; 70.8 decode tok/s).
+2. Prefill batch sizes, prefix caching, hybrid KV, text-only,
+   concurrency, runtime knobs and the long-context ladder were compared
+   (A1–H3); none beat the DFlash shapes for this GPU's interactive
+   endpoint, and the losers were pruned.
+3. DFlash-2 (D1–D3) won decisively: dflash-15 became the production
+   default (2.4x baseline decode), dflash-hybrid the best mixed
+   short/long shape at 80K ctx.
+4. The practical profiles (`coding`, `long-context`) measured close
+   behind; both remain selectable and are served by specialisations.
+
+For future experiments, keep `baseline` available as the reference.
 
 ## Troubleshooting
 
@@ -432,29 +391,26 @@ keep the original `baseline` available throughout.
 | Benchmark refuses to run | Use a benchmark port (not 22545/22546/22549); check `--no-stop`/existing benchmark container |
 | Persistent cache surprises | Disable with `ENABLE_CACHE=0`; verify `CACHE_DIR_HOST` is writable by the user |
 
-## Assumptions requiring hardware validation / unverified runtime compatibility
+## Unverified runtime assumptions
 
-- Hybrid KV cache (`nvfp4_swa_fp8`) requires flashinfer-cubin support in
-  `muse-glimmer-15`; bundledness is **unverified**.
-- DFlash-2 `--speculative-config` JSON format / `method: dflash` support in
-  the pinned image; the official 15-token count is assumed valid, other
-  counts unverified.
-- Assistant checkpoint layout (`config.json` + weight files) and size
-  (~1.9 GB) are assumed; the launcher validates at runtime.
+The 2026-12-22 measurements validated the shipped profiles (hybrid KV
+starts and serves, DFlash-2 with 15 draft tokens works, the fixed KV
+cache sizes hold). Still assumed / worth re-checking on image bumps:
+
+- Assistant checkpoint layout (`config.json` + weight files) is validated
+  by the launcher at runtime; size (~1.9 GB) is assumed.
 - Container paths `/model`, `/draft-model`, `/cache` and explicit cache env
   vars are assumed writable/accepted by the image's runtime user.
-- `LANGUAGE_MODEL_ONLY=1` behavior with the Muse Glimmer vision tower is
-  assumed to skip the vision encoder.
-- All memory/throughput/latency numbers are unknown until measured.
 - Prompt-size approximations in the benchmark workloads are confirmed
   against `usage.prompt_tokens` at run time; the heuristic is not exact.
+- Numbers measured for the `muse-glimmer-15` image may not carry over to
+  other image tags (`KV_CACHE_MEMORY` in particular).
 
 ## Reverting to the reference / promoting a winner
 
 - **Run the retired reference**: `VLLM_PROFILE=baseline` (the default
-  behavior is now `dflash-15`).
-- **Promote a winning profile to the default**: set
-  `defaultProfile = "<candidate>";` in the `vllmMuseGlimmer15_30B_NVFP4`
+  behavior is `dflash-15`).
+- **Promote a profile to the default**: set
+  `defaultProfile = "<profile>";` in the `vllmMuseGlimmer15_30B_NVFP4`
   definition (or change `museGlimmerBase` values directly if you want the
-  settings to become the base). The original candidate entries remain
-  available for comparison unless removed.
+  settings to become the base).
