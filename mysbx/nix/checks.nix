@@ -586,7 +586,12 @@ in
       # dir in a watched directory must each leave a typed line in
       # the log — the exact evidence a captured poisoning would
       # produce. A second instance must exit quietly (the flock
-      # single-instance gate).
+      # single-instance gate). The watcher writes its "armed:" line
+      # only after inotify_add_watch() succeeded, so the check waits
+      # for it before creating entries (an entry created before the
+      # watch exists is the one event this instrumentation exists
+      # for, missed) and before the flock probe (a second instance
+      # started while the first is still un-armed can win the lock).
       watch=${storeWatch}/bin/store-watch
       wdir=$TMPDIR/store-watch-test
       wlog=$TMPDIR/store-watch-test.log
@@ -594,11 +599,26 @@ in
       mkdir -p "$wdir"
       "$watch" "$wdir" "$wlog" "$wlock" &
       wpid=$!
-      sleep 1
+      armed=0
+      for _ in $(seq 1 100); do
+        if grep -q ' armed: ' "$wlog" 2>/dev/null; then armed=1; break; fi
+        sleep 0.1
+      done
+      [ "$armed" = 1 ] \
+        || fail "the store watcher did not arm its inotify watch in time"
       ln -s "$wdir/nothing" "$wdir/aaaa-symlink-source"
       mkdir "$wdir/bbbb-dir-source"
       touch "$wdir/cccc-other"
-      sleep 1
+      # Poll for the typed lines instead of a fixed settle sleep:
+      # the watcher lags the creates by an unbounded scheduling
+      # delay, and the greps must not race it.
+      logged=0
+      for _ in $(seq 1 100); do
+        if grep -qF 'DIR bbbb-dir-source' "$wlog" 2>/dev/null; then logged=1; break; fi
+        sleep 0.1
+      done
+      [ "$logged" = 1 ] \
+        || fail "the store watcher did not log the created entries in time"
       kill $wpid 2>/dev/null || :
       wait $wpid 2>/dev/null || :
       grep -q 'aaaa-symlink-source' "$wlog" \
@@ -609,13 +629,25 @@ in
         || fail "the store watcher does not log a new *-source dir"
       ! grep -q 'cccc-other' "$wlog" \
         || fail "the store watcher logs non-source entries"
-      "$watch" "$wdir" "$wlog" "$wlock" &
-      w2pid=$!
-      sleep 1
-      # The second instance must take the flock gate (exit 0
-      # quietly) — a timeout guards the race where it wins the lock
+      # The flock gate, against a FRESH holder: a new lock file (no
+      # stale lines, no cross-instance ambiguity) whose instance
+      # provably armed its watch; the probe must take the gate (exit
+      # 0 quietly) — a timeout guards the race where it wins the lock
       # instead and would run in the foreground forever.
-      timeout 5 "$watch" "$wdir" "$wlog" "$wlock" \
+      w2dir=$TMPDIR/store-watch-test-lock2
+      w2log=$TMPDIR/store-watch-test-lock2.log
+      w2lock=$TMPDIR/store-watch-test-lock2.lock
+      mkdir -p "$w2dir"
+      "$watch" "$w2dir" "$w2log" "$w2lock" &
+      w2pid=$!
+      armed2=0
+      for _ in $(seq 1 100); do
+        if grep -q ' armed: ' "$w2log" 2>/dev/null; then armed2=1; break; fi
+        sleep 0.1
+      done
+      [ "$armed2" = 1 ] \
+        || fail "the second watcher holder did not arm its inotify watch in time"
+      timeout 5 "$watch" "$w2dir" "$w2log" "$w2lock" \
         || fail "a second store-watch instance must exit quietly via the flock gate, not fail"
       kill $w2pid 2>/dev/null || :
       wait $w2pid 2>/dev/null || :
