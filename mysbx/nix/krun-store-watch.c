@@ -90,6 +90,11 @@ int main(int argc, char **argv)
         return 1;
     }
 
+    // The armed line is the readiness handshake callers may wait
+    // for (bounded): a caller can create the very entries this watch
+    // exists to see, and before this line the watch does not.
+    log_line(log, "armed: watching %s", argv[1]);
+
     char buf[BUF_SIZE] __attribute__((aligned(8)));
     for (;;) {
         ssize_t n = read(fd, buf, sizeof(buf));

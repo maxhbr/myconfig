@@ -298,9 +298,26 @@
       # kills the guest. The log rides the /tmp tmpfs and dies with
       # the VM — a session that sees the poisoning error must copy
       # /tmp/mysbx-store-watch.log out before the VM exits.
+      # Readiness handshake: the watcher installs its inotify watch
+      # some time after the fork, and an immediately started payload
+      # could create the *-source entry BEFORE the watch exists — the
+      # one event this instrumentation exists for, missed. The
+      # watcher writes its "armed:" line once inotify_add_watch()
+      # succeeded; wait for it, BOUNDED (5 s as 50x100 ms — the baked
+      # static busybox takes fractional sleep), and STILL fail-open:
+      # a watcher that never reports (a full inotify table, an
+      # unwritable log, an older binary without the handshake) only
+      # costs the wait, never the guest.
       if [ -x /bin/store-watch ]; then
           step "arming the store watcher (flake-source poisoning instrumentation)"
-          /bin/store-watch /nix/store /tmp/mysbx-store-watch.log /dev/shm/mysbx-store-watch.lock >/dev/null 2>&1 &
+          _sw_log=/tmp/mysbx-store-watch.log
+          /bin/store-watch /nix/store "$_sw_log" /dev/shm/mysbx-store-watch.lock >/dev/null 2>&1 &
+          _sw_n=0
+          while [ "$_sw_n" -lt 50 ]; do
+              "$BB" grep -q ' armed: ' "$_sw_log" 2>/dev/null && break
+              "$BB" sleep 0.1
+              _sw_n=$((_sw_n + 1))
+          done
       fi
   fi
 

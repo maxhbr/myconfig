@@ -227,8 +227,15 @@ runCommand "mysbx-krun-rootfs"
     # watcher, fail-open, right after the store overlay is up.
     grep -qF '/bin/store-watch /nix/store' $out/bin/mysbx-init \
         || { echo "mysbx-krun-rootfs: init lost the store-watcher arming" >&2; exit 1; }
-    grep -qF '/bin/store-watch /nix/store /tmp/mysbx-store-watch.log /dev/shm/mysbx-store-watch.lock' $out/bin/mysbx-init \
+    grep -qF '/bin/store-watch /nix/store "$_sw_log" /dev/shm/mysbx-store-watch.lock' $out/bin/mysbx-init \
         || { echo "mysbx-krun-rootfs: the store-watcher arming drifted from the wrapper contract" >&2; exit 1; }
+    # The readiness handshake of the same arming (the watcher's
+    # "armed:" log line): the bounded wait must exist and stay
+    # fail-open — no `fail` and no unbounded sleep may ride it.
+    grep -qF "grep -q ' armed: '" $out/bin/mysbx-init \
+        || { echo "mysbx-krun-rootfs: the store-watcher arming lost the readiness wait" >&2; exit 1; }
+    grep -qF '"$BB" sleep 0.1' $out/bin/mysbx-init \
+        || { echo "mysbx-krun-rootfs: the readiness wait is not a bounded sub-second poll" >&2; exit 1; }
     # The manifest argv records (bd myconfig-hq7k): the payload rides
     # the manifest on the qemu backend — the init must both CONSUME
     # the records and refuse a corrupted one.
