@@ -412,12 +412,19 @@ class InitTests(unittest.TestCase):
         scratch = INIT.index('if [ "${MYSBX_VM_SCRATCH:-}" = "1" ]; then')
         share_overlay = INIT.index('lowerdir=/tmp/mysbx-shares/stage-ro/store')
         start = INIT.index('if [ -x /bin/store-watch ]; then')
-        command = INIT.index('/bin/store-watch /nix/store /tmp/mysbx-store-watch.log /dev/shm/mysbx-store-watch.lock', start)
+        command = INIT.index('/bin/store-watch /nix/store "$_sw_log" /dev/shm/mysbx-store-watch.lock', start)
         end = INIT.index('fi', command)
         block = INIT[start:end]
         self.assertLess(scratch, start, "the watcher arming must live inside the scratch block")
         self.assertLess(share_overlay, start, "the watcher must start after the store overlay mounts")
         self.assertIn('>/dev/null 2>&1 &', block, "the watcher start must be backgrounded fail-open")
+        # The bounded readiness wait (the watcher writes its "armed:"
+        # line only after inotify_add_watch() succeeded): the poll
+        # must be bounded, fail-open and sub-second.
+        self.assertIn("grep -q ' armed: '", block)
+        self.assertIn('sleep 0.1', block)
+        self.assertIn('-lt 50', block)
+        self.assertNotIn('fail "', block, "the readiness wait must never kill the guest")
         # The binary itself is baked, like sqlite3 and store-scan.
         self.assertTrue((ROOTFS / "bin/store-watch").is_file(),
                         "the rootfs does not bake bin/store-watch")
@@ -426,7 +433,13 @@ class InitTests(unittest.TestCase):
         # new *-source symlink and a *-source dir must each leave a
         # typed line in the log — the exact evidence a captured
         # poisoning would produce — and a non-source entry and a
-        # second instance (the flock gate) must not.
+        # second instance (the flock gate) must not. The watcher
+        # writes its "armed:" line only after inotify_add_watch()
+        # succeeded, so the fixture waits for it FIRST: without the
+        # handshake the created entries could predate the watch (the
+        # startup race this handshake exists for), and the flock
+        # probe below could hit a second instance that wins the lock
+        # while the first is still un-armed.
         watch = str(ROOTFS / "bin/store-watch")
         wdir = self.base / "watched"
         wdir.mkdir()
@@ -438,10 +451,17 @@ class InitTests(unittest.TestCase):
         )
         try:
             import time
-            # The flock gate FIRST, while the first instance holds the
-            # lock: a second instance must exit 0 quietly instead of
-            # running in the foreground (a long timeout would hang the
-            # test if the gate broke).
+            deadline = time.monotonic() + 10
+            while not (wlog.exists() and " armed: " in wlog.read_text()):
+                self.assertGreater(
+                    deadline - time.monotonic(), 0,
+                    "the first watcher instance never armed its inotify watch",
+                )
+                time.sleep(0.05)
+            # The flock gate SECOND, once the first instance provably
+            # holds the lock: a second instance must exit 0 quietly
+            # instead of running in the foreground (a long timeout
+            # would hang the test if the gate broke).
             second = subprocess.run(
                 [watch, str(wdir), str(wlog), str(wlock)],
                 capture_output=True, text=True, timeout=10,
@@ -452,7 +472,16 @@ class InitTests(unittest.TestCase):
             os.symlink(str(wdir / "nothing"), str(wdir / "poison-source"))
             (wdir / "healthy-source").mkdir()
             (wdir / "noise").touch()
-            time.sleep(1)
+            # Poll for the typed lines instead of a fixed settle sleep:
+            # the watcher lags the creates by an unbounded scheduling
+            # delay, and the assert must not race it.
+            deadline = time.monotonic() + 10
+            while "DIR healthy-source" not in (wlog.read_text() if wlog.exists() else ""):
+                self.assertGreater(
+                    deadline - time.monotonic(), 0,
+                    "the watcher did not log the created entries in time",
+                )
+                time.sleep(0.05)
         finally:
             proc.terminate()
             proc.wait(timeout=10)
