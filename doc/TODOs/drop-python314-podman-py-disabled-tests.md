@@ -10,9 +10,11 @@ interpreter derivation keeps its outPath (no rebuild cascade).
 
 Under Python 3.14, urllib normalizes the percent-encoded unix socket
 path in URLs to lowercase (`%2f`), but podman-py 5.8.0's unit tests
-assert the literal uppercase form (`%2F`) that requests-mock recorded.
-Five tests fail with case-only `AssertionError` mismatches of the shape
-`'http://%2Frun%2Fapi.sock/...' != 'http://%2frun%2Fapi.sock/...'`:
+lowercase only the *expected* side of the URL comparison
+(`tests.LIBPOD_URL.lower()`), leaving the recorded request URL's
+uppercase `%2F` intact. Five tests fail with case-only `AssertionError`
+mismatches of the shape
+`'http://%2Frun%2Fapi.sock/...' != 'http://%2frun%2fapi.sock/...'`:
 
 - `test_list_sparse_compat_default`
 - `test_list_sparse_compat_true`
@@ -22,18 +24,36 @@ Five tests fail with case-only `AssertionError` mismatches of the shape
 
 The library behavior is unaffected — only the test expectations are
 stale. This broke the f13 build after the 2026-12-25 `nix flake update`
-(nixpkgs `c96a1b6b`, python3 → 3.14) with
+(nixpkgs `cdaea04` → python3 = python3.14; the failing toplevel was
+`27.05.20261224.cdaea04`) with
 `error: Cannot build '/nix/store/9ldk5hzd8n0k1nd5axh2lsxafkv96bfx-python3.14-podman-5.8.0.drv'`
 (observed in `../_logs/2026-12-25-myconfig-f13-140615.log`).
 
+## Upstream state (verified 2026-12-26)
+
+The fix exists upstream as containers/podman-py commit
+`649e91b8fd462d2c1fce54c1d905d3b11c41f7af` ("tests: compare
+requests_mock URLs with normalized_url()", 2026-09-24): it adds
+`tests.normalized_url()` (case-insensitive comparison of *both* sides)
+and converts the five affected tests to use it. However, it landed on
+main *after* the `v5.8.0` tag (published 2026-03-25) and **no newer
+tag has been released since** (v5.8.0 is still the latest). The pinned
+nixpkgs builds from the v5.8.0 tag, and nixpkgs master still pins 5.8.0
+with no Python-3.14 `disabledTests` of its own.
+
 ## What to do
 
-1. Once the pinned nixpkgs input either carries a podman-py release with
-   Python-3.14-compatible test expectations, or adds the same
-   `disabledTests` itself, remove:
-   - the `python314` overlay block from `flake.pkgs_overrides.nix`
+1. Once the pinned nixpkgs input either carries a podman-py release
+   that contains upstream commit `649e91b` (the next tag after v5.8.0
+   will — verify with:
+   `curl -s https://raw.githubusercontent.com/containers/podman-py/<tag>/podman/tests/__init__.py | grep normalized_url`),
+   or adds the same `disabledTests` itself, remove:
+   - the `python314` podman overlay block from `flake.pkgs_overrides.nix`
      (and its table row in the header).
 2. Verify with:
    `nix build .#nixosConfigurations.test-f13.pkgs.python314.pkgs.podman`
    and confirm the test suite passes (`259 passed` baseline; the five
    disabled tests must be back and green before removal).
+
+The workaround was introduced in f16cf70d308d1b9a2533cba87ae15380f9a45661
+("ignore failing tests builds on latest nixpkgs").
