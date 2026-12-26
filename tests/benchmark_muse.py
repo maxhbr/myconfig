@@ -22,8 +22,7 @@ Design constraints:
 Usage:
   benchmark-muse --list
   benchmark-muse --profile baseline
-  benchmark-muse --profiles baseline,prefill-4096,prefill-8192
-  benchmark-muse --group prefill
+  benchmark-muse --profiles baseline,dflash-15,dflash-hybrid
   benchmark-muse --group dflash
   benchmark-muse --all
   benchmark-muse --dry-run --profile coding
