@@ -2,7 +2,8 @@
 
 ## What is missing upstream
 
-herdr (checked against `herdr` 0.8.2) exposes exactly one worktree option:
+herdr (checked against `herdr` 0.8.2, re-checked against `master` and the
+2026-12-05 preview, see triage below) exposes exactly one worktree option:
 
 ```toml
 [worktrees]
@@ -33,28 +34,31 @@ Introduced by commit `5724757a21` on branch `herdr-worktree-location` (see
     `prefix+shift+g` to the script as a popup.
   - `[worktrees] directory` is pinned to herdr's default and only acts as a
     fallback for flows that pass no explicit `--path`.
-- `modules/myconfig.ai.dev/programs/programs.herdr.README.md` documents the resulting
-  behaviour.
+- `modules/myconfig.ai.dev/programs/programs.herdr.README.md` documents the
+  resulting behaviour.
 
-Sandboxed sessions do not need the script, because a jail has exactly one
-repository and can therefore make the global option repository-local:
+Sandboxed sessions close the same gap with the one-repository argument: a
+jail sees exactly one repo, so the global option can be made
+repository-local. Since the bubblewrap jail tier was dropped
+(commit `87c6d3a429`, superseded by mysbx) this lives in the mysbx tree:
 
-- `modules/myconfig.ai.dev/programs/programs.herdr.nix` — `agent-bubblewrap-herdr`:
-  `worktreesSiblingPerm` creates `<parent-of-repo>/<repo>__worktrees` and binds
-  it read-write at the identical path, and `herdr-jail-entry` writes a session
-  `~/.config/herdr/config.toml` (from `herdrJailConfigCommonFile`) whose
-  `[worktrees] directory` points at it, restores the built-in
-  `keys.new_worktree`, and execs `herdr`. Checkouts land in
+- `mysbx/nix/herdr-entry.nix` — the herdr multiplexer entry: appends a
+  session `[worktrees] directory` pointing at the `<parent>/<repo>__worktrees`
+  sibling when mysbx bound it rw at its real host path, and leaves the key
+  unset (falling back to herdr's default inside the ephemeral tmpfs home)
+  when it did not. Checkouts land in
   `<parent-of-repo>/<repo>__worktrees/<repo>/<branch-slug>` — the extra
   `<repo>` level is herdr's fixed `<repo-name>/<branch-slug>` suffix.
-- `modules/myconfig.ai.dev/programs/programs.pi-coding-agent/default.nix` —
-  `worktreesSiblingPerm` `mkdir -p`s the sibling directory instead of skipping
-  the bind when it does not exist yet.
+- `mysbx/nix/mux-entry-lib.nix` — `worktreesSibling` warns when the sibling
+  directory was not bound by this run. (The former `worktreesSiblingPerm`
+  bind helpers of the jail tier and the `programs.pi-coding-agent` module
+  were removed with the tier; `Repo::worktrees` in `mysbx/mysbx-rs/src/repo.rs`
+  now handles sibling creation/binding.)
 
 ## What to do once upstream supports it
 
-Condition: a herdr release lets the worktree checkout path be derived from the
-repository (e.g. placeholders in `worktrees.directory` such as
+Condition: a herdr release lets the worktree checkout path be derived from
+the repository (e.g. placeholders in `worktrees.directory` such as
 `{repo_parent}/{repo_name}__worktrees/{branch_slug}`, or a per-repo/relative
 directory mode). Check with:
 
@@ -71,48 +75,44 @@ Then:
    `home.packages`, and the `[[keys.command]]` block; restore
    `keys.new_worktree = "prefix+shift+g"` (or drop the key to take the
    default).
-3. In `agent-bubblewrap-herdr`, drop the runtime-assembled session config
-   (`herdr-jail-entry` / `herdrJailConfigCommonFile`) in favour of binding the
-   ordinary host config, and fold `herdrConfigCommon` back into `herdrConfig`.
-   Keep `worktreesSiblingPerm` — the directory still has to exist and be
-   bound before bubblewrap starts.
-4. Update `modules/myconfig.ai.dev/programs/programs.herdr.README.md` and delete this note.
+3. In `mysbx/nix/herdr-entry.nix`, drop the runtime-appended session
+   `[worktrees] directory` (the entry can bind the plain host config
+   instead); keep creating/binding the sibling directory — it still has to
+   exist and be bound before the backend starts.
+4. Update `modules/myconfig.ai.dev/programs/programs.herdr.README.md` and
+   delete this note.
 5. Verify: `nix build .#nixosConfigurations.f13.config.system.build.toplevel`,
    then in a running herdr press `prefix+shift+g` inside a repository and
    check that the checkout appears at
    `<parent-of-repo>/<repo-name>__worktrees/<handle>`.
 
-## Triage 2026-10-31
+## Triage 2026-12-26
 
 Condition still not met; blocked upstream.
 
-- Latest herdr release: **v0.9.5** (2026-10-14), up from 0.8.2 when this
-  note was written. Checked
-  `https://raw.githubusercontent.com/herdrdev/herdr/v0.9.5/docs/next/website/src/data/config-reference.json`:
+- Latest stable release is still **v0.9.5** (2026-10-14); the newest artifact
+  is a preview (`preview-2026-12-05-47171967debc`). Checked
+  `config-reference.json` at that preview tag and at `master`:
   `worktrees.directory` is still the *only* `worktrees.*` key ("Root
-  directory under which Herdr creates <repo>/<branch-slug> checkouts.").
-  No placeholders, no per-repo override. `src/worktree.rs` at v0.9.5 still
-  has `default_checkout_path = root.join(repo_name).join(branch_to_path_slug(branch))`.
-  The herdr `master` branch config-reference.json is identical.
-- Release notes 0.9.0–0.9.5 mention many worktree fixes (removal,
-  trust, remote, focus) but nothing about a configurable/templated worktree
-  directory.
+  directory under which Herdr creates <repo>/<branch-slug> checkouts."),
+  and the only other worktree-related keys are the `keys.*_worktree`
+  bindings. `src/worktree.rs` at `master` still has
+  `default_checkout_path = root.join(repo_name).join(branch_to_path_slug(branch))`.
 - Upstream tracking: issue herdrdev/herdr#261 ("Support placeholders in
-  [worktrees].directory for sibling-folder layouts") was **closed as
-  `not planned` on 2026-08-02**; the implementation PR #262 was closed
-  unmerged on 2026-05-23. Users keep +1-ing in the thread and point to
-  third-party workarounds (herdr-worktrunk, herdr-repo-worktrees plugins).
-  Reopen unlikely; revisit only if upstream changes stance.
-- Pinned nixpkgs `master` (flake.lock rev `3734c368e63f...`) also packages
-  herdr **0.9.5**, so the `herdr = self.master.herdr` override in
-  `flake.pkgs_overrides.nix` gains nothing here.
-  (Verified via GitHub raw at that rev; `nix eval` is not runnable from the
-  triaging sandbox — no nix daemon socket.)
-- Repo state re-verified: `herdr-worktree-sibling`, the jail session-config
-  assembly (`herdr-jail-entry` / `herdrJailConfigCommonFile`) and both
-  `worktreesSiblingPerm` call sites are all still present and match this
-  note's description.
+  [worktrees].directory for sibling-folder layouts") remains **closed as
+  `not planned`** (no change since 2026-08-02). Reopen unlikely; revisit
+  only if upstream changes stance.
+- Repo state re-verified: `herdr-worktree-sibling` and the `[[keys.command]]`
+  binding are still present as described. The former jail-tier section of
+  this note (agent-bubblewrap-herdr, herdr-jail-entry,
+  herdrJailConfigCommonFile, worktreesSiblingPerm) is **gone** — removed with
+  the bubblewrap/jail sandbox tiers in `87c6d3a429` (superseded by mysbx);
+  the note's sandbox section above now describes the mysbx replacement
+  (`mysbx/nix/herdr-entry.nix`, `mux-entry-lib.nix::worktreesSibling`).
+- The `herdr = self.master.herdr` override mentioned in the 2026-10-31
+  triage no longer exists in `flake.pkgs_overrides.nix` (that file was
+  slimmed since; nothing herdr-related remains).
 
-Next check: after each new herdr release (>= 0.9.6), re-run the
-config-reference.json query above; also glance at the #261 thread for any
-upstream change of heart.
+Next check: after each new herdr release (> 0.9.5 / newer previews),
+re-run the config-reference.json query above; also glance at the #261
+thread for any upstream change of heart.
