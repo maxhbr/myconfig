@@ -31,7 +31,9 @@ reasoning models (Qwen3 etc.) these backends serve.
   `use_chat_completions_url_for_anthropic_messages` setting and its
   comment.
 
-Introduced in commit `4a3ab98eb763776c2e57850a3e8d17c6614337a6`.
+Introduced in commit `c9b67049b4` (an earlier revision of this note
+cited `4a3ab98eb763776c2e57850a3e8d17c6614337a6`, which no longer resolves
+to that change after history rewrites).
 
 ## What to do
 
@@ -69,7 +71,11 @@ Introduced in commit `4a3ab98eb763776c2e57850a3e8d17c6614337a6`.
   Remaining ask: include a `content` array on `reasoning` items
   (`_reasoning_item_from_block_group` in
   `litellm/litellm_core_utils/prompt_templates/common_utils.py` emits only
-  `type` + `summary` [+ `encrypted_content`]).
+  `type` + `summary` [+ `encrypted_content`]). As of 1.113.0 the helper
+  has moved to
+  `litellm/litellm_core_utils/prompt_templates/reasoning_utils.py`
+  (still `ChatCompletionReasoningItem(type="reasoning", summary=…)`, no
+  `content`).
 - llama.cpp: `server_chat_convert_responses_to_chatcmpl` could accept a
   summary-only `reasoning` item instead of throwing
   `item['content'] is not an array`. (The older ask — treat a bare
@@ -106,3 +112,42 @@ the live two-turn tool-loop test on `thing` (turn 1 must produce a
 `tool_use` block, turn 2 replays assistant content + `tool_result`,
 ideally with a reasoning model so the thinking-block path is exercised
 too).
+
+## Triage 2026-12-25
+
+Re-checked against the current lock (nixpkgs rev
+`cdaea047fcab9e534ffff5011e32872ec500665d`; no overlay in this repo pins
+litellm or llama.cpp):
+
+- litellm is now **1.113.0**. The bridge moved to
+  `litellm/llms/anthropic/messages/responses_adapters/transformation.py`
+  and the reasoning-item construction to
+  `litellm/litellm_core_utils/prompt_templates/reasoning_utils.py`
+  (`_reasoning_item_from_block_group` →
+  `responses_reasoning_items_from_thinking_blocks`). Replayed thinking
+  blocks still emit `ChatCompletionReasoningItem(type="reasoning",
+  summary=…)` with **no `content` array** (plain thinking blocks; encrypted
+  blocks additionally carry `encrypted_content`). Assistant text turns
+  are proper `{"type": "message", …, "output_text"}` items now, so the
+  old bare-item 400 stays fixed. The knob itself still exists and is
+  read in `_should_route_to_responses_api`
+  (`litellm/llms/anthropic/messages/native/handler.py`:
+  `if litellm.use_chat_completions_url_for_anthropic_messages:
+  return False`), so the workaround line remains live config.
+- llama.cpp is now **v1.2.0** (upstream moved to `vMAJOR.MINOR.PATCH`
+  tags; latest release b13714). `server_chat_convert_responses_to_chatcmpl`
+  in `tools/server/server-chat.cpp` still throws `item['content'] is not
+  an array` (and `item['content'] is empty`) for a summary-only
+  `reasoning` item — identical code at v1.2.0, b13714 and current master.
+
+Result: condition still NOT met. Any multi-turn `/v1/messages` request
+whose history carries a thinking block would 400 through the bridge. The
+upstream asks are still open. Flag kept. The code comment in
+`services.litellm.nix` was corrected in this pass: assistant turns no
+longer produce bare items, only the reasoning-item path is still broken.
+
+Next check: same criteria as above — after the next litellm or llama.cpp
+bump in the lock, re-fetch `reasoning_utils.py` and `server-chat.cpp`
+and look for (a) a `content` array on replayed reasoning items, (b)
+acceptance of summary-only reasoning items in the converter. Then run
+the live two-turn tool-loop test on `thing`.
