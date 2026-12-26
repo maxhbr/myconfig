@@ -592,7 +592,9 @@ let
     };
     templating.list = [ ];
     annotations.list = [ ];
-    panels = [ overviewRow ]
+    panels = [
+      overviewRow
+    ]
     ++ overviewPanels
     ++ [ activityRow ]
     ++ activityPanels
@@ -600,9 +602,7 @@ let
     ++ optInPanels;
   };
 
-  censusDashboardFile = pkgs.writeText "ble-census-dashboard.json" (
-    builtins.toJSON censusDashboard
-  );
+  censusDashboardFile = pkgs.writeText "ble-census-dashboard.json" (builtins.toJSON censusDashboard);
 in
 {
   options.myconfig.observability.host.bleCensus = with lib; {
