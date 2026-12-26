@@ -36,6 +36,10 @@
 # |                  | scope, whose pyproject requires `flit_core<4` while the    |
 # |                  | inherited build-system resolves to flit-core 4.2.0.        |
 # |                  | Override injects flit-core_3 into that scope.              |
+# | python3.14       | fastmcp 3.4.7's test_storage_data_structure snapshots the |
+# | (fastmcp)        | stored OAuth client without the mcp 2.x `issuer` field;   |
+# |                  | the SDK's model_dump carries it, failing the build.       |
+# |                  | disabledTests override (nixpkgs#607352).                 |
 # | python3.14       | opentelemetry-instrumentation-fastapi 0.64b0 tests fail   |
 # | (otel-fastapi)   | against fastapi 0.162.0 (middleware stack / span-count      |
 # |                  | skew). disabledTests override.                            |
@@ -304,6 +308,40 @@
         dontCheckPythonMetadata = true;
       });
     })
+    # python3.14 fastmcp 3.4.7: test_storage_data_structure compares the
+    # stored OAuth client record against a hardcoded dict that lacks the
+    # mcp SDK 2.x `issuer` field (SEP-2352), so the assert fails with
+    # "Left contains 1 more item: {'issuer': None}". Library behavior
+    # is unaffected — the test snapshot is stale against the SDK.
+    # Reported upstream as nixpkgs#607352 (filed against cdaea04, the
+    # pinned rev); upstream fastmcp fixed the test on main (the snapshot
+    # gained "issuer": None) but no 3.4.x release carries it (3.4.17
+    # checked) and the 4.x bump (nixpkgs PR#563493) is stalled.
+    # fastmcp is not marked broken, so mcp-nixos (and through it the
+    # f13 toplevel) cannot build.
+    #
+    # See doc/TODOs/drop-python314-fastmcp-disabled-tests.md.
+    #
+    # TODO: remove once the pinned nixpkgs builds fastmcp with the
+    # issuer-aware test (fastmcp 4.x or a 3.4.x release carrying the
+    # upstream test fix) or disables the test itself.
+    (
+      _final: prev:
+      let
+        pyTestsOff = pyFinal: pyPrev: {
+          fastmcp = pyPrev.fastmcp.overridePythonAttrs (old: {
+            disabledTests = (old.disabledTests or [ ]) ++ [
+              "test_storage_data_structure"
+            ];
+          });
+        };
+      in
+      {
+        python314 = prev.python314.override (old: {
+          packageOverrides = prev.lib.composeExtensions (old.packageOverrides or (_: _: { })) pyTestsOff;
+        });
+      }
+    )
     # gnustep-base 1.29.0 under clang 23 (two new hard errors):
     # 1. configure's -fconstant-string-class check compiles a test whose
     #    constant-string assignment now trips the (error-by-default since
