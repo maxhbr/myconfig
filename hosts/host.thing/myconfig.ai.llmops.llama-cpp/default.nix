@@ -18,19 +18,6 @@ let
   };
   museGlimmer = import ./Muse-Glimmer-1.5-30B.nix {
     inherit lib modelsPullDir;
-    # In the glimmer specialisation the service binary IS the fork
-    # (services.llama-cpp.package), so the rtx entries pass null and join
-    # the router INI (a non-null serverPackage excludes them from it) —
-    # the vision models then ride the service into localModels/LiteLLM.
-    # Everywhere else (parent, ninfer) they keep the fork ad hoc via
-    # serverPackage; the CUDA flavor is required because the entries run
-    # with `--device CUDA0`.
-    glimmerFork =
-      if config.services.llama-cpp.package == pkgs.llama-cpp-glimmer-cuda then
-        null
-      else
-        pkgs.llama-cpp-glimmer-cuda;
-    glimmerForkVulkan = pkgs.llama-cpp-glimmer-vulkan;
   };
   # mimoV2_6_flash = import ./MiMo-V2.6-Flash.nix { inherit modelsPullDir; };
   # qwen3_6_35B-A3B = import ./Qwen3.6-35B-A3B.nix { inherit modelsPullDir; }; # replaced by Qwen4
@@ -270,41 +257,28 @@ let
     serviceOpenFirewall = true;
     serviceProviderName = "rtx5090";
     router.enable = true;
-    models =
-      map
-        (
-          model:
-          model
-          // {
-            devices = [
-              "Vulkan0"
-              "CUDA0"
+    models = map (
+      model:
+      model
+      // {
+        devices = [
+          "Vulkan0"
+          "CUDA0"
+        ];
+        unlistedDevices =
+          # Models already served on Vulkan1 via `scriptOnlyModels`
+          # (with the AMD `--no-mmap` tuning) only keep ad-hoc ROCm0
+          # here — a second Vulkan1 entry would generate a colliding
+          # wrapper (see `scriptOnlyVulkan1Names` above).
+          if builtins.elem model.name scriptOnlyVulkan1Names then
+            [ "ROCm0" ]
+          else
+            [
+              "Vulkan1"
+              "ROCm0"
             ];
-            unlistedDevices =
-              # Models already served on Vulkan1 via `scriptOnlyModels`
-              # (with the AMD `--no-mmap` tuning) only keep ad-hoc ROCm0
-              # here — a second Vulkan1 entry would generate a colliding
-              # wrapper (see `scriptOnlyVulkan1Names` above).
-              if builtins.elem model.name scriptOnlyVulkan1Names then
-                [ "ROCm0" ]
-              else
-                [
-                  "Vulkan1"
-                  "ROCm0"
-                ];
-          }
-        )
-        # The Muse-Glimmer rtx entries carry their own single-backend
-        # devices (CUDA0; the amd twins in scriptOnlyModels already own
-        # the Vulkan side), like the multi-GPU and candidate models
-        # below — they must not be force-mapped onto Vulkan0: outside
-        # the glimmer specialisation their ad-hoc wrapper would
-        # otherwise resolve to a backendless fork build (the fork pin
-        # has no Vulkan flavor at pkgs.llama-cpp-glimmer).
-        (builtins.filter (m: !lib.hasPrefix "Muse-Glimmer-1.5-30B" m.name) rtxModels)
-      # Models that carry their own `devices` (multi-GPU, single-backend
-      # fork pins) are appended AFTER the map so it does not override them.
-      ++ museGlimmer.rtxModels;
+      }
+    ) rtxModels;
     scriptOnlyModels =
       map
         (

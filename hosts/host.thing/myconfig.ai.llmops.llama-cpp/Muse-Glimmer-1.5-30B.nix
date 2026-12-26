@@ -20,20 +20,17 @@
 # 39 SWA layers only ever hold ~2048+ubatch cells and the KV cost is
 # dominated by the 13 global layers.
 #
-# Mainline status of the pinned build (v1.1.1) — verified against the
+# Mainline status (nixpkgs llama.cpp v1.2.0) — verified against the
 # official GGUF tensor layouts:
 # - TEXT side loads natively: every tensor name in the Q4_K file maps to a
-#   v1.1.1 tensor in the muse-glimmer arch table; the same holds for the
-#   bundled DFlash-2 drafter (arch `dflash`, spec type `draft-dflash`)
-#   and therefore for the unsloth/bartowski twins (same arch, same
-#   tensor layout, only different quantisations). No fork needed for
-#   text + speculative decoding.
-# - VISION does NOT load on v1.1.1: the mmproj declares
+#   muse-glimmer arch tensor; the same holds for the bundled DFlash-2
+#   drafter (arch `dflash`, spec type `draft-dflash`) and therefore for
+#   the unsloth/bartowski twins (same arch, same tensor layout, only
+#   different quantisations).
+# - VISION loads since the mmproj projector type
 #   `clip.vision.projector_type = "muse-glimmer-1.5"`
-#   (PROJECTOR_TYPE_MUSE_GLIMMER_1_5), merged upstream only in
-#   ggml-org/llama.cpp#35153 (2026-12-18, AFTER the v1.1.1 tag). The vision
-#   variant therefore pins the fork via `serverPackage` =
-#   llama-cpp-glimmer (../nixpkgs.overlays.llama-cpp-glimmer.nix).
+#   (PROJECTOR_TYPE_MUSE_GLIMMER_1_5) landed upstream in
+#   ggml-org/llama.cpp#35153 (merged 2026-12-18, first tagged in v1.2.0).
 # - The hybrid per-SWA KV quantisation flags --cache-type-k-swa /
 #   --cache-type-v-swa (ggml-org/llama.cpp#35154) are NOT merged; entries
 #   quantise the whole cache uniformly via the stock cacheType.
@@ -43,9 +40,6 @@
 {
   lib,
   modelsPullDir,
-  # fork packages from ../nixpkgs.overlays.llama-cpp-glimmer.nix
-  glimmerFork,
-  glimmerForkVulkan,
 }:
 let
   modelsDir = "meta-models-Muse-Glimmer-1.5-30B-GGUF";
@@ -88,7 +82,6 @@ let
   mkGlimmer =
     {
       name,
-      serverPackage ? null,
       devices,
       ctxSize,
       cacheType ? null,
@@ -111,7 +104,6 @@ let
     {
       inherit
         name
-        serverPackage
         devices
         ctxSize
         cacheType
@@ -206,12 +198,11 @@ let
     hf_spec = "bartowski/Muse-Glimmer-1.5-30B-GGUF/dflash-Muse-Glimmer-1.5-30B-Q8_0.gguf";
   };
 
-  # Vision (:mmproj variant) shared shape — the projector needs the
-  # post-#35153 fork; max visual tokens per image from the model card.
-  # Used on the rtx entries (whose serverPackage is the fork), where
-  # applyVariant inherits serverPackage from the base. `ctxSize`
-  # shrinks the per-request context so the ~1.7 GB projector still
-  # fits next to the base weights in the 32 GB VRAM budget.
+  # Vision (:mmproj variant) shared shape; max visual tokens per image
+  # from the model card. Used on the rtx entries, where applyVariant
+  # inherits the base entry's shape. `ctxSize` shrinks the per-request
+  # context so the ~1.7 GB projector still fits next to the base
+  # weights in the 32 GB VRAM budget.
   mkVisionVariant =
     ctxSize:
     {
@@ -240,15 +231,9 @@ in
   # NOTE: the pre-2026-12 sizing comments assumed a full-depth KV
   # cache (~13x too large); the llama_kv_cache_iswa split is what
   # makes 1M ctx viable.
-  # Outside the glimmer specialisation serverPackage is the fork pin
-  # (excludes the entry from the rtx INI router, which runs the
-  # mainline build that cannot load the 1.5 projector); inside it
-  # the service IS the fork and the entries join the router
-  # (see ../default.nix).
   rtxModels = [
     (mkGlimmer {
       name = "Muse-Glimmer-1.5-30B-INT4";
-      serverPackage = glimmerFork;
       devices = [ "CUDA0" ];
       ctxSize = 1048576;
       cacheType = "q8_0";
@@ -268,7 +253,6 @@ in
     })
     (mkGlimmer {
       name = "Muse-Glimmer-1.5-30B-Q6_K";
-      serverPackage = glimmerFork;
       devices = [ "CUDA0" ];
       ctxSize = 524288;
       cacheType = "q8_0";
@@ -288,7 +272,6 @@ in
     })
     (mkGlimmer {
       name = "Muse-Glimmer-1.5-30B-Q4_K_M";
-      serverPackage = glimmerFork;
       devices = [ "CUDA0" ];
       ctxSize = 1048576;
       cacheType = "q8_0";
@@ -308,10 +291,8 @@ in
     })
   ];
 
-  # gfx1151 (124 GiB GTT pool): same weights fit easily; text loads on
-  # the mainline pin (no fork). Vision rides along as a separate
-  # single-device Vulkan candidate below (the projector needs the
-  # fork; variants cannot override serverPackage).
+  # gfx1151 (124 GiB GTT pool): same weights fit easily; the mmproj
+  # variant below serves vision alongside text.
   amdModels = [
     (mkGlimmer {
       name = "Muse-Glimmer-1.5-30B-INT4";
@@ -407,13 +388,11 @@ in
   ];
 
   # Vision on the iGPU as an opt-in candidate: same weights plus the
-  # mmproj, served on the Vulkan flavor of the fork pin (single device,
-  # own serverPackage — variants cannot override it, hence a separate
-  # entry). Ad-hoc only until validated on gfx1151.
+  # mmproj on a single Vulkan device. Ad-hoc only until validated on
+  # gfx1151.
   candidateModels = [
     (mkGlimmer {
       name = "Muse-Glimmer-1.5-30B-INT4-mmproj";
-      serverPackage = glimmerForkVulkan;
       devices = [ "Vulkan0" ];
       ctxSize = 131072;
       cacheType = "q8_0";
