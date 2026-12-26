@@ -524,9 +524,9 @@ def main() -> int:
     env = os.environ.copy()
     env["HOME"] = str(home_dir)
     env.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
-    # The recipe repo has no lockfile and its Ignition dependency is not
-    # pinned; the image already installed ignition from RUNTIME_REVISION.
-    # Prevent `uv run` from re-syncing over that pinned install.
+    # The recipe repo has no lockfile and its Ignition source was
+    # overridden in the image build to the RUNTIME_REVISION checkout.
+    # Prevent `uv run` from re-resolving over that pinned install.
     env["UV_NO_SYNC"] = "1"
 
     log_lines: list[str] = []
