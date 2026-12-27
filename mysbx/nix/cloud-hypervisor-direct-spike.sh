@@ -465,15 +465,9 @@ if echo "$out" | grep -q "CRASH-NOW"; then
 else
     note "Q5c: no CRASH-NOW marker — the init may have died before the write"
 fi
-# the event monitor path is a plain file CH appends JSON events
-# to. The microvm-qemu kernel has NO pvpanic driver (no pvpanic
-# symbols in System.map), so a guest crash surfaces only as the
-# ABSENCE of the shutdown event: CH never exits (the probe's
-# outer timeout had to kill it). The launcher (bd
-# myconfig-9wkp.4's contract) must own a teardown timeout and
-# treat serial-silence as the crash signal; bead .3 should
-# decide whether to enable CONFIG_PVPANIC for a positive signal.
-note "Q5c: CH exit code after the crash probe: $rc (124 = the cap killed a hung CH) — the launcher must enforce the teardown timeout; no pvpanic in this kernel, so the crash signal is serial-silence"
+# CH never exits on a guest panic, so the probe's outer timeout has
+# to kill it; the launcher acts on the pvpanic event instead.
+note "Q5c: CH exit code after the crash probe: $rc (124 = the cap killed a hung CH)"
 
 echo
 echo "=== spike summary (bd myconfig-9wkp.1) ==="

@@ -33,10 +33,11 @@
 //!   run must not silently expose VMX/SVM (D27's contract).
 //! - `--memory size=NM,shared=on` — vhost-user-fs needs shared
 //!   memory, exactly like the qemu twin's memory-backend-memfd.
-//! - `--pvpanic` + `--event-monitor` arm the crash signal; the
-//!   launcher ALSO owns a teardown timeout (CH never exits on a
-//!   guest panic — it hangs, the spike's Q5), so a hung VM is
-//!   killed and reported, never a wedged session.
+//! - `--pvpanic` + `--event-monitor` arm the crash signal: CH never
+//!   exits on a guest panic (it hangs, the spike's Q5), so the
+//!   launcher kills a panicked VM and reports it. Nothing bounds the
+//!   VM's lifetime: a guest that hangs WITHOUT a panic runs until
+//!   its parent stops it.
 //!
 //! What the launcher DOES (the builders.nix chain, rootless):
 //!
@@ -53,9 +54,9 @@
 //!    vhost_user=on,...,vhost_mode=client,mac=...` when shared,
 //!    `--console tty` (the virtio console hvc0), `--serial file=`
 //!    (the exit channel), `--pvpanic` + `--event-monitor`
-//! 6. wait for CH (the crash watch kills a panicked VM, the
-//!    teardown timeout any other hang), read the exit code off the
-//!    serial file, kill the daemons, propagate
+//! 6. wait for CH (a guest panic or a caught stop signal ends it
+//!    early), read the exit code off the serial file, kill the
+//!    daemons, propagate
 //!
 //! The binaries are PINNED (no PATH fallback — the run path's own
 //! rule): MYSBX_MICROVM_CH_VIRTIOFSD, MYSBX_MICROVM_CH_PASST and
@@ -113,8 +114,7 @@ const SIG_DFL: usize = 0;
 /// `prctl(2)`'s option: the signal delivered to a child when its
 /// parent dies.
 const PR_SET_PDEATHSIG: i32 = 1;
-/// How long a caught stop signal waits for the VMM to exit before
-/// escalating to SIGKILL.
+/// How long the VMM gets to exit after SIGTERM before the SIGKILL.
 const STOP_GRACE: Duration = Duration::from_secs(3);
 
 /// The signal the launcher caught (0 while none): the handler only
@@ -199,35 +199,61 @@ fn pin_to_parent(cmd: &mut Command) {
     }
 }
 
-/// Wait for a child while observing the launcher's stop signals: on
-/// TERM/INT/HUP the VMM gets SIGTERM, the bounded grace, then
-/// SIGKILL, and the wait returns after reaping it so `Daemons::drop`
-/// runs.
-fn wait_observing_stop(child: &mut Child) -> std::io::Result<std::process::ExitStatus> {
+/// Wait for the VMM and return its reaped status. Two causes end it
+/// early, both through `terminate`: a caught TERM/INT/HUP, and a
+/// guest panic on the event monitor (CH hangs on one, the spike's
+/// Q5). There is no time limit: a guest that hangs without a panic
+/// looks like a slow payload from here.
+///
+/// A panic alone never sets `STOP_TAKEN`, so the run still reports the
+/// exit code or the crash. A stop signal caught during the kill of a
+/// panicked VM does: the caller asked the launcher to die by it.
+fn wait_observing_stop(
+    child: &mut Child,
+    events: &Path,
+) -> std::io::Result<std::process::ExitStatus> {
+    let mut last_event_check = Instant::now();
     loop {
         if let Some(status) = child.try_wait()? {
             return Ok(status);
         }
         if stop_signal() != 0 {
             STOP_TAKEN.store(true, Ordering::SeqCst);
-            unsafe {
-                kill(child.id() as i32, SIGTERM);
-            }
-            let deadline = Instant::now() + STOP_GRACE;
-            loop {
-                if let Some(status) = child.try_wait()? {
-                    return Ok(status);
+            return terminate(child);
+        }
+        if last_event_check.elapsed() >= EVENT_POLL {
+            if guest_panicked(events) {
+                eprintln!(
+                    "mysbx-microvm-ch: the guest PANICKED (pvpanic on the event monitor) — \
+                     killing the hung VM"
+                );
+                let status = terminate(child)?;
+                if stop_signal() != 0 {
+                    STOP_TAKEN.store(true, Ordering::SeqCst);
                 }
-                if Instant::now() >= deadline {
-                    break;
-                }
-                std::thread::sleep(Duration::from_millis(20));
+                return Ok(status);
             }
-            let _ = child.kill();
-            return child.wait();
+            last_event_check = Instant::now();
         }
         std::thread::sleep(Duration::from_millis(50));
     }
+}
+
+/// End a child: SIGTERM, the `STOP_GRACE`, then SIGKILL — and reap it.
+/// The caller owns the unreaped `Child`, so the pid cannot be reused.
+fn terminate(child: &mut Child) -> std::io::Result<std::process::ExitStatus> {
+    unsafe {
+        kill(child.id() as i32, SIGTERM);
+    }
+    let deadline = Instant::now() + STOP_GRACE;
+    while Instant::now() < deadline {
+        if let Some(status) = child.try_wait()? {
+            return Ok(status);
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let _ = child.kill();
+    child.wait()
 }
 
 /// Abort a setup phase when a stop signal already arrived (a signal
@@ -349,15 +375,7 @@ const NET_DNS: &str = "10.0.2.3";
 /// the pin is load-bearing (frames for any other MAC are dropped).
 const NET_MAC: &str = "9a:55:9a:55:9a:55";
 
-/// The teardown timeout of a CH run (the spike's Q5: CH NEVER exits
-/// on a guest kernel panic — it hangs until killed, and there is no
-/// -no-reboot to turn a panic into an exit). The launcher owns the
-/// bound: a VM that neither powers off nor panics within it is
-/// killed and reported, never a wedged session. Generous over the
-/// longest payload: the timeout is the BACKSTOP, not the norm.
-const TEARDOWN_TIMEOUT: Duration = Duration::from_secs(60 * 60 * 24);
-
-/// How often the crash watch re-reads the event monitor for the
+/// How often the wait loop re-reads the event monitor for the
 /// pvpanic event: the delay between a guest panic and the kill.
 const EVENT_POLL: Duration = Duration::from_millis(250);
 
@@ -1022,8 +1040,7 @@ fn ch_argv(
     }
     // The crash signal (the spike's Q5): pvpanic turns a guest
     // panic into an event-monitor line; CH itself NEVER exits on
-    // one, so the launcher's teardown timeout is the backstop that
-    // owns the kill.
+    // one, so wait_observing_stop polls the file and owns the kill.
     argv.push("--pvpanic".to_owned());
     if let Some(events) = events_path {
         argv.push(format!("--event-monitor=path={}", events.display()));
@@ -1523,58 +1540,13 @@ fn run(cfg: Config, boot_started: Instant) -> i32 {
         }
     };
 
-    // The crash watch (the spike's Q5): CH NEVER exits on a guest
-    // panic — it hangs until killed. A watcher thread polls the
-    // event monitor for the pvpanic event and kills the hung VM the
-    // moment it appears; the teardown timeout is the backstop for a
-    // VM that neither powers off nor panics. The channel keeps the
-    // join cheap: every wait is bounded by recv_timeout and ends the
-    // moment the VM exits. The qemu twin needs no such watch: its
-    // -no-reboot turns every panic into an exit.
-    let watch_pid = ch_child.id();
-    let watch_events = events_path.clone();
-    let (done_tx, done_rx) = std::sync::mpsc::channel::<()>();
-    let timeout_handle = std::thread::spawn(move || {
-        let deadline = Instant::now() + TEARDOWN_TIMEOUT;
-        loop {
-            let left = deadline.saturating_duration_since(Instant::now());
-            if left.is_zero() {
-                break;
-            }
-            match done_rx.recv_timeout(EVENT_POLL.min(left)) {
-                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
-                _ => return false, // the VM exited first
-            }
-            if guest_panicked(&watch_events) {
-                eprintln!(
-                    "mysbx-microvm-ch: the guest PANICKED (pvpanic on the event monitor) — \
-                     killing the hung VM"
-                );
-                // kill(pid) only fails when the pid is gone — the
-                // race window is harmless (the waiter reaped it).
-                unsafe {
-                    kill(watch_pid as i32, 15);
-                }
-                return false;
-            }
-        }
-        unsafe {
-            kill(watch_pid as i32, 15);
-        }
-        true
-    });
-
-    let vm = match wait_observing_stop(&mut ch_child) {
+    let vm = match wait_observing_stop(&mut ch_child, &events_path) {
         Ok(status) => status,
         Err(e) => {
             eprintln!("mysbx-microvm-ch: waiting on cloud-hypervisor failed: {e}");
-            let _ = done_tx.send(());
-            let _ = timeout_handle.join();
             return EXIT_SETUP;
         }
     };
-    let _ = done_tx.send(());
-    let timed_out = timeout_handle.join().unwrap_or(false);
     if stop_was_taken() {
         eprintln!(
             "mysbx-microvm-ch: stopped by a signal after {:?}",
@@ -1587,14 +1559,6 @@ fn run(cfg: Config, boot_started: Instant) -> i32 {
         vm.code().unwrap_or(-1),
         boot_started.elapsed()
     );
-
-    if timed_out {
-        eprintln!(
-            "mysbx-microvm-ch: the VM hit the teardown timeout and was killed — \
-             a guest that neither powered off nor panicked in time"
-        );
-        return EXIT_SETUP;
-    }
 
     // The exit code (bd myconfig-9wkp.4): the init wrote
     // `mysbx-exit:N` to the 16550; `--serial file=` captured it.

@@ -195,8 +195,8 @@
           || echo "mysbx-init: cannot write the exit code to the 16550" >&2
       "$BB" poweroff -f
       # poweroff -f never returns; if it ever does, the code is
-      # already on the serial and the panic that follows can only
-      # hang — the launcher's teardown timeout owns that case.
+      # already on the serial, PID 1 exits, the kernel panics and
+      # the launcher kills the VM on the pvpanic event.
       exit 0
   fi
   if [ -n "$exit_channel" ]; then

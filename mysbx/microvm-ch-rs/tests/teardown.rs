@@ -11,6 +11,7 @@
 //! success-side sweep needs a real CH and lives in the
 //! live-validation runbook.
 
+use std::io::{BufRead, BufReader};
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::sync::{Mutex, OnceLock};
@@ -269,11 +270,21 @@ fn no_stub_daemon_survives_a_failed_run() {
     }
 }
 
+/// The sh lines of a stub CH whose guest panics: append CH's pvpanic
+/// event (serde_json's pretty form) to the --event-monitor file.
+const WRITE_PANIC_EVENT: &str = r#"for a in "$@"; do
+  case "$a" in
+    --event-monitor=path=*) ev=${a#--event-monitor=path=} ;;
+  esac
+done
+printf '{\n  "source": "guest",\n  "event": "panic",\n  "properties": {\n    "event": "panic"\n  }\n}\n' >> "$ev"
+"#;
+
 /// A guest panic hangs cloud-hypervisor (no -no-reboot): a stub CH
-/// that writes CH 54's pvpanic event to its --event-monitor file and
-/// then hangs must be killed by the launcher's crash watch within
-/// seconds — the run reports the panic (125) instead of waiting out
-/// the teardown timeout, and the daemons and runtime dir are gone.
+/// that writes CH's pvpanic event to its --event-monitor file and
+/// then hangs must be killed by the launcher within seconds — the
+/// run reports the panic (125), and the daemons and runtime dir are
+/// gone.
 #[test]
 fn a_guest_panic_kills_the_hung_vm_promptly() {
     let _guard = suite_lock().lock().unwrap_or_else(|e| e.into_inner());
@@ -283,18 +294,12 @@ fn a_guest_panic_kills_the_hung_vm_promptly() {
     let ch = dir.join("ch-panic.sh");
     std::fs::write(
         &ch,
-        "#!/bin/sh
-# A stub CH whose guest panics: the pvpanic event lands on the
-# event monitor (serde_json's pretty form), then the VM hangs —
-# EXEC so the launcher's kill reaches the sleeper itself.
-for a in \"$@\"; do
-  case \"$a\" in
-    --event-monitor=path=*) ev=${a#--event-monitor=path=} ;;
-  esac
-done
-printf '{\\n  \"source\": \"guest\",\\n  \"event\": \"panic\",\\n  \"properties\": {\\n    \"event\": \"panic\"\\n  }\\n}\\n' >> \"$ev\"
+        format!(
+            "#!/bin/sh
+{WRITE_PANIC_EVENT}# EXEC so the launcher's kill reaches the sleeper itself.
 exec sleep 600
-",
+"
+        ),
     )
     .expect("the panic stub");
     make_executable(&ch);
@@ -404,6 +409,51 @@ exec sleep 600
     path
 }
 
+/// A stub CH that only SIGKILL ends: an ignored disposition survives
+/// exec, so the sleeper ignores SIGTERM too. The trap comes first — a
+/// recorded pid or a panic event means SIGTERM is already ignored.
+fn term_ignoring_ch_stub(dir: &PathBuf, guest_panics: bool) -> PathBuf {
+    let path = dir.join("ch-stub.sh");
+    let pidfile = dir.join("ch-stub.pid");
+    std::fs::write(
+        &path,
+        format!(
+            "#!/bin/sh
+trap '' TERM
+echo $$ > {pidfile}
+{event}exec sleep 600
+",
+            pidfile = pidfile.display(),
+            event = if guest_panics { WRITE_PANIC_EVENT } else { "" },
+        ),
+    )
+    .expect("the TERM-ignoring CH stub script");
+    make_executable(&path);
+    path
+}
+
+/// Collect the launcher's output, but fail the test instead of
+/// hanging it when the launcher does not exit within `limit`.
+fn output_within(mut child: std::process::Child, limit: Duration) -> std::process::Output {
+    let deadline = Instant::now() + limit;
+    while child.try_wait().expect("the launcher's status").is_none() {
+        if Instant::now() > deadline {
+            let launcher_pid = child.id();
+            let _ = child.kill();
+            let output = child.wait_with_output().expect("the launcher's output");
+            let _ = std::fs::remove_dir_all(
+                std::env::temp_dir().join(format!("mysbx-microvm-ch-{launcher_pid}")),
+            );
+            panic!(
+                "the launcher did not exit within {limit:?}: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    child.wait_with_output().expect("the launcher's output")
+}
+
 /// Spawn the launcher (unlike `run_launcher`, which waits for its
 /// exit) so the test can signal it mid-run.
 fn spawn_launcher(
@@ -441,6 +491,9 @@ unsafe extern "C" {
 const SIGHUP: i32 = 1;
 const SIGTERM: i32 = 15;
 const SIGKILL: i32 = 9;
+
+/// The launcher's grace between SIGTERM and SIGKILL (`STOP_GRACE`).
+const STOP_GRACE: Duration = Duration::from_secs(3);
 
 fn wait_pid_gone(pid: u32) {
     let deadline = Instant::now() + Duration::from_secs(2);
@@ -486,6 +539,119 @@ fn a_sigterm_unwinds_through_the_daemons_guard() {
     wait_pid_gone(vfs_pid);
     wait_pid_gone(passt_pid);
     wait_pid_gone(ch_pid);
+    assert!(no_runtime_dir(), "the runtime dir survived the signal");
+}
+
+/// A CH that ignores SIGTERM after a guest panic: the launcher
+/// escalates to SIGKILL after the grace, reaps it, and still reports
+/// the panic.
+#[test]
+fn a_guest_panic_kills_a_vmm_that_ignores_sigterm() {
+    let _guard = suite_lock().lock().unwrap_or_else(|e| e.into_inner());
+    let dir = stub_dir("panic-ignores-term");
+    let virtiofsd = socket_stub(&dir, "virtiofsd");
+    let passt = socket_stub(&dir, "passt");
+    let ch = term_ignoring_ch_stub(&dir, true);
+    let started = Instant::now();
+    let child = spawn_launcher(
+        PathBuf::from(env!("CARGO_BIN_EXE_mysbx-microvm-ch")).as_path(),
+        &virtiofsd,
+        &passt,
+        &ch,
+    );
+    let output = output_within(child, Duration::from_secs(20));
+    let elapsed = started.elapsed();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("the guest PANICKED"), "{stderr}");
+    assert_eq!(output.status.code(), Some(EXIT_SETUP), "{stderr}");
+    // Printed only after a successful wait: the launcher reaped CH, not
+    // PDEATHSIG.
+    assert!(stderr.contains("cloud-hypervisor exited with"), "{stderr}");
+    assert!(
+        elapsed >= STOP_GRACE,
+        "CH died before the SIGKILL escalation ({elapsed:?}): {stderr}"
+    );
+    wait_pid_gone(read_pid(&dir.join("virtiofsd-stub.pid")).expect("virtiofsd stub pid"));
+    wait_pid_gone(read_pid(&dir.join("passt-stub.pid")).expect("passt stub pid"));
+    wait_pid_gone(read_pid(&dir.join("ch-stub.pid")).expect("ch stub pid"));
+    assert!(no_runtime_dir(), "the runtime dir survived the panic");
+}
+
+/// A CH that ignores the forwarded SIGTERM: the launcher escalates to
+/// SIGKILL after the grace, reaps it, and dies by the caught signal.
+#[test]
+fn a_sigterm_kills_a_vmm_that_ignores_sigterm() {
+    let _guard = suite_lock().lock().unwrap_or_else(|e| e.into_inner());
+    let dir = stub_dir("sigterm-ignores-term");
+    let virtiofsd = socket_stub(&dir, "virtiofsd");
+    let passt = socket_stub(&dir, "passt");
+    let ch = term_ignoring_ch_stub(&dir, false);
+    let child = spawn_launcher(
+        PathBuf::from(env!("CARGO_BIN_EXE_mysbx-microvm-ch")).as_path(),
+        &virtiofsd,
+        &passt,
+        &ch,
+    );
+    let vfs_pid = read_pid(&dir.join("virtiofsd-stub.pid")).expect("virtiofsd stub pid");
+    let passt_pid = read_pid(&dir.join("passt-stub.pid")).expect("passt stub pid");
+    let ch_pid = read_pid(&dir.join("ch-stub.pid")).expect("ch stub pid");
+    let signalled = Instant::now();
+    unsafe {
+        kill(child.id() as i32, SIGTERM);
+    }
+    let output = output_within(child, Duration::from_secs(20));
+    let elapsed = signalled.elapsed();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(
+        std::os::unix::process::ExitStatusExt::signal(&output.status),
+        Some(SIGTERM),
+        "the launcher dies by the caught signal: {stderr}"
+    );
+    assert!(stderr.contains("stopped by a signal after"), "{stderr}");
+    assert!(
+        elapsed >= STOP_GRACE,
+        "CH died before the SIGKILL escalation ({elapsed:?}): {stderr}"
+    );
+    wait_pid_gone(vfs_pid);
+    wait_pid_gone(passt_pid);
+    wait_pid_gone(ch_pid);
+    assert!(no_runtime_dir(), "the runtime dir survived the signal");
+}
+
+/// A SIGTERM to the launcher while it waits out the grace of a
+/// panicked VM: the run still dies by the caught signal.
+#[test]
+fn a_sigterm_during_the_panic_kill_is_a_signal_death() {
+    let _guard = suite_lock().lock().unwrap_or_else(|e| e.into_inner());
+    let dir = stub_dir("panic-then-sigterm");
+    let virtiofsd = socket_stub(&dir, "virtiofsd");
+    let passt = socket_stub(&dir, "passt");
+    let ch = term_ignoring_ch_stub(&dir, true);
+    let mut child = spawn_launcher(
+        PathBuf::from(env!("CARGO_BIN_EXE_mysbx-microvm-ch")).as_path(),
+        &virtiofsd,
+        &passt,
+        &ch,
+    );
+    // The panic line marks the start of the kill: the signal after it
+    // lands inside the grace.
+    let mut stderr = BufReader::new(child.stderr.take().expect("the launcher's stderr"));
+    let mut line = String::new();
+    while !line.contains("the guest PANICKED") {
+        line.clear();
+        let read = stderr.read_line(&mut line).expect("the launcher's stderr");
+        assert_ne!(read, 0, "the launcher ended without reporting the panic");
+    }
+    unsafe {
+        kill(child.id() as i32, SIGTERM);
+    }
+    let output = output_within(child, Duration::from_secs(20));
+    assert_eq!(
+        std::os::unix::process::ExitStatusExt::signal(&output.status),
+        Some(SIGTERM),
+        "the launcher dies by the caught signal"
+    );
+    wait_pid_gone(read_pid(&dir.join("ch-stub.pid")).expect("ch stub pid"));
     assert!(no_runtime_dir(), "the runtime dir survived the signal");
 }
 
