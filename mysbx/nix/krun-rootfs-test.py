@@ -469,12 +469,11 @@ class InitTests(unittest.TestCase):
             self.assertEqual(second.returncode, 0,
                              "a second watcher instance must exit quietly via the flock gate")
             self.assertEqual(second.stdout, "")
+            # inotify keeps the order: healthy-source comes last, so
+            # its line proves that the watcher has handled noise too.
+            (wdir / "noise").touch()
             os.symlink(str(wdir / "nothing"), str(wdir / "poison-source"))
             (wdir / "healthy-source").mkdir()
-            (wdir / "noise").touch()
-            # Poll for the typed lines instead of a fixed settle sleep:
-            # the watcher lags the creates by an unbounded scheduling
-            # delay, and the assert must not race it.
             deadline = time.monotonic() + 10
             while "DIR healthy-source" not in (wlog.read_text() if wlog.exists() else ""):
                 self.assertGreater(

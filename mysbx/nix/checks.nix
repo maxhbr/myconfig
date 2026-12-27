@@ -606,12 +606,11 @@ in
       done
       [ "$armed" = 1 ] \
         || fail "the store watcher did not arm its inotify watch in time"
+      # inotify keeps the order: the dir comes last, so its line
+      # proves that the watcher has handled the other entry too.
+      touch "$wdir/cccc-other"
       ln -s "$wdir/nothing" "$wdir/aaaa-symlink-source"
       mkdir "$wdir/bbbb-dir-source"
-      touch "$wdir/cccc-other"
-      # Poll for the typed lines instead of a fixed settle sleep:
-      # the watcher lags the creates by an unbounded scheduling
-      # delay, and the greps must not race it.
       logged=0
       for _ in $(seq 1 100); do
         if grep -qF 'DIR bbbb-dir-source' "$wlog" 2>/dev/null; then logged=1; break; fi
