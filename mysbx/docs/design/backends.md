@@ -1399,8 +1399,9 @@ processes, the invoking user's own uid — the same single security
 context libkrun has (D2's delta applies verbatim). What differs:
 the file servers are separate processes, so fd accounting moves out
 of the launcher into virtiofsd. That does NOT prove bounded retention
-or eliminate the dj4 class of server-side accumulation; it needs stress
-measurement. virtiofsd's `--sandbox none` trusts the bwrap view, which
+or eliminate the dj4 class of server-side accumulation: on 2026-11-08 a
+microvm-ch sandbox drove its virtiofsd to 7.9M fds, 94% of the raised
+limit (bd myconfig-qq3i, still open). virtiofsd's `--sandbox none` trusts the bwrap view, which
 still includes the whole host store even for a narrowed baked guest.
 The payload is guest root; host VMM/file servers run as the invoking
 uid. `network = false` is the same two-layer kill (no netdev +

@@ -63,9 +63,11 @@ catch the creation live.
    krun backend the payload PATH carries `toolsEnv`'s raw `nix`
    (MYSBX_TOOLS_PATH) and a baked store disk — the wrapper (and
    with it the instrumentation) never runs there, even though the
-   wrapper tree rides the disk's roots. CLOSED 2026-12-26: the init now arms the baked
-   watcher itself on the direct backend (see the Triage
-   2026-12-26 section). Next: let agent sessions run on BOTH
+   wrapper tree rides the disk's roots. PARTLY CLOSED
+   2026-12-26: the init now arms the baked watcher itself on the
+   direct backend (see the Triage 2026-12-26 section), but nothing
+   logs the nix argv there, so a captured creation does not name
+   its call. Next: let agent sessions run on BOTH
    krun backends, then read the log after a mid-session
    `nix_get_input`-style eval fails.
 2. Identify the responsible nix code path (git fetcher fallback to
@@ -152,8 +154,9 @@ next mid-session poisoning.
 
 ## Triage 2026-12-26 (branch krun-guest-flake-symlink)
 
-The 2026-10-31 instrumentation gap is now CLOSED in-repo, not
-just worked around: the direct backend's init arms the watcher
+The watcher half of the 2026-10-31 instrumentation gap is now closed
+in-repo; argv logging still exists only in the podman-krun wrappers.
+The direct backend's init arms the watcher
 itself (`mysbx-init/store.nix` starts the baked static
 `/bin/store-watch` right after the store overlay mounts,
 fail-open; `krun-rootfs.nix` bakes the binary and guards the
