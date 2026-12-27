@@ -284,30 +284,29 @@ let
         mv "$tmp" "$status_dir/$iface.status.json"
       }
 
-      # The interface can be legitimately absent while its unit is
-      # condition-gated (e.g. netbird mutex): the probe must not fail the
-      # dispatcher / switch when wg set has no device to talk to. Write
-      # the status snapshot and exit cleanly; the mode state stays put,
-      # so the next probe with a live device re-syncs as usual.
-      if ! wg show "$iface" >/dev/null 2>&1; then
-        mode_now="off-lan"
+      mode_now="off-lan"
+      on_home_lan && mode_now="on-lan"
+
+      # No device while the interface unit's start condition is unmet:
+      # nothing to toggle, and not a failure.
+      if [[ ! -e "/sys/class/net/$iface" ]]; then
         write_status "$mode_now"
         exit 0
       fi
 
-      mode_now="off-lan"
-      on_home_lan && mode_now="on-lan"
-
       state_dir=/run/wg-roaming
       mkdir -p "$state_dir"
       state_file="$state_dir/$iface.mode"
-      mode_prev=""
-      [[ -f "$state_file" ]] && mode_prev=$(cat "$state_file")
+      # A recreated device starts from the static peers again, so the
+      # applied mode is only valid for the ifindex it was applied to.
+      ifindex=$(cat "/sys/class/net/$iface/ifindex")
+      state_prev=""
+      [[ -f "$state_file" ]] && state_prev=$(cat "$state_file")
 
-      # Idempotent peer toggling: only `wg set` on actual mode change.
+      # Idempotent peer toggling: only `wg set` on a new mode or device.
       # Status file is rewritten on every run regardless, so its
       # timestamp reflects the last probe and waybar can flag staleness.
-      if [[ "$mode_now" != "$mode_prev" ]]; then
+      if [[ "$mode_now $ifindex" != "$state_prev" ]]; then
         for entry in "''${peers[@]:-}"; do
           [[ -z "$entry" ]] && continue
           pubkey="''${entry%%|*}"
@@ -326,8 +325,8 @@ let
             wg set "$iface" peer "$pubkey" allowed-ips ""
           fi
         done
-        echo "$mode_now" > "$state_file"
-        echo "wg-roaming[$iface]: $mode_prev -> $mode_now" >&2
+        echo "$mode_now $ifindex" > "$state_file"
+        echo "wg-roaming[$iface]: ''${state_prev:-none} -> $mode_now $ifindex" >&2
       fi
 
       write_status "$mode_now"
@@ -549,64 +548,31 @@ let
 
   secretNameFor = wgInterface: "wireguard.private.${wgInterface}";
 
-  # The upstream wireguard module runs each peer as its own oneshot unit
-  # (`wireguard-<iface>-peer-<escaped-name>[-refresh].service`) with
-  # `Requires=`/`After=` on the interface unit, but it does NOT copy the
-  # interface unit's `Condition*=` settings. When the interface is
-  # condition-gated (e.g. a netbird mutex via
-  # `systemd.services.wireguard-<iface>.unitConfig.ConditionPathExists`),
-  # a switch that restarts the wg units skips the interface start (the
-  # device is never recreated) while the ungated peer units still run
-  # `wg set <iface>` and fail with "No such device" — failing the whole
-  # switch with exit 4. This helper mirrors the interface unit's
-  # conditions into every peer unit via drop-ins, so both skip together.
-  peerUnitConditionDropins =
-    wgInterface: interfaceUnitConfig:
-    let
-      conditions = lib.filterAttrs (
-        k: _: builtins.match "(Condition|Assert).*" k != null
-      ) interfaceUnitConfig;
-      mkDropin = peerUnitName: {
-        name = "${peerUnitName}.service.d/conditions.conf";
-        value.text = lib.concatStringsSep "\n" (lib.mapAttrsToList (k: v: "${k}=${v}") conditions);
-      };
-    in
-    if conditions == { } then [ ] else map mkDropin (peerUnitNames wgInterface);
-
-  # Unit names the upstream wireguard module generates for the given
-  # interface's peers. The name derivation must mirror
-  # `peerUnitServiceName` in nixos/modules/services/networking/wireguard.nix:
-  # `wireguard-<iface>-peer-<escaped peer name>` with the same systemd
-  # escaping applied to the pubkey, plus a `-refresh` variant for peers
-  # with dynamic endpoint refresh.
-  peerUnitNames =
+  # Upstream's peer units require the interface unit but do not share its
+  # `Condition*=` settings. A skipped interface does not stop them, and
+  # they fail on the missing device, so give them the same conditions.
+  peerUnitConditions =
     wgInterface:
     let
-      ifaceCfg = config.networking.wireguard.interfaces."${wgInterface}";
-      escapePeerName =
-        lib.replaceStrings
-          [
-            "/"
-            "-"
-            " "
-            "+"
-            "="
-          ]
-          [
-            "-"
-            "\\x2d"
-            "\\x20"
-            "\\x2b"
-            "\\x3d"
-          ];
+      ifaceCfg = config.networking.wireguard.interfaces.${wgInterface};
+      conditions = lib.filterAttrs (
+        name: _: lib.hasPrefix "Condition" name
+      ) config.systemd.services."wireguard-${wgInterface}".unitConfig;
+      # Must match `peerUnitServiceName` of the upstream module.
+      unitName =
+        peer:
+        let
+          refreshSeconds =
+            if peer.dynamicEndpointRefreshSeconds != null then
+              peer.dynamicEndpointRefreshSeconds
+            else
+              ifaceCfg.dynamicEndpointRefreshSeconds;
+        in
+        "wireguard-${wgInterface}-peer-${peer.name}" + lib.optionalString (refreshSeconds != 0) "-refresh";
     in
-    map (
-      peer:
-      "wireguard-${wgInterface}-peer-${escapePeerName peer.publicKey}"
-      + lib.optionalString (
-        (peer.dynamicEndpointRefreshSeconds or ifaceCfg.dynamicEndpointRefreshSeconds) != 0
-      ) "-refresh"
-    ) (ifaceCfg.peers or [ ]);
+    lib.listToAttrs (
+      map (peer: lib.nameValuePair (unitName peer) { unitConfig = conditions; }) ifaceCfg.peers
+    );
 
   # Default value of `myconfig.wireguard.<wg>.roaming` for this host:
   # read from metadata's `wireguard.<wg>.roaming`, so the truth lives in
@@ -813,23 +779,6 @@ in
     # a client flaps its ssh keys
     services.fail2ban.ignoreIP = [ "10.199.199.0/24" ];
 
-    # Mirror the interface unit's `Condition*=` settings (set by other
-    # modules, e.g. the netbird mutex) into the per-peer units, so a
-    # condition-gated interface and its peers skip and start together.
-    # Without this, a switch that restarts the wg units fails with
-    # "Unable to modify interface: No such device" in every peer unit
-    # whenever the interface's start condition is unmet.
-    systemd.units = lib.mkMerge (
-      lib.mapAttrsToList (
-        wgInterface: cfg:
-        lib.mkIf cfg.enable (
-          lib.listToAttrs (
-            peerUnitConditionDropins wgInterface config.systemd.services."wireguard-${wgInterface}".unitConfig
-          )
-        )
-      ) config.myconfig.wireguard
-    );
-
     # Roaming probe: switches same-LAN peers between "ghost" (off-LAN,
     # all traffic relays via rendezvous) and "direct" (on-LAN, per-peer
     # /32 + endpoint). The static Nix config is the off-LAN-safe
@@ -838,6 +787,10 @@ in
     # the waybar custom module reads it.
     systemd.services = lib.mkMerge (
       (lib.mapAttrsToList (
+        wgInterface: cfg:
+        lib.mkIf (cfg.enable && !config.networking.wireguard.useNetworkd) (peerUnitConditions wgInterface)
+      ) config.myconfig.wireguard)
+      ++ (lib.mapAttrsToList (
         wgInterface: cfg:
         lib.mkIf (cfg.enable && cfg.roaming) {
           "wg-roaming-${wgInterface}" = {

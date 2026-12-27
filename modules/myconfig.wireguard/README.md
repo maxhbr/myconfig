@@ -282,7 +282,13 @@ If the kernel's default route points at that IP, we're on the home LAN
   Endpoint is left as last set; harmless without a route.
 
 **Idempotency** — `/run/wg-roaming/<wg>.mode` records the last applied
-mode. The script no-ops when the mode hasn't changed.
+mode and the ifindex of the device it was applied to. The script no-ops
+when neither has changed; a recreated device gets the mode applied again.
+
+**Condition-gated interface** — when another module sets `Condition*=` on
+`wireguard-<wg>.service`, the peer units get the same conditions, so they
+are skipped together. The probe then only writes a status with
+`"up":false`.
 
 **Triggers**:
 
