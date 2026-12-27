@@ -349,6 +349,21 @@ let
           printf ' %q' "$@" >> "$watch_log" 2>/dev/null || :
           printf '\n' >> "$watch_log" 2>/dev/null || :
           ${storeWatch}/bin/store-watch /nix/store "$watch_log" /dev/shm/mysbx-store-watch.lock >/dev/null 2>&1 &
+          # nix must not create a *-source entry before the watch
+          # exists. Later calls find the line of the first one; a
+          # watcher that died ends the wait at once.
+          watch_pid=$!
+          watch_armed=
+          for _ in {1..50}; do
+            if [[ "$(cat "$watch_log" 2>/dev/null || :)" == *" armed: "* ]]; then
+              watch_armed=1
+              break
+            fi
+            kill -0 "$watch_pid" 2>/dev/null || break
+            sleep 0.1 || :
+          done
+          [ -n "$watch_armed" ] \
+            || printf 'warning: the store watcher did not arm\n' >> "$watch_log" 2>/dev/null || :
         fi
         exec ${nix}/bin/${name} "$@"
       '';

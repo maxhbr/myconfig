@@ -579,6 +579,8 @@ in
           || fail "bin/$name does not write the store-watch log (bd myconfig-yiw)"
         grep -qF 'store-watch /nix/store' "$w" \
           || fail "bin/$name does not start the store watcher (bd myconfig-yiw)"
+        grep -qF ' armed: ' "$w" \
+          || fail "bin/$name does not wait for the store watcher (bd myconfig-yiw)"
         grep -qF '2>/dev/null || :' "$w" \
           || fail "bin/$name instrumentation is not fail-open (bd myconfig-yiw)"
       done
