@@ -181,9 +181,8 @@
       # 16550 the launcher wired to --serial file= (the spike's Q4:
       # one "N\n" line reaches the file). The node is fixed
       # (/dev/ttyS0, no sysfs walk, no udev), and the teardown is
-      # `poweroff -f` — CH has no -no-reboot, so a PID-1 exit's
-      # kernel panic would HANG the VM (the spike's Q5), and
-      # panic=-1 would REBOOT and re-run the payload. The ACPI
+      # `poweroff -f`, not a PID-1 exit: that panics the kernel, so
+      # every clean run would report a guest panic. The ACPI
       # poweroff makes CH exit; the launcher maps the serial line
       # to the run's exit code.
       set +e
@@ -195,8 +194,8 @@
           || echo "mysbx-init: cannot write the exit code to the 16550" >&2
       "$BB" poweroff -f
       # poweroff -f never returns; if it ever does, the code is
-      # already on the serial, PID 1 exits, the kernel panics and
-      # the launcher kills the VM on the pvpanic event.
+      # already on the serial, PID 1 exits, and the kernel panic
+      # resets the VM, which ends CH (--guest-reset-action=exit-vmm).
       exit 0
   fi
   if [ -n "$exit_channel" ]; then

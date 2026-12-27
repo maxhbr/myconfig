@@ -12,10 +12,9 @@
 //! - `--exit-channel` arms the 16550 exit channel: the guest init
 //!   writes `mysbx-exit:N` to /dev/ttyS0 (CH's `--serial file=`
 //!   wires it to a file the launcher reads) and tears down with
-//!   `poweroff -f` (CH has NO -no-reboot: a PID-1 exit's kernel
-//!   panic would HANG the VM, so the qemu twin's panic=-1 route is
-//!   REFUSED here — the init's serial16550 branch, bd
-//!   myconfig-9wkp.4).
+//!   `poweroff -f` (the init's serial16550 branch, bd myconfig-9wkp.4).
+//!   The qemu twin's PID-1 exit panics the kernel, so every clean
+//!   run would report a guest panic here.
 //! - `--network shared` is one passt `--vhost-user` child mimicking
 //!   SLiRP's address plan (10.0.2.15/24, gateway 10.0.2.2, DNS
 //!   10.0.2.3) so the shared guest init's static config and the
@@ -33,11 +32,15 @@
 //!   run must not silently expose VMX/SVM (D27's contract).
 //! - `--memory size=NM,shared=on` — vhost-user-fs needs shared
 //!   memory, exactly like the qemu twin's memory-backend-memfd.
-//! - `--pvpanic` + `--event-monitor` arm the crash signal: CH never
-//!   exits on a guest panic (it hangs, the spike's Q5), so the
-//!   launcher kills a panicked VM and reports it. Nothing bounds the
-//!   VM's lifetime: a guest that hangs WITHOUT a panic runs until
-//!   its parent stops it.
+//! - `--guest-reset-action=exit-vmm` (CH 55 or newer) is the
+//!   `-no-reboot` of the qemu twin: a guest reset ends the VM. With
+//!   `reboot=t panic=-1` on the kernel cmdline a guest panic resets,
+//!   so CH exits by itself.
+//! - `--pvpanic` + `--event-monitor` arm the crash signal: CH exits 0
+//!   on a reset, so only the event monitor tells a panic from a clean
+//!   end. The launcher kills a panicked VM that does not reset.
+//!   Nothing bounds the VM's lifetime: a guest that hangs WITHOUT a
+//!   panic runs until its parent stops it.
 //!
 //! What the launcher DOES (the builders.nix chain, rootless):
 //!
@@ -54,9 +57,9 @@
 //!    vhost_user=on,...,vhost_mode=client,mac=...` when shared,
 //!    `--console tty` (the virtio console hvc0), `--serial file=`
 //!    (the exit channel), `--pvpanic` + `--event-monitor`
-//! 6. wait for CH (a guest panic or a caught stop signal ends it
-//!    early), read the exit code off the serial file, kill the
-//!    daemons, propagate
+//! 6. wait for CH (a caught stop signal or a panic without a reset
+//!    ends it early), read the exit code off the serial file and the
+//!    panic off the event monitor, kill the daemons, propagate
 //!
 //! The binaries are PINNED (no PATH fallback — the run path's own
 //! rule): MYSBX_MICROVM_CH_VIRTIOFSD, MYSBX_MICROVM_CH_PASST and
@@ -201,9 +204,12 @@ fn pin_to_parent(cmd: &mut Command) {
 
 /// Wait for the VMM and return its reaped status. Two causes end it
 /// early, both through `terminate`: a caught TERM/INT/HUP, and a
-/// guest panic on the event monitor (CH hangs on one, the spike's
-/// Q5). There is no time limit: a guest that hangs without a panic
-/// looks like a slow payload from here.
+/// guest panic on the event monitor that CH does not exit on within
+/// `PANIC_EXIT_GRACE`. There is no time limit: a guest that hangs
+/// without a panic looks like a slow payload from here.
+///
+/// CH can exit on a panic before the loop reads the event, so the
+/// caller checks the event monitor again.
 ///
 /// A panic alone never sets `STOP_TAKEN`, so the run still reports the
 /// exit code or the crash. A stop signal caught during the kill of a
@@ -213,6 +219,7 @@ fn wait_observing_stop(
     events: &Path,
 ) -> std::io::Result<std::process::ExitStatus> {
     let mut last_event_check = Instant::now();
+    let mut panic_seen: Option<Instant> = None;
     loop {
         if let Some(status) = child.try_wait()? {
             return Ok(status);
@@ -221,17 +228,20 @@ fn wait_observing_stop(
             STOP_TAKEN.store(true, Ordering::SeqCst);
             return terminate(child);
         }
-        if last_event_check.elapsed() >= EVENT_POLL {
-            if guest_panicked(events) {
+        if let Some(seen) = panic_seen {
+            if seen.elapsed() >= PANIC_EXIT_GRACE {
                 eprintln!(
-                    "mysbx-microvm-ch: the guest PANICKED (pvpanic on the event monitor) — \
-                     killing the hung VM"
+                    "mysbx-microvm-ch: the guest did not reset after a panic — killing the hung VM"
                 );
                 let status = terminate(child)?;
                 if stop_signal() != 0 {
                     STOP_TAKEN.store(true, Ordering::SeqCst);
                 }
                 return Ok(status);
+            }
+        } else if last_event_check.elapsed() >= EVENT_POLL {
+            if guest_panicked(events) {
+                panic_seen = Some(Instant::now());
             }
             last_event_check = Instant::now();
         }
@@ -376,8 +386,11 @@ const NET_DNS: &str = "10.0.2.3";
 const NET_MAC: &str = "9a:55:9a:55:9a:55";
 
 /// How often the wait loop re-reads the event monitor for the
-/// pvpanic event: the delay between a guest panic and the kill.
+/// pvpanic event.
 const EVENT_POLL: Duration = Duration::from_millis(250);
+/// How long a panicked guest gets to reset, and CH to exit on it,
+/// before the launcher kills the VM.
+const PANIC_EXIT_GRACE: Duration = Duration::from_secs(2);
 
 fn runtime_dir() -> PathBuf {
     std::env::temp_dir().join(format!("mysbx-microvm-ch-{}", std::process::id()))
@@ -889,18 +902,19 @@ fn passt_argv(bin: &Path, socket: &Path) -> Vec<String> {
 /// manifest pointer, the serial16550 exit channel, and — ONLY on a
 /// manifest-less debug run — the payload argv behind ` -- `.
 ///
-/// NO `reboot=t panic=-1` here: the qemu twin's panic=-1 +
-/// -no-reboot teardown is qemu's OWN; CH has no -no-reboot, so
-/// panic=-1 would REBOOT and re-run the payload. The CH teardown is
-/// the init's `poweroff -f` (the serial16550 branch, bd
-/// myconfig-9wkp.4).
+/// `reboot=t panic=-1` makes a panic reset the VM at once (a triple
+/// fault), as on the qemu twin. It needs `ch_argv`'s
+/// `--guest-reset-action=exit-vmm`: CH's default starts the VM again.
+/// The regular teardown is the init's `poweroff -f` (the serial16550
+/// branch, bd myconfig-9wkp.4).
 ///
 /// `console=hvc0` routes the kernel console (and the init's step
 /// trace, the payload's stdio) to the VIRTIO console — CH's
 /// `--console tty` wires it to the caller's stdio. The 16550 stays
 /// free for the exit channel alone.
 fn kernel_cmdline(cfg: &Config) -> String {
-    let mut params = String::from("root=/dev/root rootfstype=virtiofs rw console=hvc0");
+    let mut params =
+        String::from("root=/dev/root rootfstype=virtiofs rw reboot=t panic=-1 console=hvc0");
     if let Some(manifest) = &cfg.manifest {
         // The pointer's TAG:SLOT spelling matches the qemu twin's
         // fixed pointer.
@@ -943,7 +957,8 @@ fn kernel_cmdline(cfg: &Config) -> String {
 /// (passt is the SERVER of the socket, CH the client — the
 /// spike's Q1), NO net flag at all when `none`, `--console tty`
 /// (hvc0, the caller's stdio), `--serial file=` (the 16550 exit
-/// channel), `--pvpanic` + `--event-monitor` (the crash signal).
+/// channel), `--guest-reset-action=exit-vmm` (a guest reset ends the
+/// VM), `--pvpanic` + `--event-monitor` (the crash signal).
 fn ch_argv(
     bin: &Path,
     cfg: &Config,
@@ -1012,7 +1027,7 @@ fn ch_argv(
     }
     // The scratch disk (bd myconfig-dak.7): the per-run sparse raw
     // file as a real virtio-blk drive, the same id the init finds it
-    // by in /sys/block. `image_type=raw` (CH 54's spelling — the
+    // by in /sys/block. `image_type=raw` (CH's spelling — the
     // qemu twin's `format=raw` is not a CH option).
     if let Some(scratch) = &cfg.scratch {
         argv.push(format!(
@@ -1038,9 +1053,12 @@ fn ch_argv(
     if let Some(serial) = exit_serial {
         argv.push(format!("--serial=file={}", serial.display()));
     }
-    // The crash signal (the spike's Q5): pvpanic turns a guest
-    // panic into an event-monitor line; CH itself NEVER exits on
-    // one, so wait_observing_stop polls the file and owns the kill.
+    // CH's default (reset-vm) starts the VM again. That cannot work
+    // here: virtiofsd serves one connection and exits, so CH waits
+    // 60 s for its sockets and then fails.
+    argv.push("--guest-reset-action=exit-vmm".to_owned());
+    // The crash signal: pvpanic turns a guest panic into an
+    // event-monitor line. CH's exit status does not carry it.
     argv.push("--pvpanic".to_owned());
     if let Some(events) = events_path {
         argv.push(format!("--event-monitor=path={}", events.display()));
@@ -1560,43 +1578,57 @@ fn run(cfg: Config, boot_started: Instant) -> i32 {
         boot_started.elapsed()
     );
 
+    // CH exits 0 on a guest panic (the reset) and on the SIGTERM of
+    // the panic kill, so its status never vouches for the guest.
+    let panicked = guest_panicked(&events_path);
+    if panicked {
+        eprintln!("mysbx-microvm-ch: the guest PANICKED (pvpanic on the event monitor)");
+    }
+
+    // Without the channel: the payload is the guest's PID 1, so its
+    // plain exit panics the guest and its code is lost — the reason
+    // the channel is the builder's DEFAULT. Without a panic CH's own
+    // status is the run's; it is 0 for a poweroff, for a reboot and for
+    // a panic before the pvpanic driver is up.
+    let Some(serial) = &exit_serial else {
+        if panicked {
+            eprintln!(
+                "mysbx-microvm-ch: no exit code — without --exit-channel a payload that \
+                 exits panics the guest, so a crash and a finished payload look the same"
+            );
+            return EXIT_SETUP;
+        }
+        eprintln!(
+            "mysbx-microvm-ch: no exit code — without --exit-channel a guest poweroff \
+             and a guest reboot look the same; returning cloud-hypervisor's own status"
+        );
+        return vm.code().unwrap_or(EXIT_SETUP);
+    };
+
     // The exit code (bd myconfig-9wkp.4): the init wrote
     // `mysbx-exit:N` to the 16550; `--serial file=` captured it.
     // Read AFTER the VM exited (the file is complete then), any
     // where in its lines — the serial carries ONLY what the guest
-    // wrote to /dev/ttyS0 (the kernel console is on hvc0).
-    if let Some(serial) = &exit_serial {
-        match read_exit_code(serial) {
-            Some(code) => {
-                eprintln!("mysbx-microvm-ch: payload exited with {code}");
-                code
-            }
-            None => {
-                // The event monitor says whether the guest
-                // PANICKED (pvpanic): a panic is a crash report,
-                // never a silent zero.
-                if guest_panicked(&events_path) {
-                    eprintln!(
-                        "mysbx-microvm-ch: the guest PANICKED (pvpanic on the event \
-                         monitor) — no exit code; the payload crashed the VM"
-                    );
-                } else {
-                    eprintln!(
-                        "mysbx-microvm-ch: no {EXIT_MARKER} line on the 16550 — the \
-                         VM exited without the guest init reporting one (an init \
-                         without the serial16550 support, or a boot that died before \
-                         the payload ran)"
-                    );
-                }
-                EXIT_SETUP
-            }
+    // wrote to /dev/ttyS0 (the kernel console is on hvc0). The line
+    // wins over a panic: the payload had finished by then.
+    match read_exit_code(serial) {
+        Some(code) => {
+            eprintln!("mysbx-microvm-ch: payload exited with {code}");
+            code
         }
-    } else {
-        // Without the channel: CH's own status is the run's. A
-        // guest poweroff exits CH 0; a killed/crashed VM maps to
-        // its signal/exit status. The code the payload exited with
-        // is lost — the reason the channel is the builder's DEFAULT.
-        vm.code().unwrap_or(EXIT_SETUP)
+        None if panicked => {
+            eprintln!("mysbx-microvm-ch: no exit code — the guest crashed before reporting one");
+            EXIT_SETUP
+        }
+        None => {
+            eprintln!(
+                "mysbx-microvm-ch: no {EXIT_MARKER} line on the 16550 — the VM exited \
+                 without the guest init reporting one (a payload that rebooted or \
+                 powered off the guest, an init without the serial16550 support, or a \
+                 boot that died before the payload ran)"
+            );
+            EXIT_SETUP
+        }
     }
 }
 
@@ -1619,7 +1651,7 @@ fn read_exit_code(serial: &Path) -> Option<i32> {
 }
 
 /// Whether the event monitor (a plain file CH appends to — the
-/// spike's finding) recorded a guest panic. CH 54's pvpanic device
+/// spike's finding) recorded a guest panic. CH's pvpanic device
 /// emits `event!("guest", "panic", "event", "panic")`, serialized
 /// with serde_json's `to_string_pretty` (one event spans several
 /// lines), so the match runs over the whitespace-free text.
@@ -1775,16 +1807,14 @@ mod tests {
     fn the_kernel_cmdline_carries_the_pointer_not_the_payload() {
         // The manifest pointer and the serial16550 exit channel ride
         // the cmdline; the payload NEVER does (it rides the
-        // manifest's argv records, bd myconfig-hq7k). NO panic=-1:
-        // that is the qemu twin's -no-reboot teardown; on CH it
-        // would reboot and re-run the payload (bd myconfig-9wkp.4).
+        // manifest's argv records, bd myconfig-hq7k).
         let cfg = test_cfg();
         let cmdline = kernel_cmdline(&cfg);
         assert!(cmdline.contains("root=/dev/root rootfstype=virtiofs"));
         assert!(cmdline.contains("console=hvc0"));
         assert!(cmdline.contains("mysbx.manifest=stage-ro:manifest"));
         assert!(cmdline.contains("mysbx.exit-channel=serial16550"));
-        assert!(!cmdline.contains("panic="));
+        assert!(cmdline.contains(" reboot=t panic=-1 "));
         assert!(!cmdline.contains("-- /synth/shell"));
 
         // The manifest-less debug run keeps the lossy `--` argv
@@ -1794,6 +1824,7 @@ mod tests {
         debug.exit_channel = false;
         let cmdline = kernel_cmdline(&debug);
         assert!(cmdline.contains("-- /synth/shell"));
+        assert!(cmdline.contains(" reboot=t panic=-1 "));
         assert!(!cmdline.contains("mysbx.manifest="));
         assert!(!cmdline.contains("mysbx.exit-channel="));
     }
@@ -1854,6 +1885,9 @@ mod tests {
         assert!(argv.contains(&"--memory=size=2048M,shared=on".to_owned()));
         assert!(argv.contains(&"--console=tty".to_owned()));
         assert!(argv.contains(&"--pvpanic".to_owned()));
+        // panic=-1 on the cmdline is only safe with this one: a guest
+        // reset must end the VM, not start it again.
+        assert!(argv.contains(&"--guest-reset-action=exit-vmm".to_owned()));
         assert!(argv.contains(&"--event-monitor=path=/run/events.log".to_owned()));
         assert!(argv.contains(&"--serial=file=/run/exit.serial".to_owned()));
         // the root device
@@ -2111,7 +2145,7 @@ mod tests {
 
     #[test]
     fn the_event_reader_reports_panics() {
-        // CH 54's pvpanic event, as its event monitor writes it
+        // CH's pvpanic event, as its event monitor writes it
         // (serde_json's pretty form — one event spans lines).
         let dir = std::env::temp_dir().join(format!("mysbx-ch-test-events-{}", std::process::id()));
         let _ = std::fs::create_dir_all(&dir);

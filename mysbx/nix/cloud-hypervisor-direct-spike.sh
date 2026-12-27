@@ -288,8 +288,8 @@ run_ch() { # MODE [extra CH args...]
     spawn_fs fsroot "$root_rw"
     # the console (kernel log, hvc0) goes to a per-mode log: the
     # rc capture must stay clean. The 90s cap bounds the crash
-    # probe: CH never exits on a guest kernel panic (it hangs
-    # until killed — Q5c's answer), and a standalone spike run
+    # probe: without panic= a panicked guest halts and CH keeps
+    # running (Q5c's answer), and a standalone spike run
     # must not deadlock on it. bwrap cannot be invoked through a
     # shell function under setsid, so the argv is inlined here;
     # setsid makes bwrap its own process-group leader (pgid ==
@@ -465,8 +465,8 @@ if echo "$out" | grep -q "CRASH-NOW"; then
 else
     note "Q5c: no CRASH-NOW marker — the init may have died before the write"
 fi
-# CH never exits on a guest panic, so the probe's outer timeout has
-# to kill it; the launcher acts on the pvpanic event instead.
+# This cmdline has no panic=, so the panicked guest halts and the
+# probe's outer timeout has to kill CH.
 note "Q5c: CH exit code after the crash probe: $rc (124 = the cap killed a hung CH)"
 
 echo

@@ -26,6 +26,11 @@
 #  11 nested=off          — the default CPU carries no vmx/svm
 #                           (D27 on CH: the launcher FORCES nested=off —
 #                           CH defaults it ON, the exact inverse of qemu)
+#  12 guest reboot        — a payload that runs `reboot -f` runs once,
+#                           and the run fails with 125
+#                           (--guest-reset-action=exit-vmm)
+#  13 guest panic         — CH exits by itself (reboot=t panic=-1), and
+#                           the run reports the panic with 125
 set -euo pipefail
 
 repo=${1:?usage: microvm-ch-live-validation.sh <repo>}
@@ -43,6 +48,15 @@ pass() {
 
 run() {
     (cd "$repo" && "$mysbx" run --backend microvm-ch -- "$@")
+}
+
+# A run that must end by itself: exit code 124 means that it hung. The
+# limit stays below the 60 s that cloud-hypervisor waits for the
+# virtiofsd sockets when a guest reset starts the VM again.
+# timeout runs mysbx in a background process group, which a terminal
+# stops as soon as it is used: keep stdin and the output off it.
+run_bounded() {
+    (cd "$repo" && timeout -k 10 45 "$mysbx" run --backend microvm-ch -- "$@") </dev/null 2>&1 | cat
 }
 
 cd "$repo"
@@ -188,6 +202,28 @@ pass "10 guest bootstrap: the shared PID-1 bootstrap"
 run sh -c '! grep -qwE "vmx|svm" /proc/cpuinfo' ||
     fail "11 nested=off" "the DEFAULT run exposes VMX/SVM (or the run failed) — the launcher's forced nested=off is broken (D27)"
 pass "11 nested=off: the default CPU carries no vmx/svm (D27's inversion)"
+
+# 12. guest reboot: the marker file counts the payload starts.
+marker=$(mktemp -u microvm-ch-reboot.XXXXXX)
+run_bounded /bin/busybox sh -c "echo start >> '$repo/$marker'; /bin/busybox sync; /bin/busybox reboot -f; /bin/busybox sleep 60" &&
+    rc=0 || rc=$?
+starts=$(grep -c start "$repo/$marker" || true)
+rm -f "$repo/$marker"
+[ "$rc" -eq 125 ] || fail "12 guest reboot" "the run ended with $rc, not 125 (124: it hung)"
+[ "$starts" = 1 ] || fail "12 guest reboot" "the payload started ${starts:-0} times, not once"
+pass "12 guest reboot: the payload ran once, the run failed with 125"
+
+# 13. guest panic: a kill by the launcher means that the guest did not
+# reset, or that CH did not exit on the reset.
+panic_log=$(run_bounded /bin/busybox sh -c 'echo 1 > /proc/sys/kernel/sysrq; echo c > /proc/sysrq-trigger; /bin/busybox sleep 60') &&
+    rc=0 || rc=$?
+[ "$rc" -eq 125 ] || fail "13 guest panic" "the run ended with $rc, not 125 (124: it hung)"
+printf '%s\n' "$panic_log" | grep -q 'the guest PANICKED' ||
+    fail "13 guest panic" "the run does not report the panic"
+if printf '%s\n' "$panic_log" | grep -q 'killing the hung VM'; then
+    fail "13 guest panic" "the launcher had to kill the VM — the panic did not end cloud-hypervisor"
+fi
+pass "13 guest panic: cloud-hypervisor exited by itself, the run reports the panic with 125"
 
 echo
 echo "=== microvm-ch live validation: all probes passed (docs/design/backends.md D11) ==="

@@ -1217,10 +1217,9 @@ class InitTests(unittest.TestCase):
         # no multiport virtio-serial, so exit-channel=serial16550
         # writes the payload's code to the 16550 as one
         # mysbx-exit:N line and tears down with `poweroff -f` —
-        # never `exit` (CH has no -no-reboot: a PID-1 exit panics
-        # the kernel and HANGS the VM) and never panic=-1 (that
-        # would REBOOT and re-run the payload). The branch runs
-        # BEFORE the virtio-port one; krun/qemu stay unaffected.
+        # not `exit` (a PID-1 exit panics the kernel, so every
+        # clean run would report a guest panic). The branch runs BEFORE the
+        # virtio-port one; krun/qemu stay unaffected.
         start = INIT.index('if [ "$exit_channel" = serial16550 ]; then')
         end = INIT.index('if [ -n "$exit_channel" ]; then', start)
         branch = INIT[start:end]
@@ -1228,7 +1227,7 @@ class InitTests(unittest.TestCase):
         self.assertIn("mysbx-exit:%s", branch)
         self.assertIn("poweroff -f", branch)
         # No bare PID-1 exit on this path (the qemu shape ends in
-        # `exit 0`, whose kernel panic would HANG the VM): the
+        # `exit 0` and its kernel panic): the
         # poweroff must come first, and an `exit 0` may only trail
         # it as the unreachable backstop.
         self.assertLess(

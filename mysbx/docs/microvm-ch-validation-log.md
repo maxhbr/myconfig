@@ -3,7 +3,8 @@
 > **Scope / current status:** The 2026-11-07 nested run below
 > covered boot/kernel/exit/console/plan probes; the 2026-11-08
 > clean-host run (bd myconfig-4mya) added the baked-store, scratch,
-> mux-session and egress acceptances. Remaining unrecorded:
+> mux-session and egress acceptances; the 2026-12-27 KVM-builder run
+> (bd myconfig-micl) added guest reboot and panic. Remaining unrecorded:
 > scratch-stress, detach and nested-virt=on runs. See the canonical
 > current
 > [`backend-comparison.md`](./backend-comparison.md);
@@ -95,3 +96,44 @@ nested run could not deliver:
 
 The session doubles as the acceptance for bd myconfig-4mya
 (closed); its duplicate myconfig-vhug closed with it.
+
+## 2026-12-27, Nix build on a KVM builder (x86_64), bd myconfig-micl
+
+Throwaway derivations with `requiredSystemFeatures = [ "kvm" ]`:
+cloud-hypervisor 55.0.0, guest kernel 6.12.123, the shared rootfs.
+"Old" is the launcher before `--guest-reset-action=exit-vmm` and
+`reboot=t panic=-1`, "new" is the one with them.
+
+The launcher driven directly, `--network none`:
+
+| guest | exit channel | old | new |
+| --- | --- | --- | --- |
+| `true` / `exit 7` / SIGKILLed payload | yes | 0 / 7 / 137 | 0 / 7 / 137 |
+| `true` / `exit 7` | no | 0 / 0 | 125 / 125 |
+| `reboot -f` | yes | 125 after 61 s | 125 after 1 s |
+| `reboot -f` | no | 1 after 61 s | 0 after 1 s |
+| `poweroff -f` by the payload | yes / no | 125 / 0 | 125 / 0 |
+| sysrq panic (1, 2 and 4 vCPUs) | yes | 125, killed by the launcher | 125, CH exits by itself |
+| sysrq panic (1, 2 and 4 vCPUs) | no | 0 | 125, CH exits by itself |
+| sysrq panic with `kernel.panic=0` | yes / no | 125 / 0 | 125 / 125, killed after 2 s |
+| panic after the exit line (`mysbx-exit:5`) | yes | 5 | 5 |
+
+- The payload started once in every row, also in the old one. A guest
+  reboot did not re-run it: CH reset the VM, waited 60 s for the
+  virtiofsd sockets ("Timed out waiting for vhost-user connection")
+  and failed.
+- Ten more panics with the new launcher: 125 each time, and CH was gone
+  35 to 45 ms after the pvpanic event. The slowest other panic that
+  ended CH by itself took 196 ms.
+- Without the exit channel the payload is PID 1, so its normal exit
+  panics the guest and now fails the run. A reboot looks like a poweroff
+  and returns 0. `mysbx` always passes `--exit-channel`.
+
+The runbook through `mysbx run` (nested bwrap), once without a terminal
+and once on a pseudo-terminal: probes 1 to 6, 7, 9 to 11 and the new
+probes 12 (guest reboot) and 13 (guest panic) PASS with the new launcher.
+With the old launcher probe 12 fails after its 45 s limit, which ends the
+script.
+
+Not run: 7b egress (no internet in the build sandbox; the probe was
+patched out), an interactive session, and any run on a mysbx host.

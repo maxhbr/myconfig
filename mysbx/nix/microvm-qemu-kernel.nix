@@ -105,8 +105,9 @@ kernelPackages.kernel.override {
     # The positive crash signal of the cloud-hypervisor backend
     # (bd myconfig-9wkp.3): CH presents a pvpanic device when
     # asked (--pvpanic), and the driver writes the panic to the
-    # device so CH's --event-monitor reports it and the launcher
-    # can kill a hung VM deterministically. The qemu microVM
+    # device so CH's --event-monitor reports it. CH exits 0 on the
+    # reset after a panic, so this event is the launcher's only sign
+    # of the crash. The qemu microVM
     # presents NO pvpanic device, so the driver is INERT there —
     # the same kernel serves both backends (the same reasoning as
     # KVM above).

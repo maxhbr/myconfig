@@ -38,6 +38,14 @@
   # qemu twin's own rule).
   egressRelay ? null,
 }:
+# The launcher passes --guest-reset-action, which older versions refuse
+# as an unknown argument at the start of every run.
+assert lib.assertMsg (lib.versionAtLeast (lib.getVersion cloud-hypervisor) "55") ''
+  mysbx-microvm-ch needs cloud-hypervisor 55 or newer (for
+  --guest-reset-action), but got version '${lib.getVersion cloud-hypervisor}'.
+  Pass a newer cloud-hypervisor to microvm-ch-launcher.nix (the default of
+  myconfig.ai.dev.mysbx.microvm-ch.launcher uses pkgs.cloud-hypervisor).
+'';
 rustPlatform.buildRustPackage {
   pname = "mysbx-microvm-ch";
   version = "0.1.0";

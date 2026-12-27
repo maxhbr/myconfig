@@ -6,10 +6,9 @@
 //! runtime dir — so the run path must NEVER process::exit inside
 //! the guard's scope. These tests drive the REAL built launcher
 //! with daemon STUBS (shell scripts that create the socket and
-//! sleep) and a dead CH pin: the failure path must return 125 AND
-//! leave no runtime dir and no stub process behind. The
-//! success-side sweep needs a real CH and lives in the
-//! live-validation runbook.
+//! sleep) and a dead or stubbed CH: a failed run must return 125 AND
+//! leave no runtime dir and no stub process behind. A real CH runs
+//! in the live-validation runbook only.
 
 use std::io::{BufRead, BufReader};
 use std::path::PathBuf;
@@ -146,9 +145,20 @@ fn run_launcher(
     passt: &std::path::Path,
     ch: &str,
 ) -> std::process::Output {
+    run_launcher_with(&[], launcher, virtiofsd, passt, ch)
+}
+
+fn run_launcher_with(
+    flags: &[&str],
+    launcher: &std::path::Path,
+    virtiofsd: &std::path::Path,
+    passt: &std::path::Path,
+    ch: &str,
+) -> std::process::Output {
     let rootfs = stub_dir("rootfs");
     let stage = stub_dir("stage");
     Command::new(launcher)
+        .args(flags)
         .arg("--rootfs")
         .arg(&rootfs)
         .arg("--kernel")
@@ -280,44 +290,140 @@ done
 printf '{\n  "source": "guest",\n  "event": "panic",\n  "properties": {\n    "event": "panic"\n  }\n}\n' >> "$ev"
 "#;
 
-/// A guest panic hangs cloud-hypervisor (no -no-reboot): a stub CH
-/// that writes CH's pvpanic event to its --event-monitor file and
-/// then hangs must be killed by the launcher within seconds — the
-/// run reports the panic (125), and the daemons and runtime dir are
-/// gone.
-#[test]
-fn a_guest_panic_kills_the_hung_vm_promptly() {
-    let _guard = suite_lock().lock().unwrap_or_else(|e| e.into_inner());
-    let dir = stub_dir("panic");
+/// The sh line of a stub CH whose guest init reports `exit 5` on the
+/// `--serial=file=` 16550.
+const WRITE_EXIT_LINE: &str = r#"for a in "$@"; do
+  case "$a" in
+    --serial=file=*) echo mysbx-exit:5 > "${a#--serial=file=}" ;;
+  esac
+done
+"#;
+
+/// Run the launcher against a stub CH with this sh body.
+fn run_with_ch(name: &str, flags: &[&str], body: &str) -> std::process::Output {
+    let dir = stub_dir(name);
     let virtiofsd = socket_stub(&dir, "virtiofsd");
     let passt = socket_stub(&dir, "passt");
-    let ch = dir.join("ch-panic.sh");
-    std::fs::write(
-        &ch,
-        format!(
-            "#!/bin/sh
-{WRITE_PANIC_EVENT}# EXEC so the launcher's kill reaches the sleeper itself.
-exec sleep 600
-"
-        ),
-    )
-    .expect("the panic stub");
+    let ch = dir.join("ch-stub.sh");
+    std::fs::write(&ch, format!("#!/bin/sh\n{body}")).expect("the CH stub script");
     make_executable(&ch);
-    let started = Instant::now();
-    let output = run_launcher(
+    run_launcher_with(
+        flags,
         PathBuf::from(env!("CARGO_BIN_EXE_mysbx-microvm-ch")).as_path(),
         &virtiofsd,
         &passt,
         ch.to_str().expect("a utf-8 stub path"),
+    )
+}
+
+/// The run reported the guest panic exactly once and failed.
+fn assert_panic_reported_once(output: &std::process::Output, killed: bool) {
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(EXIT_SETUP), "{stderr}");
+    assert_eq!(stderr.matches("the guest PANICKED").count(), 1, "{stderr}");
+    assert_eq!(stderr.contains("killing the hung VM"), killed, "{stderr}");
+    assert!(no_runtime_dir(), "the runtime dir survived the panic");
+}
+
+/// A panicked guest that never resets leaves CH running: the launcher
+/// must kill it within seconds and report the panic. The stub dies by
+/// the SIGTERM.
+#[test]
+fn a_guest_panic_kills_the_hung_vm_promptly() {
+    let _guard = suite_lock().lock().unwrap_or_else(|e| e.into_inner());
+    for flags in [&[][..], &["--exit-channel"][..]] {
+        let started = Instant::now();
+        // EXEC so the launcher's kill reaches the sleeper itself.
+        let output = run_with_ch(
+            "panic",
+            flags,
+            &format!("{WRITE_PANIC_EVENT}exec sleep 600\n"),
+        );
+        assert!(
+            started.elapsed() < Duration::from_secs(30),
+            "the hung VM was not killed promptly: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_panic_reported_once(&output, true);
+    }
+}
+
+/// cloud-hypervisor exits 0 on SIGTERM: the kill of a panicked VM must
+/// not turn that into a successful run.
+#[test]
+fn a_panicked_vmm_that_exits_cleanly_on_sigterm_is_a_failure() {
+    let _guard = suite_lock().lock().unwrap_or_else(|e| e.into_inner());
+    for flags in [&[][..], &["--exit-channel"][..]] {
+        let output = run_with_ch(
+            "panic-clean-term",
+            flags,
+            &format!(
+                "sleep 600 >/dev/null 2>&1 &
+trap \"kill $!; exit 0\" TERM
+{WRITE_PANIC_EVENT}wait
+"
+            ),
+        );
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            stderr.contains("cloud-hypervisor exited with 0"),
+            "{stderr}"
+        );
+        assert_panic_reported_once(&output, true);
+    }
+}
+
+/// `panic=-1` with `--guest-reset-action=exit-vmm`: CH exits 0 right
+/// after the panic event, before the wait loop polls the event monitor.
+#[test]
+fn a_vmm_that_exits_zero_on_a_guest_panic_is_a_failure() {
+    let _guard = suite_lock().lock().unwrap_or_else(|e| e.into_inner());
+    for flags in [&[][..], &["--exit-channel"][..]] {
+        let output = run_with_ch(
+            "panic-exit-zero",
+            flags,
+            &format!("{WRITE_PANIC_EVENT}exit 0\n"),
+        );
+        assert_panic_reported_once(&output, false);
+    }
+}
+
+/// A CH that needs longer than one event poll to exit on the reset is
+/// not killed.
+#[test]
+fn a_vmm_that_exits_soon_after_a_guest_panic_is_not_killed() {
+    let _guard = suite_lock().lock().unwrap_or_else(|e| e.into_inner());
+    let output = run_with_ch(
+        "panic-exit-soon",
+        &["--exit-channel"],
+        &format!("{WRITE_PANIC_EVENT}sleep 1\nexit 0\n"),
+    );
+    assert_panic_reported_once(&output, false);
+}
+
+/// The payload finished before the guest panicked: its code wins.
+#[test]
+fn an_exit_line_wins_over_a_late_guest_panic() {
+    let _guard = suite_lock().lock().unwrap_or_else(|e| e.into_inner());
+    let output = run_with_ch(
+        "late-panic",
+        &["--exit-channel"],
+        &format!("{WRITE_EXIT_LINE}{WRITE_PANIC_EVENT}exit 0\n"),
     );
     let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(
-        started.elapsed() < Duration::from_secs(30),
-        "the hung VM was not killed promptly: {stderr}"
-    );
-    assert!(stderr.contains("the guest PANICKED"), "{stderr}");
+    assert_eq!(output.status.code(), Some(5), "{stderr}");
+}
+
+/// A guest reboot ends CH with 0, no panic event and no exit line: the
+/// run fails and names the reboot as a cause.
+#[test]
+fn a_guest_reset_without_an_exit_line_is_a_failure() {
+    let _guard = suite_lock().lock().unwrap_or_else(|e| e.into_inner());
+    let output = run_with_ch("reset", &["--exit-channel"], "exit 0\n");
+    let stderr = String::from_utf8_lossy(&output.stderr);
     assert_eq!(output.status.code(), Some(EXIT_SETUP), "{stderr}");
-    assert!(no_runtime_dir(), "the runtime dir survived the panic");
+    assert!(stderr.contains("rebooted"), "{stderr}");
+    assert!(!stderr.contains("PANICKED"), "{stderr}");
 }
 
 /// A stub virtiofsd that logs more than a pipe holds (64 KiB) BEFORE
@@ -494,6 +600,9 @@ const SIGKILL: i32 = 9;
 
 /// The launcher's grace between SIGTERM and SIGKILL (`STOP_GRACE`).
 const STOP_GRACE: Duration = Duration::from_secs(3);
+/// The launcher's grace for a panicked guest to reset
+/// (`PANIC_EXIT_GRACE`).
+const PANIC_EXIT_GRACE: Duration = Duration::from_secs(2);
 
 fn wait_pid_gone(pid: u32) {
     let deadline = Instant::now() + Duration::from_secs(2);
@@ -568,7 +677,7 @@ fn a_guest_panic_kills_a_vmm_that_ignores_sigterm() {
     // PDEATHSIG.
     assert!(stderr.contains("cloud-hypervisor exited with"), "{stderr}");
     assert!(
-        elapsed >= STOP_GRACE,
+        elapsed >= PANIC_EXIT_GRACE + STOP_GRACE,
         "CH died before the SIGKILL escalation ({elapsed:?}): {stderr}"
     );
     wait_pid_gone(read_pid(&dir.join("virtiofsd-stub.pid")).expect("virtiofsd stub pid"));
@@ -633,11 +742,11 @@ fn a_sigterm_during_the_panic_kill_is_a_signal_death() {
         &passt,
         &ch,
     );
-    // The panic line marks the start of the kill: the signal after it
+    // The kill line marks the start of the grace: the signal after it
     // lands inside the grace.
     let mut stderr = BufReader::new(child.stderr.take().expect("the launcher's stderr"));
     let mut line = String::new();
-    while !line.contains("the guest PANICKED") {
+    while !line.contains("killing the hung VM") {
         line.clear();
         let read = stderr.read_line(&mut line).expect("the launcher's stderr");
         assert_ne!(read, 0, "the launcher ended without reporting the panic");
