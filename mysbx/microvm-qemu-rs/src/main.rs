@@ -1495,6 +1495,8 @@ fn run(cfg: Config, boot_started: Instant) -> i32 {
         Ok(status) => status,
         Err(e) => {
             eprintln!("mysbx-microvm-qemu: waiting on qemu failed: {e}");
+            let _ = qemu_child.kill();
+            let _ = qemu_child.wait();
             return EXIT_SETUP;
         }
     };

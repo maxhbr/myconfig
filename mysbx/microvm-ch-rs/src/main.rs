@@ -1188,10 +1188,10 @@ struct Daemons {
 
 impl Drop for Daemons {
     // The qemu twin's trap semantics: the daemons die with the run,
-    // whichever way it ends — and passt, virtiofsd and CH itself
-    // are ALL in the list (the spike proved virtiofsd re-parents
-    // out of a plain SIGTERM'd bwrap, so the guard kills each
-    // child directly).
+    // whichever way it ends. virtiofsd, passt and the egress relay are
+    // in the list (the spike proved virtiofsd re-parents out of a plain
+    // SIGTERM'd bwrap, so the guard kills each child directly). CH is
+    // not: `run` waits for it before the guard drops.
     fn drop(&mut self) {
         for child in &mut self.children {
             let _ = child.kill();
@@ -1464,6 +1464,7 @@ fn run(cfg: Config, boot_started: Instant) -> i32 {
             match relay_cmd.spawn() {
                 Ok(mut child) => {
                     let log = drain_stderr(&mut child, "egress relay".to_owned(), cfg.verbose);
+                    daemons.children.push(child);
                     // The listener must exist BEFORE CH starts: a
                     // VM that boots faster than its channel half
                     // would have its first model connection
@@ -1471,7 +1472,6 @@ fn run(cfg: Config, boot_started: Instant) -> i32 {
                     if wait_for_socket(Path::new(&listen_at), "egress relay", &log).is_err() {
                         return EXIT_SETUP;
                     }
-                    daemons.children.push(child);
                 }
                 Err(e) => {
                     eprintln!(
@@ -1562,6 +1562,8 @@ fn run(cfg: Config, boot_started: Instant) -> i32 {
         Ok(status) => status,
         Err(e) => {
             eprintln!("mysbx-microvm-ch: waiting on cloud-hypervisor failed: {e}");
+            let _ = ch_child.kill();
+            let _ = ch_child.wait();
             return EXIT_SETUP;
         }
     };
