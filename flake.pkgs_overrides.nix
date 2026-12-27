@@ -45,9 +45,6 @@
 # |                  | skew). disabledTests override.                            |
 # | ranger           | 1.9.4-unstable-2026-11-26 ships no dist metadata, failing  |
 # |                  | pythonMetadataCheckPhase. dontCheckPythonMetadata.        |
-# | gnustep-base     | 1.29.0 configure/build breaks under clang 23: the          |
-# |                  | -fconstant-string-class check and a BLOCK_SCOPE ivar      |
-# |                  | hit new hard errors. Patch + -Wno-error flag.              |
 # | gcc-arm-         | The prebuilt tarball bundles its own gdb 17.2 plus         |
 # | embedded         | `include/gdb/`, `share/gdb/**` and gdb info pages, which |
 # |                  | conflict with the multitarget `pkgs.gdb` in the same      |
@@ -336,29 +333,5 @@
         });
       }
     )
-    # gnustep-base 1.29.0 under clang 23 (two new hard errors):
-    # 1. configure's -fconstant-string-class check compiles a test whose
-    #    constant-string assignment now trips the (error-by-default since
-    #    clang 23) -Wincompatible-pointer-types diagnostic, so configure
-    #    reports the flag as unsupported and aborts.
-    # 2. Headers/Foundation/NSBackgroundActivityScheduler.h declares an
-    #    instance variable with BLOCK_SCOPE (= __block), which clang 23
-    #    rejects outright. Fixed upstream in gnustep libs-base master.
-    #
-    # See doc/TODOs/drop-nixpkgs-cdaea04-build-fixes.md.
-    #
-    # TODO: remove once a gnustep-base release compatible with clang 23
-    # (or an nixpkgs build fix) lands in the pinned nixpkgs.
-    (_final: prev: {
-      gnustep-base = prev.gnustep-base.overrideAttrs (old: {
-        env = (old.env or { }) // {
-          NIX_CFLAGS_COMPILE =
-            ((old.env or { }).NIX_CFLAGS_COMPILE or "") + " -Wno-error=incompatible-pointer-types";
-        };
-        patches = (old.patches or [ ]) ++ [
-          ./misc/patches/gnustep-base-1.29.0-clang23-nsbackgroundactivity-no-blockscope.patch
-        ];
-      });
-    })
   ];
 }

@@ -1,6 +1,6 @@
 # Drop the nixpkgs cdaea04 (2026-12-24) build-fix overrides
 
-Four overrides in `flake.pkgs_overrides.nix` work around package build
+Three overrides in `flake.pkgs_overrides.nix` work around package build
 failures that the 2026-12-25 `nix flake update` to nixpkgs `cdaea04`
 (nixos-unstable, 2026-12-24) introduced. They broke the p14 (and f13)
 toplevel build (see `../_logs/2026-12-25-myconfig-p14-*.log`):
@@ -8,7 +8,6 @@ toplevel build (see `../_logs/2026-12-25-myconfig-p14-*.log`):
 - `platformio-core` — marshmallow build-dep conflict
 - `python314` / opentelemetry-instrumentation-fastapi — test failures
 - `ranger` — metadata check failure
-- `gnustep-base` — clang 23 configure/build failures
 
 The fifth failure of that night, python3.14-marshmallow-3.26.1 for the
 litellm chain, disappeared with the lock bump itself once nixpkgs'
@@ -64,24 +63,6 @@ top-level marshmallow moved to 4.4.0; only the platformio-internal pin
 - Verify with:
   `nix build .#nixosConfigurations.test-p14.pkgs.ranger`
   — must succeed without the overlay.
-
-### 4. `gnustep-base` clang 23 fixes
-
-- Code: the `gnustep-base` overlay block in `flake.pkgs_overrides.nix`
-  (`-Wno-error=incompatible-pointer-types` +
-  `misc/patches/gnustep-base-1.29.0-clang23-nsbackgroundactivity-no-blockscope.patch`).
-- Why: clang 23 turned `-Wincompatible-pointer-types` into a hard error,
-  which breaks (a) configure's `-fconstant-string-class` check (its test
-  assigns `@"…"` to a custom class) and (b) the
-  `BLOCK_SCOPE GSScheduledBlock _block;` instance variable in
-  `NSBackgroundActivityScheduler.h` (`__block` on ivars is now an error).
-- Remove when a gnustep-base release with the upstream master fixes
-  (the ivar ships without BLOCK_SCOPE there) is packaged in the pinned
-  nixpkgs, or nixpkgs applies equivalent clang 23 fixes.
-- Verify with:
-  `nix build .#nixosConfigurations.test-p14.pkgs.gnustep-base`
-  — must succeed without the overlay (also unblocks `unar` and
-  `xarchiver`, which depend on it).
 
 ## Regression check
 
