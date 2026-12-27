@@ -148,7 +148,8 @@ in
     }
     {
       myconfig.desktop.wayland.waybar.idleInhibitor.thunderboltDevices = [
-        "ThinkPad Thunderbolt.*"
+        # own ThinkPad Thunderbolt 3 Dock; other docks must keep idle locking
+        "c7010000-0060-640e-03c3-df14f270da21"
       ];
     }
     {
