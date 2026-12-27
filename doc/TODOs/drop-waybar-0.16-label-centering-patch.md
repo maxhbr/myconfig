@@ -31,14 +31,17 @@ button child allocation is not CSS-addressable).
 
 ## What to do
 
-1. Watch upstream for a fix or report one:
-   <https://github.com/Alexays/Waybar/issues> (as of 2026-11-12 no issue
-   covers these packing regressions; #5460 covers a related hover-state
-   regression of 0.16.0 custom classes).
+1. Watch upstream for a fix.
+   Alexays/Waybar#5579 covers the custom modules (#5460 covers a related
+   hover-state regression of 0.16.0 custom classes). The candidate PRs are
+   in the triage below.
 2. Once a waybar release includes the fix and the pinned nixos-unstable
    input ships it, remove:
-   - the `waybar` override block in `flake.pkgs_overrides.nix` (and its
-     table entry in the header comment),
+   - the `fix-0.16-label-centering.patch` entry of the `waybar` override
+     in `flake.pkgs_overrides.nix` (and the `waybar` table entry in the
+     header comment). Keep the block while it still carries
+     `fix-sleeper-thread-test-timeout.patch`, which has its own note
+     (`drop-waybar-sleeper-thread-test-timeout-patch.md`),
    - `modules/myconfig.desktop.wayland/programs.waybar/patches/fix-0.16-label-centering.patch`.
 3. Verify on a waybar host (f13, niri session): workspace digits centered
    in the vertical bar; the mbsync `✗` blinking with a full-width
@@ -62,8 +65,8 @@ Re-checked after rebase onto main; the workaround stays.
   `src/AIconLabel.cpp` (`box_.add(label_)`) and
   `src/modules/niri/workspace.cpp` (`pack_start(label_, false, false, 0)`),
   so the regression is unfixed even on master.
-- Concrete upstream PRs implementing this exact fix exist but are
-  open and unmerged — watch these:
+- Open, unmerged upstream PRs cover parts of the patch. Dropping it needs
+  #5302 plus one of the two custom-module PRs:
   - Alexays/Waybar#5346 "fix(custom): let the label fill the module so
     align and justify apply"
   - Alexays/Waybar#5585 "fix(custom): fill the module with the label in

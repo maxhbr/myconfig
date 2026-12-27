@@ -50,10 +50,9 @@ repository-local. Since the bubblewrap jail tier was dropped
   `<parent-of-repo>/<repo>__worktrees/<repo>/<branch-slug>` — the extra
   `<repo>` level is herdr's fixed `<repo-name>/<branch-slug>` suffix.
 - `mysbx/nix/mux-entry-lib.nix` — `worktreesSibling` warns when the sibling
-  directory was not bound by this run. (The former `worktreesSiblingPerm`
-  bind helpers of the jail tier and the `programs.pi-coding-agent` module
-  were removed with the tier; `Repo::worktrees` in `mysbx/mysbx-rs/src/repo.rs`
-  now handles sibling creation/binding.)
+  directory was not bound by this run. (`ensure_worktrees` in
+  `mysbx/mysbx-rs/src/repo.rs` creates the sibling and `bwrap.rs` binds
+  it.)
 
 ## What to do once upstream supports it
 
@@ -74,10 +73,12 @@ Then:
 2. Delete the `herdr-worktree-sibling` derivation, its entry in
    `home.packages`, and the `[[keys.command]]` block; restore
    `keys.new_worktree = "prefix+shift+g"` (or drop the key to take the
-   default).
+   default). Fold `herdrConfigCommon` into `herdrConfig`.
 3. In `mysbx/nix/herdr-entry.nix`, drop the runtime-appended session
-   `[worktrees] directory` (the entry can bind the plain host config
-   instead); keep creating/binding the sibling directory — it still has to
+   `[worktrees] directory` and set the new upstream option in the session
+   config instead. Keep the generated session config: the host's
+   `~/.config/herdr` is deliberately not bound, and `onboarding = false`
+   is still needed. Keep creating/binding the sibling directory — it still has to
    exist and be bound before the backend starts.
 4. Update `modules/myconfig.ai.dev/programs/programs.herdr.README.md` and
    delete this note.

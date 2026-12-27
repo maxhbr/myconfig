@@ -13,9 +13,9 @@ item: the on-GPU load of the real 74.4 GiB Q8_0 file.
 
 ## What to do
 
-Re-enable the Kolibri-1.1 model entries disabled in
-`hosts/host.thing/myconfig.ai.llmops.llama-cpp/Kolibri-1.1.nix`
-(`amdModels` is empty; the entry is kept commented). Steps:
+The Kolibri-1.1 entry in
+`hosts/host.thing/myconfig.ai.llmops.llama-cpp/Kolibri-1.1.nix` is live
+on the fork pin. Remaining steps:
 
 1. Drop the pin: mainline llama.cpp must contain the Kolibri-1.1
    loader (PR ggml-org/llama.cpp#32891, "model : add Bienenelfe-1.1
@@ -23,9 +23,9 @@ Re-enable the Kolibri-1.1 model entries disabled in
    hirschsn). The former mainline pin overlay
    `hosts/host.thing/nixpkgs.overlays.llama-cpp.nix` (tag v1.1.1) was
    dropped in 8246ecee5e — the mainline build is now the flake.lock
-   nixpkgs itself (currently llama-cpp v1.2.0), which moves past any
-   future merge via routine flake.lock bumps, so only the PR merge
-   remains a real gate.
+   nixpkgs itself (currently llama-cpp v1.2.0), so
+   the merge must also reach the locked nixpkgs (condition 2 of
+   `drop-llama-cpp-kolibri-fork-pin.md`).
 2. ~~Uncomment the entry in `Kolibri-1.1.nix`~~ Done: live with
    `devices = [ "ROCm0" ]` and
    `serverPackage = llama-cpp-kolibri`; the two Vulkan device-forcing
@@ -54,7 +54,7 @@ Re-enable the Kolibri-1.1 model entries disabled in
 ## Affected code
 
 - `hosts/host.thing/myconfig.ai.llmops.llama-cpp/Kolibri-1.1.nix`
-  — disabled entry + pull spec
+  — live entry (ROCm0, fork pin) + pull spec
   (`Aleph-Alpha/Kolibri-1.1-GGUF/Kolibri-1.1-Q8_0.gguf`)
 - `hosts/host.thing/myconfig.ai.llmops.llama-cpp/default.nix`
   — `kolibri1_1` import and the `amdModels` wiring

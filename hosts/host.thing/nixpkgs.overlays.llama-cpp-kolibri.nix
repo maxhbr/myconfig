@@ -6,10 +6,9 @@
 # branch sh/kolibri-1.1). This is NOT pushed into pkgs.llama-cpp: only the
 # Kolibri-1.1 model entry (myconfig.ai.llmops.llama-cpp/Kolibri-1.1.nix)
 # uses it, via `serverPackage` on the ROCm0 device, so every other model
-# stays on the mainline-pinned build (nixpkgs.overlays.llama-cpp.nix,
-# tag v1.1.1).
+# stays on the mainline build of the flake.lock nixpkgs.
 #
-# Why a fork pin at all: mainline (and the v1.1.1 pin) implements
+# Why a fork pin at all: mainline implements
 # the `kolibri1` arch for Kolibri-1 ONLY. 1.1 changed the layout (2-block
 # dense-FFN prefix, attention indexer, inter-layer K/V sharing) and needs
 # this PR's loader plus GGML_OP_ROUND_NVFP4.
