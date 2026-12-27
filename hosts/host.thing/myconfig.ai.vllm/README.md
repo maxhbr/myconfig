@@ -104,9 +104,9 @@ original inference settings.
 | `coding` | — (practical) | 82K ctx, 2 seqs, prefill 8192, hybrid KV, prefix cache on, text-only, DFlash 15 | 205.7 / 186.7 tok/s — best at short prompts and 64K prefill (served by the `vllm-glimmer-coding` specialisation) |
 | `long-context` | — (practical) | 256K ctx, 1 seq, prefill 4096, hybrid KV, prefix cache on, text-only | Long-context serving shape (256K via hybrid KV) |
 
-The losing A–H sweep candidates (prefill batch sizes, prefix caching on/off,
+The other A–H sweep candidates (prefill batch sizes, prefix caching on/off,
 hybrid KV alone, dflash-7, text-only variants, concurrency, the long-context
-ladder, runtime knobs) were pruned after the same 2026-12-22 runs;
+ladder, runtime knobs) were pruned without results recorded here;
 `balanced` measured identical to baseline (its only real knob, explicit
 prefix caching, matches the engine default — `~/benchmarks/muse-glimmer/vllm/20261222-142711`)
 and `dflash-hybrid-2seq` was dominated by `dflash-hybrid`
@@ -367,15 +367,17 @@ The candidate sweep ran 2026-12-22 (suite standard, results under
 `~/benchmarks/muse-glimmer/vllm/`):
 
 1. Established `baseline` (A0, retired reference; 70.8 decode tok/s).
-2. Prefill batch sizes, prefix caching, hybrid KV, text-only,
-   concurrency, runtime knobs and the long-context ladder were compared
-   (A1–H3); none beat the DFlash shapes for this GPU's interactive
-   endpoint, and the losers were pruned.
+2. The other A1–H3 candidates (prefill batch sizes, prefix caching,
+   hybrid KV alone, text-only, concurrency, runtime knobs, long-context
+   ladder) were pruned. This repo records no results for them, only for
+   `balanced` and `dflash-hybrid-2seq` (see above), so do not read the
+   pruning as a measured loss.
 3. DFlash-2 (D1–D3) won decisively: dflash-15 became the production
    default (2.4x baseline decode), dflash-hybrid the best mixed
    short/long shape at 80K ctx.
 4. The practical profiles (`coding`, `long-context`) measured close
-   behind; both remain selectable and are served by specialisations.
+   behind; both remain selectable. Only `coding` has a specialisation
+   (`vllm-glimmer-coding`).
 
 For future experiments, keep `baseline` available as the reference.
 

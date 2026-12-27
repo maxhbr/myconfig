@@ -195,9 +195,7 @@ let
   # production default; dflash-hybrid 228.9 decode / 213.2 e2e tok/s at
   # 80K — best for mixed short/long generation (see specialisation.nix);
   # coding 205.7 / 186.7 tok/s at 80K text-only — best at short prompts
-  # and 64K prefill. The losing A–H sweep candidates (prefill sizes,
-  # prefix caching, hybrid KV alone, dflash-7, text-only, concurrency,
-  # long-context ladder, runtime knobs) were pruned after the same runs.
+  # and 64K prefill.
   museGlimmerProfiles = {
     baseline = {
       description = "Reference: original Muse-Glimmer configuration";
