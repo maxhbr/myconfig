@@ -15,6 +15,7 @@ import sqlite3
 import stat
 import subprocess
 import tempfile
+import time
 import unittest
 
 
@@ -413,7 +414,7 @@ class InitTests(unittest.TestCase):
         share_overlay = INIT.index('lowerdir=/tmp/mysbx-shares/stage-ro/store')
         start = INIT.index('if [ -x /bin/store-watch ]; then')
         command = INIT.index('/bin/store-watch /nix/store "$_sw_log" /dev/shm/mysbx-store-watch.lock', start)
-        end = INIT.index('fi', command)
+        end = INIT.index("\n    fi\n", command)
         block = INIT[start:end]
         self.assertLess(scratch, start, "the watcher arming must live inside the scratch block")
         self.assertLess(share_overlay, start, "the watcher must start after the store overlay mounts")
@@ -450,7 +451,6 @@ class InitTests(unittest.TestCase):
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
         )
         try:
-            import time
             deadline = time.monotonic() + 10
             while not (wlog.exists() and " armed: " in wlog.read_text()):
                 self.assertGreater(
@@ -491,6 +491,47 @@ class InitTests(unittest.TestCase):
                       f"the baked watcher does not log a source dir: {log!r}")
         self.assertNotIn("noise", log,
                          f"the baked watcher logs non-source entries: {log!r}")
+
+    def run_store_watcher_arming(self, watcher):
+        # The init's own arming block, EXECUTED under the baked
+        # busybox with a fake watcher binary and redirected paths.
+        start = INIT.index("if [ -x /bin/store-watch ]; then")
+        end = INIT.index("\n    fi\n", start) + len("\n    fi\n")
+        fake = self.base / "store-watch"
+        fake.write_text(f"#!{ROOTFS}/bin/busybox sh\n{watcher}\n")
+        fake.chmod(0o755)
+        block = (
+            INIT[start:end]
+            .replace("/bin/store-watch", str(fake))
+            .replace("/tmp/mysbx-store-watch.log", str(self.base / "arming.log"))
+        )
+        busybox = str(ROOTFS / "bin/busybox")
+        began = time.monotonic()
+        result = subprocess.run(
+            [busybox, "sh"],
+            input=f"set -eu\nBB={busybox}\nstep() {{ :; }}\n{block}\necho payload\n",
+            text=True,
+            capture_output=True,
+            timeout=30,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, "payload\n")
+        return result.stderr, time.monotonic() - began
+
+    def test_store_watcher_arming_waits_for_a_slow_watcher(self):
+        stderr, _ = self.run_store_watcher_arming(
+            f'{ROOTFS}/bin/busybox sleep 0.5; echo "0.0 armed: x" >> "$2"'
+        )
+        self.assertEqual(stderr, "")
+
+    def test_store_watcher_arming_warns_early_when_the_watcher_dies(self):
+        stderr, elapsed = self.run_store_watcher_arming("exit 1")
+        self.assertIn("the store watcher did not arm", stderr)
+        self.assertLess(elapsed, 4, "a dead watcher must not cost the full wait")
+
+    def test_store_watcher_arming_is_bounded_when_the_watcher_hangs(self):
+        stderr, _ = self.run_store_watcher_arming(f"exec {ROOTFS}/bin/busybox sleep 12")
+        self.assertIn("the store watcher did not arm", stderr)
 
     def test_pick_vd_finds_the_single_matching_disk(self):
         # One disk per mode attached: the store pick finds the

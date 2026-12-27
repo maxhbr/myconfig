@@ -230,8 +230,8 @@ runCommand "mysbx-krun-rootfs"
     grep -qF '/bin/store-watch /nix/store "$_sw_log" /dev/shm/mysbx-store-watch.lock' $out/bin/mysbx-init \
         || { echo "mysbx-krun-rootfs: the store-watcher arming drifted from the wrapper contract" >&2; exit 1; }
     # The readiness handshake of the same arming (the watcher's
-    # "armed:" log line): the bounded wait must exist and stay
-    # fail-open — no `fail` and no unbounded sleep may ride it.
+    # "armed:" log line); krun-rootfs-test.py runs the block and
+    # covers its bound and its failure paths.
     grep -qF "grep -q ' armed: '" $out/bin/mysbx-init \
         || { echo "mysbx-krun-rootfs: the store-watcher arming lost the readiness wait" >&2; exit 1; }
     grep -qF '"$BB" sleep 0.1' $out/bin/mysbx-init \

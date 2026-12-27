@@ -284,40 +284,29 @@
       export NIX_CONFIG="$nix_config_defaults"
       step "the nix scratch is $dev at /mysbx-nix; the store overlay is up"
 
-      # The flake-source poisoning instrumentation, the DIRECT-backend
-      # twin of the podman wrapper's watcher start (bd myconfig-yiw,
-      # doc/TODOs/krun-guest-flake-source-symlink.md): the 2026-10-14
-      # poison was captured in a DIRECT-backend session, and the
-      # payload here runs the RAW toolsEnv nix — no wrapper ever
-      # intercepts its calls — so the init must arm the watcher
-      # itself, right after the store overlay exists (the watcher
-      # writes one typed line per new *-source entry; a captured
-      # SYMLINK line is the evidence the bead's next step needs).
-      # Fail-open throughout: a rootfs without the binary, a full
-      # inotify table or an unwritable log skips the step, never
-      # kills the guest. The log rides the /tmp tmpfs and dies with
-      # the VM — a session that sees the poisoning error must copy
-      # /tmp/mysbx-store-watch.log out before the VM exits.
-      # Readiness handshake: the watcher installs its inotify watch
-      # some time after the fork, and an immediately started payload
-      # could create the *-source entry BEFORE the watch exists — the
-      # one event this instrumentation exists for, missed. The
-      # watcher writes its "armed:" line once inotify_add_watch()
-      # succeeded; wait for it, BOUNDED (5 s as 50x100 ms — the baked
-      # static busybox takes fractional sleep), and STILL fail-open:
-      # a watcher that never reports (a full inotify table, an
-      # unwritable log, an older binary without the handshake) only
-      # costs the wait, never the guest.
+      # The flake-source poisoning instrumentation (bd myconfig-yiw,
+      # doc/TODOs/krun-guest-flake-source-symlink.md). The payload
+      # runs the raw toolsEnv nix, which no wrapper intercepts, so
+      # the init arms the watcher. It must be armed before the
+      # payload starts, or an early *-source entry is missed: wait
+      # for its "armed:" line, at most 50x100 ms and only while it
+      # lives. Fail-open: a watcher that does not arm costs a
+      # warning, never the guest.
       if [ -x /bin/store-watch ]; then
           step "arming the store watcher (flake-source poisoning instrumentation)"
           _sw_log=/tmp/mysbx-store-watch.log
           /bin/store-watch /nix/store "$_sw_log" /dev/shm/mysbx-store-watch.lock >/dev/null 2>&1 &
+          _sw_pid=$!
+          _sw_armed=
           _sw_n=0
           while [ "$_sw_n" -lt 50 ]; do
-              "$BB" grep -q ' armed: ' "$_sw_log" 2>/dev/null && break
-              "$BB" sleep 0.1
+              "$BB" grep -q ' armed: ' "$_sw_log" 2>/dev/null && { _sw_armed=1; break; }
+              kill -0 "$_sw_pid" 2>/dev/null || break
+              "$BB" sleep 0.1 || :
               _sw_n=$((_sw_n + 1))
           done
+          [ -n "$_sw_armed" ] \
+              || echo "mysbx-init: warning: the store watcher did not arm; new store sources are not logged" >&2
       fi
   fi
 
