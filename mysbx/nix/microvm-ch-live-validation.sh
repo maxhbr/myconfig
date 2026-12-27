@@ -113,8 +113,9 @@ pass "5 live-repo edit through the workspace bind"
 
 # 6. ro rootfs: / is not writable (virtiofsd --readonly on the root
 # device — the SERVER enforces the mode). The guest decides, so a
-# failed VM run fails the probe instead of passing it.
-run sh -c 'if : >/PROBE 2>/dev/null; then exit 1; fi' ||
+# failed VM run fails the probe instead of passing it. The subshell is
+# load-bearing: a failed redirection of `:` ends a POSIX-mode sh.
+run sh -c 'if (: >/PROBE) 2>/dev/null; then exit 1; fi' ||
     fail "6 ro rootfs" "a write to / succeeded (or the run failed) — the read-only contract is broken"
 pass "6 ro rootfs"
 
