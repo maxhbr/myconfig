@@ -410,6 +410,10 @@ let
       # wg is required; if the interface isn't up yet, bail quietly.
       wg show "$iface" >/dev/null 2>&1 || exit 0
 
+      # Like mkRoamingScript: the applied state is only valid for the
+      # ifindex it was applied to.
+      ifindex=$(cat "/sys/class/net/$iface/ifindex")
+
       for entry in "''${peers[@]:-}"; do
         [[ -z "$entry" ]] && continue
         pubkey="''${entry%%|*}"
@@ -442,15 +446,15 @@ let
         state_file="$state_dir/$iface-reverse.$pk_safe"
         prev=""
         [[ -f "$state_file" ]] && prev=$(cat "$state_file")
-        [[ "$want" == "$prev" ]] && continue
+        [[ "$want $ifindex" == "$prev" ]] && continue
 
         if [[ "$want" == "on" ]]; then
           wg set "$iface" peer "$pubkey" allowed-ips "$wg_ip/32"
         else
           wg set "$iface" peer "$pubkey" allowed-ips ""
         fi
-        echo "$want" > "$state_file"
-        echo "wg-roaming-reverse[$iface]: $pubkey $prev -> $want" >&2
+        echo "$want $ifindex" > "$state_file"
+        echo "wg-roaming-reverse[$iface]: $pubkey ''${prev:-none} -> $want $ifindex" >&2
       done
     '';
 

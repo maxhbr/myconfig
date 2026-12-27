@@ -349,8 +349,9 @@ No endpoint is ever set here — WireGuard endpoint roaming already pins
 the peer's outer address from its inbound packets.
 
 **Idempotency** — `/run/wg-roaming/<wg>-reverse.<pk-sanitized>` records
-the last applied state (`on`/`off`) per peer; the script only `wg set`s
-on a flip, mirroring the forward probe. The pubkey is base64 and can
+the last applied state (`on`/`off`) per peer and the ifindex of the
+device; the script only `wg set`s on a flip or for a recreated device,
+mirroring the forward probe. The pubkey is base64 and can
 contain `/` and `+`, which are unsafe in a filename (a `/` would be
 treated as a directory separator and break the state write), so it is
 sanitized to `[A-Za-z0-9_]` before building the path.
