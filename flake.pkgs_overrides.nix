@@ -29,15 +29,15 @@
 # |                  | too tight under parallel build load and fails the build    |
 # |                  | with `-1 == 0`. Upstream raised it to 60s; backport the    |
 # |                  | test-only fix.                                             |
-# | python3.14       | podman-py 5.8.0 unit tests assert uppercase `%2F` in      |
-# | (podman-py)      | socket-path URLs; Python 3.14's urllib normalizes to       |
-# |                  | lowercase `%2f`, failing 5 tests. disabledTests override.  |
+# | python3.14       | podman-py 5.8.0 unit tests expect lowercase `%2f` in      |
+# | (podman-py)      | socket-path URLs; under Python 3.14 the request keeps      |
+# |                  | uppercase `%2F`, failing 5 tests. disabledTests override.  |
 # | platformio-core  | nixpkgs pins marshmallow 3.26.1 in an inner python        |
 # |                  | scope, whose pyproject requires `flit_core<4` while the    |
 # |                  | inherited build-system resolves to flit-core 4.2.0.        |
 # |                  | Override injects flit-core_3 into that scope.              |
 # | python3.14       | fastmcp 3.4.7's test_storage_data_structure snapshots the |
-# | (fastmcp)        | stored OAuth client without the mcp 2.x `issuer` field;   |
+# | (fastmcp)        | stored OAuth client without the mcp SDK's `issuer` field; |
 # |                  | the SDK's model_dump carries it, failing the build.       |
 # |                  | disabledTests override (nixpkgs#607352).                 |
 # | python3.14       | opentelemetry-instrumentation-fastapi 0.64b0 tests fail   |
@@ -179,9 +179,9 @@
         '';
       });
     })
-    # python3.14 podman-py 5.8.0: under Python 3.14, urllib normalizes the
-    # percent-encoded unix socket path in URLs to lowercase (%2f), but the
-    # unit tests assert the literal uppercase form (%2F), failing 5 tests
+    # python3.14 podman-py 5.8.0: under Python 3.14 the request URL keeps
+    # the uppercase %2F of the percent-encoded unix socket path, but the
+    # unit tests expect the lowercase form (%2f), failing 5 tests
     # (test_list_sparse_*, test_reload_with_compatible_options) with
     # case-only AssertionError mismatches. The library behavior is
     # unaffected; only the test expectations are stale.
@@ -189,8 +189,7 @@
     # See doc/TODOs/drop-python314-podman-py-disabled-tests.md.
     #
     # TODO: remove once nixpkgs' podman-py test suite passes under
-    # Python 3.14 (podman-py release with updated test expectations or a
-    # nixpkgs-side disabledTests entry).
+    # Python 3.14 (nixpkgs#607418 or a podman-py release with the fix).
     (
       _final: prev:
       let
@@ -310,15 +309,8 @@
     })
     # python3.14 fastmcp 3.4.7: test_storage_data_structure compares the
     # stored OAuth client record against a hardcoded dict that lacks the
-    # mcp SDK 2.x `issuer` field (SEP-2352), so the assert fails with
-    # "Left contains 1 more item: {'issuer': None}". Library behavior
-    # is unaffected — the test snapshot is stale against the SDK.
-    # Reported upstream as nixpkgs#607352 (filed against cdaea04, the
-    # pinned rev); upstream fastmcp fixed the test on main (the snapshot
-    # gained "issuer": None) but no 3.4.x release carries it (3.4.17
-    # checked) and the 4.x bump (nixpkgs PR#563493) is stalled.
-    # fastmcp is not marked broken, so mcp-nixos (and through it the
-    # f13 toplevel) cannot build.
+    # mcp SDK's `issuer` field. Only the test snapshot is stale. The
+    # version guard makes a fastmcp bump run the test again.
     #
     # See doc/TODOs/drop-python314-fastmcp-disabled-tests.md.
     #
@@ -330,9 +322,11 @@
       let
         pyTestsOff = pyFinal: pyPrev: {
           fastmcp = pyPrev.fastmcp.overridePythonAttrs (old: {
-            disabledTests = (old.disabledTests or [ ]) ++ [
-              "test_storage_data_structure"
-            ];
+            disabledTests =
+              (old.disabledTests or [ ])
+              ++ prev.lib.optionals (pyPrev.fastmcp.version == "3.4.7") [
+                "test_storage_data_structure"
+              ];
           });
         };
       in

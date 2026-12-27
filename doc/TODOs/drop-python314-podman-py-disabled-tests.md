@@ -8,11 +8,10 @@ interpreter derivation keeps its outPath (no rebuild cascade).
 
 ## Why the override exists
 
-Under Python 3.14, urllib normalizes the percent-encoded unix socket
-path in URLs to lowercase (`%2f`), but podman-py 5.8.0's unit tests
-lowercase only the *expected* side of the URL comparison
-(`tests.LIBPOD_URL.lower()`), leaving the recorded request URL's
-uppercase `%2F` intact. Five tests fail with case-only `AssertionError`
+Under Python 3.14 the recorded request URL keeps the uppercase `%2F` of
+the percent-encoded unix socket path, but podman-py 5.8.0's unit tests
+lowercase the *expected* side of the URL comparison
+(`tests.LIBPOD_URL.lower()`). Five tests fail with case-only `AssertionError`
 mismatches of the shape
 `'http://%2Frun%2Fapi.sock/...' != 'http://%2frun%2fapi.sock/...'`:
 
@@ -38,12 +37,14 @@ requests_mock URLs with normalized_url()", 2026-09-24): it adds
 and converts the five affected tests to use it. However, it landed on
 main *after* the `v5.8.0` tag (published 2026-03-25) and **no newer
 tag has been released since** (v5.8.0 is still the latest). The pinned
-nixpkgs builds from the v5.8.0 tag, and nixpkgs master still pins 5.8.0
-with no Python-3.14 `disabledTests` of its own.
+nixpkgs (`cdaea04`) builds from the v5.8.0 tag without the fix.
+nixpkgs master carries it as a patch since NixOS/nixpkgs#607418 (merged
+2026-12-26, merge commit `3efdbf9be582`).
 
 ## What to do
 
-1. Once the pinned nixpkgs input either carries a podman-py release
+1. Once the pinned nixpkgs input contains `3efdbf9be582`, carries a
+   podman-py release
    that contains upstream commit `649e91b` (the next tag after v5.8.0
    will — verify with:
    `curl -s https://raw.githubusercontent.com/containers/podman-py/<tag>/podman/tests/__init__.py | grep normalized_url`),
@@ -52,8 +53,8 @@ with no Python-3.14 `disabledTests` of its own.
      (and its table row in the header).
 2. Verify with:
    `nix build .#nixosConfigurations.test-f13.pkgs.python314.pkgs.podman`
-   and confirm the test suite passes (`259 passed` baseline; the five
-   disabled tests must be back and green before removal).
+   and confirm the test suite passes (`259 passed` is the count with
+   the five tests disabled; they must be back and green).
 
 The workaround was introduced in f16cf70d308d1b9a2533cba87ae15380f9a45661
 ("ignore failing tests builds on latest nixpkgs").

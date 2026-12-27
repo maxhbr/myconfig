@@ -4,14 +4,18 @@ The overlay in `flake.pkgs_overrides.nix` (attribute `python314`, via
 the interpreter's `packageOverrides`) appends `test_storage_data_structure`
 to `disabledTests` of the nixpkgs `python314.pkgs.fastmcp` (3.4.7)
 derivation. The override goes through `packageOverrides` so the
-interpreter derivation keeps its outPath (no rebuild cascade).
+interpreter derivation keeps its outPath (no rebuild cascade). It applies
+to version 3.4.7 only, so a fastmcp bump runs the test again.
+
+Introduced by commit `e278d5b0c5`.
 
 ## Why the override exists
 
 fastmcp 3.4.7's
 `tests/server/auth/test_oauth_proxy_storage.py::TestOAuthProxyStorage::test_storage_data_structure`
 compares the raw stored OAuth client record against a hardcoded dict.
-That dict predates the mcp SDK 2.x `issuer` field on
+That dict lacks the mcp SDK's `issuer` field (present in the mcp 1.30.0
+that `mcp-nixos` builds against) on
 `OAuthClientInformationFull` (SEP-2352), so the SDK's `model_dump()`
 emits one key more than the test expects:
 
@@ -32,7 +36,7 @@ error: Cannot build '/nix/store/40m91kyg5bxy3k7xf3nip79asxk9p2dj-python3.14-fast
 error: Cannot build '/nix/store/d1j8w7d1xgrfvx2qr94akpv045vwb3zd-mcp-nixos-3.0.2.drv'.
 ```
 
-(observed in `../_logs/2026-12-25-myconfig-f13-140615.log` and
+(observed in `../_logs/2026-12-25-myconfig-f13-150709.log` and
 `../_logs/2026-12-26-myconfig-f13-103853.log`).
 
 ## Upstream state (verified 2026-12-26)
