@@ -801,6 +801,22 @@
         "type": "github"
       }
     },
+    "pr605331": {
+      "locked": {
+        "lastModified": 1798273944,
+        "narHash": "sha256-LdmrpAFrw2meN9zKvldFn1W+JSxSYeY+Dxcjmy+PMxo=",
+        "owner": "NixOS",
+        "repo": "nixpkgs",
+        "rev": "fee8ad71f4561660f642986f15574cf8efc15da7",
+        "type": "github"
+      },
+      "original": {
+        "owner": "NixOS",
+        "ref": "pull/605331/head",
+        "repo": "nixpkgs",
+        "type": "github"
+      }
+    },
     "pyproject-build-systems": {
       "inputs": {
         "nixpkgs": [
@@ -915,6 +931,7 @@
         "nixpkgs-wayland": "nixpkgs-wayland",
         "nur": "nur",
         "pr531581": "pr531581",
+        "pr605331": "pr605331",
         "workmux": "workmux"
       }
     },
