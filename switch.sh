@@ -263,6 +263,48 @@ build() (
         "$@" \
         "$system"
 )
+# Classify a failed `nix build` from the run log: some failures are worth a
+# retry (lost connection to a remote builder, cache hiccups), others are
+# baked into the config and would fail identically on every rerun. Only
+# transient failures should trigger the second `--keep-failed
+# --no-eval-cache` round.
+#   returns 0: transient, retry
+#   returns 1: deterministic, do not retry
+build_failure_is_transient() {
+    local logfile="$1"
+    [[ -r $logfile ]] || return 0
+    # A derivation actually ran and failed on a builder, or a dependency
+    # was already unsatisfiable ("Cannot build ... Reason: N dependencies
+    # failed", e.g. a fetch broken by the build sandbox): the config itself
+    # is broken, rebuilding cannot change the outcome.
+    if grep -qE "builder failed with exit code|dependencies failed|Cannot build '" "$logfile"; then
+        return 1
+    fi
+    # Evaluation errors (undefined variable, missing option, syntax
+    # error) are config bugs too; a retry cannot fix them either.
+    if grep -qE "error: (undefined variable|infinite recursion|syntax error)|does not exist" "$logfile"; then
+        return 1
+    fi
+    return 0
+}
+# First build round; on failure retry once with --keep-failed
+# --no-eval-cache, but only when the failure looks transient. A
+# deterministic failure (broken config) aborts the run instead of
+# burning another hour on the same outcome.
+build_or_die() {
+    local target="$1"
+    local out_link="$2"
+    shift 2
+    if ! build "$target" "$out_link" "$@"; then
+        if build_failure_is_transient "${CURRENT_LOGFILE:-}"; then
+            log_warning "build of $target failed (transient), retrying with --keep-failed --no-eval-cache"
+            build "$target" "$out_link" --keep-failed --no-eval-cache "$@"
+        else
+            log_error "build of $target failed (deterministic config error), aborting without retry"
+            exit 1
+        fi
+    fi
+}
 du_of_out_link() {
     local target="$1"
     local out_link
@@ -656,6 +698,9 @@ main() {
     # One log file per run: the time suffix keeps runs on the same day apart.
     logfile="$logsDir/$(date +%Y-%m-%d)-myconfig-${target}-$(date +%H%M%S).log"
     ln -sfn "$(basename "$logfile")" "$logsDir/latest-myconfig-${target}.log"
+    # The build-failure classifier in build_or_die greps this file.
+    CURRENT_LOGFILE="$logfile"
+    export CURRENT_LOGFILE
     exec &> >(tee "$logfile")
     log_info "starting with...\nMODE=$MODE\nCOMMAND=$COMMAND\ntarget=$target\nverbose=$verbose\n"
     ################################################################################
@@ -710,8 +755,7 @@ main() {
     fi
 
     if [[ $MODE == "--build-vm" ]]; then
-        BUILD_ATTR="vm" build "$target" "$out_link" "${local_build[@]}" ||
-            BUILD_ATTR="vm" build "$target" "$out_link" --keep-failed --no-eval-cache "${local_build[@]}"
+        BUILD_ATTR="vm" build_or_die "$target" "$out_link" "${local_build[@]}"
         log_step "VM built for $target"
         local vm_run_script
         vm_run_script="$(realpath -m "$out_link")/bin/run-${target}-vm"
@@ -723,7 +767,7 @@ main() {
 
     local old_result
     old_result="$(readlink -f "$out_link" || true)"
-    build "$target" "$out_link" "${local_build[@]}" || build "$target" "$out_link" --keep-failed --no-eval-cache "${local_build[@]}"
+    build_or_die "$target" "$out_link" "${local_build[@]}"
     if [[ -e $old_result ]]; then
         diff_build_results "$old_result" "$out_link"
     fi
