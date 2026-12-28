@@ -78,6 +78,7 @@
 
     # PR overrides (see flake.pkgs_from_prs.nix)
     pr531581.url = "github:NixOS/nixpkgs/pull/531581/head"; # gimp: revert __structuredAttrs (crash fix)
+    pr605331.url = "github:NixOS/nixpkgs/pull/605331/head"; # llama-cpp: add shaderc sources for vulkan build
   };
 
   outputs =

@@ -20,6 +20,7 @@
 # | Flake input | Package | PR                                                       | Status                                                                 |
 # | ----------- | ------- | -------------------------------------------------------- | ---------------------------------------------------------------------- |
 # | `pr531581`  | `gimp`  | <https://github.com/NixOS/nixpkgs/pull/531581> (#531581) | Merged to master 2026-06-14; remove once nixos-unstable catches up.    |
+# | `pr605331`  | `llama-cpp` | <https://github.com/NixOS/nixpkgs/pull/605331> (#605331) | Merged to master 2026-12-26 (shaderc sources for vulkan); remove after the next nixos-unstable bump. |
 #
 # (Commented-out examples: `pr275479` → `freeplane`, `pr523912` → `llama-cpp`
 # (merged 2026-05-28) — see `flake.nix` for the template.)
@@ -279,6 +280,17 @@
         {
           input = "pr531581";
           pkg = "gimp";
+          maxVersion = null;
+        }
+        # llama-cpp: build shaderc from prefetched sources instead of fetching
+        # codeload.github.com at build time (sandbox has no network). Merged to
+        # master (commit fee8ad71) on 2026-12-26, not yet in nixos-unstable.
+        # Version guard: once main nixpkgs's llama-cpp carries the fix (1.2.0
+        # rebuilt with GGML_VULKAN_SHADERC_SOURCE_DIR), the PR tree still pins
+        # the same version, so keep null and remove manually after the bump.
+        {
+          input = "pr605331";
+          pkg = "llama-cpp";
           maxVersion = null;
         }
       ];
