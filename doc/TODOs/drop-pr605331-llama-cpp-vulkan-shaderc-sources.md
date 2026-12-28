@@ -21,6 +21,11 @@ merged to master as `fee8ad71f4561660f642986f15574cf8efc15da7`
 - The `llama-cpp` overlay entry in `flake.pkgs_from_prs.nix`
   (`{ input = "pr605331"; pkg = "llama-cpp"; maxVersion = null; }`)
   and its row in the usage table in the same file's header comment.
+- The `(import ../../../flake.pkgs_from_prs.nix { inherit inputs; })`
+  entry in the `llama-cpp-33657` container's `imports`
+  (`hosts/host.thing/myconfig.ai.llmops.llama-cpp/default.nix`) —
+  without it the container eval falls back to the stock nixpkgs
+  `llama-cpp`, which fetches shaderc from the network at build time.
 - The `pr605331` node in `flake.lock` (drops automatically via
   `nix flake lock` / next `nix flake update` after removing the input).
 
@@ -29,6 +34,12 @@ Only the base `llama-cpp` is swapped; `llama-cpp-vulkan` (used by
 `modules/myconfig.ai.llmops/myconfig.ai.llmops.llama-cpp/lib/devices.nix`)
 is `llama-cpp.override { vulkanSupport = true; }` in nixpkgs
 (`pkgs/by-name/ll/llama-cpp-vulkan/package.nix`) and inherits the fix.
+
+The overlay is applied twice: once for the host eval (via `nixosModules.core`
+in `flake.nix`) and once inside the `llama-cpp-33657` container
+(`hosts/host.thing/myconfig.ai.llmops.llama-cpp/default.nix`), whose
+separate `eval-config.nix` instance does not see host-level
+`nixpkgs.overlays`.
 
 ## When
 

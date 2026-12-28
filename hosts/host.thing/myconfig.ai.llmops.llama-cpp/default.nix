@@ -428,8 +428,10 @@ in
         {
           imports = [
             # The container is a separate nixpkgs eval that host-level
-            # overlays (hosts/host.thing/default.nix) do not reach;
-            # stock llama-cpp in this eval is v1.1.1.
+            # overlays (hosts/host.thing/default.nix) do not reach, so the
+            # PR-based llama-cpp pin must be applied here too; stock
+            # llama-cpp in this eval fetches shaderc at build time.
+            (import ../../../flake.pkgs_from_prs.nix { inherit inputs; })
             ../../../modules/myconfig.ai.llmops/myconfig.ai.llmops.llama-cpp
             ../../../modules/myconfig.ai.llmops/myconfig.ai.llmops.localModels.nix
           ];
