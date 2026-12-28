@@ -395,7 +395,10 @@ in
       };
     })
 
-    (lib.mkIf config.services.llama-swap.enable {
+    # Only the llama-swap variant publishes GGUF wrappers here; a host
+    # that enables services.llama-swap for other backends (e.g. the
+    # container engines on host.thing) supplies its own settings.
+    (lib.mkIf (cfg.serviceVariant == "llama-swap" && config.services.llama-swap.enable) {
       myconfig.ai.llmops.localModels = [
         (
           let

@@ -64,6 +64,7 @@ let
     reasoningParser = "qwen3";
     rocmOverrideGfxVersion = "11.5.1";
     extraConfig = {
+      localhostAlias = false;
       aliases = [
         "vllm:nex"
       ];

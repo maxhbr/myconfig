@@ -41,6 +41,7 @@ let
     port = 22545;
     maxModelLen = 185024;
     extraConfig = {
+      localhostAlias = false;
       aliases = [
         "vllm:mtp"
       ];
@@ -59,6 +60,7 @@ let
     port = 22545;
     maxModelLen = 185024;
     extraConfig = {
+      localhostAlias = false;
       aliases = [
         "vllm:autoround"
       ];
@@ -83,6 +85,7 @@ let
     compilationConfig = "none";
     speculativeConfig = "{\"method\": \"mtp\", \"num_speculative_tokens\": 1}";
     extraConfig = {
+      localhostAlias = false;
       aliases = [
         "vllm:lorbus"
       ];
@@ -119,7 +122,9 @@ let
     # /home/mhuber/models/pkgs/docker-layers/ (layer name derives from the
     # local package that produced the layers, e.g. `vram`), opt it in:
     # runtimeLayers = [ "<pool-layer-name>" ];
-    extraConfig = { };
+    extraConfig = {
+      localhostAlias = false;
+    };
   };
   # --- Variant 9: Muse-Glimmer-1.5-30B-NVFP4 (meta-models, Blackwell) ---
   # https://huggingface.co/meta-models/Muse-Glimmer-1.5-30B-NVFP4
@@ -182,6 +187,7 @@ let
     draftModelHfRepo = museGlimmerDraftHfRepo;
     enableDflash = false;
     extraConfig = {
+      localhostAlias = false;
       aliases = [
         "vllm:muse-glimmer"
         "vllm:glimmer"
