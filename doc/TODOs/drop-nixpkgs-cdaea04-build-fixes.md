@@ -1,41 +1,20 @@
 # Drop the nixpkgs cdaea04 (2026-12-24) build-fix overrides
 
-Three overrides in `flake.pkgs_overrides.nix` work around package build
+Overrides in `flake.pkgs_overrides.nix` work around package build
 failures that the 2026-12-25 `nix flake update` to nixpkgs `cdaea04`
 (nixos-unstable, 2026-12-24) introduced. They broke the p14 (and f13)
 toplevel build (see `../_logs/2026-12-25-myconfig-p14-*.log`):
 
-- `platformio-core` — marshmallow build-dep conflict
 - `python314` / opentelemetry-instrumentation-fastapi — test failures
 - `ranger` — metadata check failure
 
 The fifth failure of that night, python3.14-marshmallow-3.26.1 for the
 litellm chain, disappeared with the lock bump itself once nixpkgs'
-top-level marshmallow moved to 4.4.0; only the platformio-internal pin
-(see below) still needs handling.
+top-level marshmallow moved to 4.4.0.
 
 ## What to remove, and when
 
-### 1. `platformio-core` python3 stub (marshmallow / flit-core)
-
-- Code: the `platformio-core` overlay block in `flake.pkgs_overrides.nix`
-  (`fixMarshmallow`, `python3ForPlatformio`, the `.override` stub).
-- Why: nixpkgs pins `marshmallow = 3.26.1` inside the platformio-core
-  expression (`pkgs/by-name/pl/platformio-core/package.nix`,
-  `python3.override { packageOverrides = ... }`). The pinned derivation
-  inherits `build-system = [ flit-core ]` from the scope's marshmallow
-  4.4.0 and resolves it to flit-core 4.2.0, but marshmallow 3.26.1's
-  pyproject requires `flit_core<4` → `pypaBuildPhase` fails with
-  "ERROR Unmet dependencies: flit_core<4 … found: 4.2.0".
-- Remove when nixpkgs PR
-  [NixOS/nixpkgs#607168 "platformio: remove marshmallow override"](https://github.com/NixOS/nixpkgs/pull/607168)
-  (or an equivalent fix building the pin against flit-core 3.x) is merged
-  *and* the pinned nixpkgs input contains it.
-- Verify with:
-  `nix build .#nixosConfigurations.test-p14.pkgs.platformio-core`
-  — must succeed without the overlay.
-
-### 2. `python314` opentelemetry-instrumentation-fastapi disabledTests
+### 1. `python314` opentelemetry-instrumentation-fastapi disabledTests
 
 - Code: the `opentelemetry-instrumentation-fastapi` entry inside the
   second `python314` overlay block in `flake.pkgs_overrides.nix`
@@ -52,7 +31,7 @@ top-level marshmallow moved to 4.4.0; only the platformio-internal pin
   `nix build .#nixosConfigurations.test-p14.pkgs.python314Packages.opentelemetry-instrumentation-fastapi`
   — must succeed without the overlay.
 
-### 3. `ranger` dontCheckPythonMetadata
+### 2. `ranger` dontCheckPythonMetadata
 
 - Code: the `ranger` overlay block in `flake.pkgs_overrides.nix`.
 - Why: ranger 1.9.4-unstable-2026-11-26 installs no dist metadata,

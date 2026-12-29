@@ -32,10 +32,6 @@
 # | python3.14       | podman-py 5.8.0 unit tests expect lowercase `%2f` in      |
 # | (podman-py)      | socket-path URLs; under Python 3.14 the request keeps      |
 # |                  | uppercase `%2F`, failing 5 tests. disabledTests override.  |
-# | platformio-core  | nixpkgs pins marshmallow 3.26.1 in an inner python        |
-# |                  | scope, whose pyproject requires `flit_core<4` while the    |
-# |                  | inherited build-system resolves to flit-core 4.2.0.        |
-# |                  | Override injects flit-core_3 into that scope.              |
 # | python3.14       | fastmcp 3.4.7's test_storage_data_structure snapshots the |
 # | (fastmcp)        | stored OAuth client without the mcp SDK's `issuer` field; |
 # |                  | the SDK's model_dump carries it, failing the build.       |
@@ -209,54 +205,6 @@
         python314 = prev.python314.override (old: {
           packageOverrides = prev.lib.composeExtensions (old.packageOverrides or (_: _: { })) pyTestsOff;
         });
-      }
-    )
-    # platformio-core: nixpkgs pins marshmallow 3.26.1 inside a private
-    # python scope (`python3.override { packageOverrides = ... }`). That pin
-    # inherits `build-system = [ flit-core ]` from the scope's 4.4.0
-    # marshmallow, resolving to flit-core 4.2.0 — but marshmallow 3.26.1's
-    # pyproject requires `flit_core<4`, so pypaBuildPhase aborts with
-    # "ERROR Unmet dependencies". platformio-core 6.2.0 itself accepts
-    # marshmallow <5 (the pin is stale — see nixpkgs PR #607168), but the
-    # pin lives in the package *expression*, which no outer overrideAttrs
-    # can reach. Instead pass a python3 stub whose `.override` re-composes
-    # our marshmallow build-system fix (flit-core_3) on top of whatever
-    # packageOverrides the expression requests, so the inner pin keeps the
-    # working builder.
-    #
-    # See doc/TODOs/drop-nixpkgs-cdaea04-build-fixes.md.
-    #
-    # TODO: remove once nixpkgs drops the marshmallow pin (PR #607168) or
-    # builds it against flit-core 3.x.
-    (
-      _final: prev:
-      let
-        fixMarshmallow = pyFinal: pyPrev: {
-          marshmallow = pyPrev.marshmallow.overridePythonAttrs (_old: {
-            build-system = [ pyPrev.flit-core_3 ];
-          });
-        };
-        python3ForPlatformio = prev.python3.override (old: {
-          packageOverrides = prev.lib.composeExtensions (old.packageOverrides or (_: _: { })) fixMarshmallow;
-        });
-      in
-      {
-        platformio-core = prev.platformio-core.override {
-          # `.override` on the interpreter *replaces* packageOverrides, so a
-          # plain fixed-point python3 would lose the fix inside the pin's
-          # scope. The stub re-composes it after the expression's own
-          # overrides, keeping the flit-core_3 builder in place.
-          python3 = python3ForPlatformio // {
-            override =
-              args:
-              (python3ForPlatformio.override (
-                args
-                // {
-                  packageOverrides = prev.lib.composeExtensions (args.packageOverrides or (_: _: { })) fixMarshmallow;
-                }
-              ));
-          };
-        };
       }
     )
     # python3.14 opentelemetry-instrumentation-fastapi 0.64b0: the test
