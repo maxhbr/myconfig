@@ -51,7 +51,7 @@
 
           thinkrail.enable = true;
 
-          defaultHugeModel = "trustedtokens/zai-org/GLM-5.3";
+          defaultHugeModel = "trustedtokens/zai-org/GLM-5.4";
         };
       };
     };
