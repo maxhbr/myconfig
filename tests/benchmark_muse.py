@@ -65,7 +65,7 @@ from typing import Any
 LAUNCHER_DEFAULT = "vllm-dockerized-Muse-Glimmer-1.5-30B-NVFP4"
 BENCH_PORT_DEFAULT = 22547
 BENCH_CONTAINER_PREFIX = "benchmark-muse-"
-PROD_PORTS = (22545, 22546, 22549, 22550)
+PROD_PORTS = (22545, 22546, 22549)
 PROD_CONTAINER_PREFIXES = (
     "vllm-dockerized-",
     "ninfer-dockerized-",

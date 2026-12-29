@@ -7,7 +7,7 @@ standard, `~/benchmarks/muse-glimmer/vllm/`); the losing candidates
 were pruned and the measured winners are the shipped defaults.
 
 > **Hyperflare backend:** a separate NVIDIA Hyperflare deployment (EXL3 /
-> native NVFP4 Muse Glimmer candidates, port 22550) lives in
+> native NVFP4 Muse Glimmer candidates) lives in
 > `docker.vllm.hyperflare.nix` + `hyperflare/`; see
 > `hosts/host.thing/myconfig.ai.vllm/hyperflare/README.md`. The vLLM
 > configurations on port 22545 documented here are unchanged.

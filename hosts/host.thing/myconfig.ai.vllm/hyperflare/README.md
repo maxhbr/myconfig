@@ -190,14 +190,14 @@ hyperflare-hyperflare-dockerized-Muse-Glimmer-exl3-plain --dry-run
 Aliases registered for the llama-swap/selector model config:
 `hyperflare:muse-glimmer`, `hyperflare:glimmer`, `hyperflare:glimmer-plain`,
 `hyperflare:glimmer-nvfp4`. The endpoint is also published as provider
-`hyperflare` (port 22550) in `myconfig.ai.llmops.localModels`.
+`hyperflare` (port 22545) in `myconfig.ai.llmops.localModels`.
 
 ### API endpoint
 
 ```bash
-# default localhost-only binding on port 22550
-curl -s http://127.0.0.1:22550/v1/models | jq .
-curl -s http://127.0.0.1:22550/v1/chat/completions \
+# default localhost-only binding on port 22545
+curl -s http://127.0.0.1:22545/v1/models | jq .
+curl -s http://127.0.0.1:22545/v1/chat/completions \
   -H 'Content-Type: application/json' \
   -d '{"model":"Muse-Glimmer-1.5-30B-EXL3","messages":[{"role":"user","content":"hi"}],"max_tokens":32}'
 ```
@@ -220,7 +220,7 @@ identity Hyperflare exposes (the launcher records it as
 | Variable | Meaning | Default |
 |---|---|---|
 | `HYPERFLARE_PROFILE` | Profile selection | `exl3-plain` |
-| `HOST_PORT` / positional port | Host port | `22550` |
+| `HOST_PORT` / positional port | Host port | `22545` |
 | `HOST_BIND_ADDRESS` | Bind address for `-p` | `127.0.0.1` |
 | `CONTAINER_NAME` | Container name override | per-profile |
 | `HYPERFLARE_GPU` | `--gpus` index (flare) | `0` |
@@ -386,7 +386,7 @@ range, the official assistant ~1.9 GB. Exported runtime cores and
 | `serve` says stale/incompatible | settings affecting the core changed; run `hyperflare export <profile>` |
 | Explicit guard refusal (exit 3) | no guarded profiles are retained; the guards stay for future experimental profiles |
 | `core-not-exported` from benchmark | run `hyperflare export <profile>` before benchmarking |
-| Port 22550 already in use | stop the other Hyperflare profile/container or set `HOST_PORT` |
+| Port 22545 already in use | stop the other Hyperflare profile/container (or the vllm/ninfer/sglang container sharing the port) or set `HOST_PORT` |
 | Model download repeated | check `/models/.../config.json` + weights exist; `hyperflare download <profile>` |
 
 ## Related repository files
