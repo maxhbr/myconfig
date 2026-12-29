@@ -33,10 +33,11 @@ let
   # Persistent runtime cores/caches/manifests/logs default to
   # $HOME/.cache/hyperflare (persisted via myconfig.persistence.cache-directories)
   # and can be redirected with HYPERFLARE_STORAGE_DIR.
-  hyperflarePort = 22550;
-  # Host port the always-on service (myconfig.ai.hyperflare.service)
-  # takes over: the shared CUDA port the vLLM/NInfer services use.
-  hyperflareServicePort = 22545;
+  # The ad-hoc profile launchers and the always-on service
+  # (myconfig.ai.hyperflare.service) share the one ad-hoc CUDA port with
+  # the vLLM/NInfer/SGLang launchers: only one container can run at a
+  # time.
+  hyperflarePort = 22545;
 
   # --- Checkpoints (reuse existing /models downloads where possible) -------
   exl3ModelHostPath = "/models/aktor-lab-Muse-Glimmer-1.5-30B-EXL3-4.0bpw";
@@ -181,7 +182,7 @@ in
   # the container, its image and the exported cores live in the user's
   # storage, not root's.
   options.myconfig.ai.hyperflare.service = {
-    enable = lib.mkEnableOption "deploying the ${museGlimmerHyperflareBase.containerName} Hyperflare container as an always-on rootless-Podman systemd service on port ${toString hyperflareServicePort}";
+    enable = lib.mkEnableOption "deploying the ${museGlimmerHyperflareBase.containerName} Hyperflare container as an always-on rootless-Podman systemd service on port ${toString hyperflarePort}";
     profile = lib.mkOption {
       type = lib.types.str;
       default = "exl3-dflash-nvfp4";
@@ -193,11 +194,12 @@ in
     };
     port = lib.mkOption {
       type = lib.types.port;
-      default = hyperflareServicePort;
+      default = hyperflarePort;
       description = ''
         Host port the service binds the container to (HOST_PORT).
-        Defaults to the shared CUDA port the vLLM/NInfer services
-        use, so only one of them can run at a time.
+        Defaults to the shared ad-hoc CUDA port the manual profile
+        launchers and the vLLM/NInfer/SGLang launchers use, so only
+        one of them can run at a time.
       '';
     };
   };
@@ -212,7 +214,8 @@ in
 
       # Publish the Hyperflare endpoint through the same localModels registry
       # the vLLM/NInfer variants use (provider "hyperflare" on the shared
-      # port 22550). Inert until a Hyperflare container is actually serving.
+      # ad-hoc port 22545). Inert until a Hyperflare container is actually
+      # serving.
       myconfig.ai.llmops.localModels = [
         {
           name = "hyperflare";
@@ -296,8 +299,9 @@ in
           # boot without a login session.
           environment = {
             XDG_RUNTIME_DIR = "/run/user/${toString config.users.users."${myconfig.user}".uid}";
-            # HOST_PORT overrides the profile's base port (22550) so the
-            # service takes over the shared CUDA port.
+            # HOST_PORT pins the container to the service's configured
+            # port; with the default it matches the launchers' shared
+            # ad-hoc port.
             HOST_PORT = toString servicePort;
           };
           serviceConfig = {
