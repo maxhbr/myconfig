@@ -47,8 +47,6 @@
 
           github-copilot-cli.enable = true;
 
-          freehand.enable = true;
-
           thinkrail.enable = true;
 
           defaultHugeModel = "trustedtokens/zai-org/GLM-5.4";

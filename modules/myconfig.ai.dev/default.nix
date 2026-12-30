@@ -117,6 +117,7 @@ in
         };
         claude-code.enable = true;
         codex.enable = true;
+        freehand.enable = true;
         skills.enable = true;
         agent-of-empires.enable = lib.mkDefault false;
         mysbx = {
