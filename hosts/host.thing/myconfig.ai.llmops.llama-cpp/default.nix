@@ -16,6 +16,10 @@ let
     inherit modelsPullDir;
     inherit (pkgs) llama-cpp-kolibri;
   };
+  nemoChonk = import ./NemoChonk-Nano-95B.nix {
+    inherit modelsPullDir;
+    inherit (pkgs) llama-cpp-nemochonk;
+  };
   museGlimmer = import ./Muse-Glimmer-1.5-30B.nix {
     inherit lib modelsPullDir;
   };
@@ -100,6 +104,7 @@ let
     # ++ nanbeige4_3_33B.amdModels
     ++ inkling.amdModels
     ++ museGlimmer.amdModels
+    ++ nemoChonk.amdModels
   );
   # Names of all models that get a host-side Vulkan1 wrapper through
   # `scriptOnlyModels` in `rtx-llama-cpp-config` below (every
@@ -234,15 +239,23 @@ let
           # Kolibri-1.1 carries its own single-backend devices (ROCm0 only:
           # the fork pin has no Vulkan round-nvfp4 kernel, so a forced
           # Vulkan0 entry would generate a broken wrapper), like the
-          # candidates below.
-          builtins.filter (m: m.name != "Kolibri-1.1-Q8_0") (amdModels ++ fromRtxModels)
+          # candidates below. NemoChonk likewise (Vulkan0 only via its
+          # serverPackage pin).
+          builtins.filter (
+            m:
+            !(lib.elem m.name [
+              "Kolibri-1.1-Q8_0"
+              "NemoChonk-Nano-95B-UD-Q8_K_XL"
+            ])
+          ) (amdModels ++ fromRtxModels)
         )
       # Candidate profiles carry their own single-backend `devices` and
       # per-model options (serverPackage/extraEnv/noMmap); they must NOT be
       # forced to ["Vulkan0" "ROCm0"], so they are appended AFTER the map.
       ++ kolibri1_1.amdModels
       ++ museGlimmer.candidateModels
-      ++ qwen3_8_27B.candidateModels;
+      ++ qwen3_8_27B.candidateModels
+      ++ nemoChonk.amdModels;
   };
   rtx-llama-cpp-config = {
     # Single CUDA0-bound llama-server instance on port 33656 (the new
@@ -357,6 +370,10 @@ in
               # device-default twin), so nothing auto-collects its specs;
               # list them explicitly.
               ++ inkling.amdModels
+              # NemoChonk is served via its own serverPackage pin in
+              # the gfx container only; the host auto-collector never
+              # sees it, so list it explicitly.
+              ++ nemoChonk.amdModels
             )
           )
         )
